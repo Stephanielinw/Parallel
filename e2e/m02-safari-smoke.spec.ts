@@ -20,7 +20,8 @@ test('C-18: production bundle boots in mobile WebKit with matched browser script
     }));
     throw new Error('WebKit startup diagnostic: '+JSON.stringify({diagnostic,errors}));
   }
-  await expect(page.locator('#mobile-nav [data-action="nav"]')).toHaveCount(4);
+  await expect(page.locator('#mobile-nav [data-action="nav"]')).toHaveCount(5);
+  await expect(page.locator('#mobile-nav [data-tab="square"]')).toBeVisible();
   const loaded=await page.evaluate(()=>{
     const urls=[...document.querySelectorAll<HTMLScriptElement>('script[src]')].map(x=>x.src);
     return {
@@ -130,5 +131,34 @@ test('C-18: long Unicode archive survives iPhone-size reload and opens a real th
   });
   expect(state).toEqual({count:282,tail:'WebKit 刷新后的消息没有消失 🐕‍🦺',
     meeting:'m02-webkit-meeting',profile:'M02 Test Profile'});
+  expect(errors).toEqual([]);
+});
+test('Square: user post, home, public feed and reload on mobile WebKit',async({page})=>{
+  const errors:string[]=[];page.on('pageerror',e=>errors.push(String(e)));
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  await page.evaluate(async()=>{
+    const engine=window.ParallelOffline!;
+    const result=await engine.request('/profile',{name:'Square UI',age:25,gender:'female',bio:'公开签名'}) as {profile:{id:string}};
+    localStorage.setItem('parallel-active-profile',result.profile.id);
+  });
+  await page.reload();
+  const choose=page.locator('#modal-overlay [data-action="choose-api-mode"][data-demo="no"]');
+  if(await choose.isVisible())await choose.click();
+  await expect(page.locator('#mobile-nav [data-tab="square"]')).toBeVisible();
+  if(await choose.isVisible())await choose.click();
+  await page.locator('#mobile-nav [data-tab="square"]').click();
+  await expect(page.locator('#sq-post-text')).toBeVisible();
+  await page.locator('#sq-post-text').fill('广场测试：今天的电影很好看。');
+  await page.locator('[data-action="square-post"]').click();
+  await expect(page.locator('.sq-feed')).toContainText('广场测试：今天的电影很好看。');
+  await page.locator('.sq-feed .sq-avatar-btn').first().click();
+  await expect(page.locator('.sq-home')).toContainText('公开签名');
+  await expect(page.locator('.sq-home')).toContainText('广场测试：今天的电影很好看。');
+  await page.reload();
+  await expect(page.locator('#mobile-nav [data-tab="square"]')).toBeVisible();
+  if(await choose.isVisible())await choose.click();
+  await page.locator('#mobile-nav [data-tab="square"]').click();
+  await expect(page.locator('.sq-feed')).toContainText('广场测试：今天的电影很好看。');
   expect(errors).toEqual([]);
 });
