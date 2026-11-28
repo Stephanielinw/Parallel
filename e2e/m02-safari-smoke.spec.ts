@@ -144,9 +144,10 @@ test('Square: user post, home, public feed and reload on mobile WebKit',async({p
   });
   await page.reload();
   const choose=page.locator('#modal-overlay [data-action="choose-api-mode"][data-demo="no"]');
-  if(await choose.isVisible())await choose.click();
+  await choose.waitFor({state:'visible',timeout:10000});
+  await choose.click();
+  await expect(page.locator('#modal-overlay')).toHaveCount(0);
   await expect(page.locator('#mobile-nav [data-tab="square"]')).toBeVisible();
-  if(await choose.isVisible())await choose.click();
   await page.locator('#mobile-nav [data-tab="square"]').click();
   await expect(page.locator('#sq-post-text')).toBeVisible();
   await page.locator('#sq-post-text').fill('广场测试：今天的电影很好看。');
@@ -164,8 +165,10 @@ test('Square: user post, home, public feed and reload on mobile WebKit',async({p
   await expect(page.locator('.sq-home')).toContainText('公开签名');
   await expect(page.locator('.sq-home')).toContainText('广场测试：今天的电影很好看。');
   await page.reload();
+  await choose.waitFor({state:'visible',timeout:10000});
+  await choose.click();
+  await expect(page.locator('#modal-overlay')).toHaveCount(0);
   await expect(page.locator('#mobile-nav [data-tab="square"]')).toBeVisible();
-  if(await choose.isVisible())await choose.click();
   await page.locator('#mobile-nav [data-tab="square"]').click();
   await expect(page.locator('.sq-feed')).toContainText('广场测试：今天的电影很好看。');
   expect(errors).toEqual([]);

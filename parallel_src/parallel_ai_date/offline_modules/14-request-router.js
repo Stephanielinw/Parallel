@@ -108,7 +108,7 @@
         return {data:await readChatPhoto(photo.ref)};
       }
       case '/square-read':{
-        const p=getP(data.profileId);squareWorld(p.id).read_at=stamp();save();return squareFeed(p);
+        const p=getP(data.profileId);squareWorld(p.id,true).read_at=stamp();save();return squareFeed(p);
       }
       case '/health':return {ok:true,name:'Parallel Portable',version:'0.5.1'};
       case '/identify':return await identifyProfileCanon(data.name||params.get('name')||'',data.source||params.get('source')||'',data.hint||'',data.profileId||'');

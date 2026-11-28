@@ -53,7 +53,8 @@
   // Square is an append-only public interaction ledger, independently scoped to each player Profile.
   const SQUARE_USER='@player';
   const squareText=(v,max=800)=>typeof v==='string'?v.trim().slice(0,max):'';
-  function squareWorld(pid){
+  function squareWorld(pid,write=false){
+    if(!write){const w=db.square&&Object.prototype.hasOwnProperty.call(db.square,pid)?db.square[pid]:null;return {posts:Array.isArray(w?.posts)?w.posts:[],actions:Array.isArray(w?.actions)?w.actions:[],read_at:typeof w?.read_at==='string'?w.read_at:''};}
     if(!db.square||typeof db.square!=='object'||Array.isArray(db.square))db.square={};
     let world=Object.prototype.hasOwnProperty.call(db.square,pid)?db.square[pid]:null;
     if(!world||typeof world!=='object'||Array.isArray(world))world=db.square[pid]={posts:[],actions:[],read_at:''};
@@ -90,7 +91,7 @@
   function squareApply(p,actor,raw,allowedPosts=null,actionId=''){
     if(!raw||typeof raw!=='object'||!['post','comment','reply','like'].includes(raw.type))return null;
     if(actor!==SQUARE_USER&&(!byId.has(actor)||sameProfileCharacter(p,byId.get(actor))||characterFrozen(p.id,actor)))return null;
-    const world=squareWorld(p.id),type=raw.type,id=actionId||('sq_'+uid());
+    const world=squareWorld(p.id,true),type=raw.type,id=actionId||('sq_'+uid());
     if(world.actions.some(a=>a.id===id))return null;
     const text=squareText(raw.text,type==='post'?800:400),at=stamp();
     const photos=type==='post'?squareNormalizePhotos(raw.photos,actor):[];
@@ -200,7 +201,7 @@
   }
   function squarePrepare(options){
     const p=squareScope(options);if(!p)return null;
-    const world=squareWorld(p.id),eligible=[...byId.values()].filter(c=>c.name&&c.canon&&squareText(db.bios[c.id]||c.bio,500)&&!sameProfileCharacter(p,c)&&!characterFrozen(p.id,c.id));
+    const world=squareWorld(p.id),eligible=[...byId.values()].filter(c=>c.name&&c.canon&&squareText(db.bios[c.id]||c.bio,500)&&!sameProfileCharacter(p,c)&&!characterFrozen(p.id,c.id)&&!(meetingRerolls.has(pairKey(p.id,c.id))));
     if(!eligible.length)return null;
     const recent=world.actions.slice(-6).map(a=>a.actor_id),weight=c=>(relation(p.id,c.id)?.status==='matched'?3:1)*(recent.at(-1)===c.id?0.45:1);
     let pick=Math.random()*eligible.reduce((n,c)=>n+weight(c),0),c=eligible.at(-1);
