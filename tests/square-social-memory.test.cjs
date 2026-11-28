@@ -1,8 +1,9 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const src=fs.readFileSync(path.join(__dirname,'../public/parallel/offline.js'),'utf8');
-const store=new Map(),calls=[];let answer='',count=0;
+const store=new Map(),blobs=new Map(),calls=[];let answer='',count=0;
+const indexedDB={open(){const req={};Promise.resolve().then(()=>{req.result={objectStoreNames:{contains:()=>true},transaction(){const tx={objectStore:()=>({put:(v,k)=>blobs.set(k,v),delete:k=>blobs.delete(k),get:k=>{const rr={result:blobs.get(k)};Promise.resolve().then(()=>rr.onsuccess?.());return rr;}})};Promise.resolve().then(()=>tx.oncomplete?.());return tx;}};req.onsuccess?.();});return req;}};
 const deterministic=Object.create(Math);deterministic.random=()=>0;
-function boot(){const window={};vm.runInNewContext(src,{window,localStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v)},crypto:{randomUUID:()=>String(++count)},URLSearchParams,Date,JSON,Math:deterministic,TextEncoder,AbortController,setTimeout,clearTimeout,console,fetch:async(url,options)=>{const payload=JSON.parse(options.body);calls.push(payload);const content=typeof answer==='function'?answer(payload):answer;return {ok:true,status:200,json:async()=>({choices:[{message:{content},finish_reason:'stop'}]})};}});return window.ParallelOffline}
+function boot(){const window={};vm.runInNewContext(src,{window,indexedDB,localStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v)},crypto:{randomUUID:()=>String(++count)},URLSearchParams,Date,JSON,Math:deterministic,TextEncoder,AbortController,setTimeout,clearTimeout,console,fetch:async(url,options)=>{const payload=JSON.parse(options.body);calls.push(payload);const content=typeof answer==='function'?answer(payload):answer;return {ok:true,status:200,json:async()=>({choices:[{message:{content},finish_reason:'stop'}]})};}});return window.ParallelOffline}
 (async()=>{
  let app=boot(),p=(await app.request('/profile',{name:'Lin',age:25,gender:'female'})).profile;
  store.set('parallel-active-profile',p.id);
@@ -43,5 +44,41 @@ function boot(){const window={};vm.runInNewContext(src,{window,localStorage:{get
  const text=split('Hello!\n<parallel_square>{"type":"post","text":"Hi"}</parallel_square>',{jsonMode:false});
  assert.equal(text.primary,'Hello!\n'.trim());assert.equal(text.action.type,'post');
  const missing=split('Primary\n<parallel_square>{broken',{jsonMode:false},true);assert(missing.primaryComplete);assert.equal(missing.action,null);
- console.log('Square: one model request, structured and text parsing, durable public memories, local actions, notification, home, invalid response and Profile isolation passed.');
+ // Photo posts: no new paid call, same IndexedDB storage as chat, full-backup roundtrip.
+ const userPhoto=await app.request('/square-action',{profileId:p.id,type:'post',photos:[{kind:'virtual',description:'镜头里的坏狗'},{kind:'gallery',data:'data:image/jpeg;base64,AA==',description:'海边'}]});
+ const photoPost=userPhoto.posts[0];assert.equal(photoPost.photos.length,2);
+ assert.equal((await app.request('/square-photo-read',{profileId:p.id,postId:photoPost.id,index:1})).data,'data:image/jpeg;base64,AA==');
+ await assert.rejects(app.request('/square-photo-read',{profileId:p2.id,postId:photoPost.id,index:1}));
+ assert.equal(calls.length,4,'photos published locally without model request');
+ const full=JSON.parse(await app.exportDataWithPhotos());assert.equal(full.chatPhotoFiles.length,1);
+ assert(!app.exportData().includes('data:image/jpeg;base64'));
+ await app.importDataWithPhotos(JSON.stringify(full));
+ const restored=(await app.request('/square',{profileId:p.id})).posts[0];
+ assert.notEqual(restored.photos[1].ref,photoPost.photos[1].ref);
+ assert.equal((await app.request('/square-photo-read',{profileId:p.id,postId:restored.id,index:1})).data,'data:image/jpeg;base64,AA==');
+ const active=JSON.parse(app.exportData());
+ active.data.relations[p.id+'|'+cid]={profile_id:p.id,character_id:cid,status:'matched',mode:'meeting',active_meeting_id:'test-date',meeting_location:'海边咖啡馆',meeting_started_at:new Date(Date.now()-60000).toISOString(),updated_at:new Date().toISOString()};
+ active.data.messages.push({id:'scene-turn',profile_id:p.id,character_id:cid,sender:'ai',mode:'meeting',meeting_id:'test-date',text:'他在海边咖啡馆坐下。',scene_location:'海边咖啡馆',scene_monitor_activity:'喝咖啡',created_at:new Date().toISOString(),engine:'live'});
+ app.importData(JSON.stringify(active));
+ await app.request('/settings',{base_url:'https://example.invalid/v1',api_key:'fake',model:'mock',auto_translate:false});
+ const baseline=(await app.request('/square',{profileId:p.id})).revision;
+ answer=req=>{assert(req.messages.some(m=>String(m.content).includes('海边咖啡馆')),'live meeting context is injected');return JSON.stringify({matches:[],__parallel_square:{type:'post',text:'我现在在办公室发呆。',context:{mode:'meeting',location:'办公室'}}})};
+ await app.request('/identify',{name:'Unknown'});
+ assert.equal((await app.request('/square',{profileId:p.id})).revision,baseline,'wrong current location blocked');
+ answer=JSON.stringify({matches:[],__parallel_square:{type:'post',text:'现在在办公室发呆。',context:{mode:'meeting',location:'海边咖啡馆'}}});
+ await app.request('/identify',{name:'Unknown'});
+ assert.equal((await app.request('/square',{profileId:p.id})).revision,baseline,'obvious false prose blocked even with matching anchor');
+ answer=JSON.stringify({matches:[],__parallel_square:{type:'post',text:'今天的海风不错。',context:{mode:'meeting',location:'海边咖啡馆'},photos:[{kind:'virtual',description:'窗边的咖啡和海景'}]}});
+ await app.request('/identify',{name:'Unknown'});
+ const final=await app.request('/square',{profileId:p.id});assert.equal(final.revision,baseline+1);
+ assert.equal(final.posts[0].photos[0].description,'窗边的咖啡和海景');
+ assert(JSON.parse(app.exportData()).data.episodicMemories.some(m=>m.source_type==='square'&&m.summary.includes('窗边的咖啡和海景')),'photo content written into formal memory');
+ assert.equal(calls.length,7,'scene conflicts did not cause extra calls');
+ // The same API can move the scene: validate the new structured location instead of the old one.
+ const grounding=src.slice(src.indexOf('  const squareSceneKey='),src.indexOf('  function squarePrepare('));
+ const check=new Function(`const squareScene=()=>({meeting:true,meeting_id:'m',location:'咖啡馆',activity:'喝咖啡',scene:'',planned:false,unconfirmed:false,latest_turn:'a'});const squareText=(x,n)=>String(x||'').slice(0,n);const squareNormalizePhotos=()=>[];const identityNorm=x=>String(x||'');const isPendingMeetingPlace=()=>false;const parseMeetingSceneTurn=JSON.parse;const resolveMeetingSceneTurnLocation=(p,c,t)=>({location:t.location});`+grounding+`return (action,primary)=>squareGroundedAction({}, {},{sceneKey:squareSceneKey(squareScene()),primaryMeeting:true},action,primary);`)();
+ const primary=JSON.stringify({structured:true,location:'海边步道',activity:'散步'});
+ assert(check({type:'post',text:'出来走走。',context:{mode:'meeting',location:'海边步道'}},primary));
+ assert(!check({type:'post',text:'还在喝咖啡。',context:{mode:'meeting',location:'咖啡馆'}},primary));
+ console.log('Square: same-request social memories, photo posts and full backup, scene authority and Profile isolation passed.');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -1503,7 +1503,7 @@
     const cur=meeting||record?.slots?.length?getCurrentSurveillanceSlot(p,c):null;
     const rows=meeting?messagesOf(p.id,c.id).filter(m=>m.mode==='meeting'&&m.meeting_id===r.active_meeting_id&&!m.recalled&&m.engine!=='recalled').slice(-4):[];
     const last=rows.filter(m=>m.sender==='ai').at(-1);
-    const loc=meeting?(last?.scene_location||r.meeting_location||cur?.location||''):(cur?.location||'');
+    const loc=meeting?(cur?.location||r.meeting_location||''):(cur?.location||'');
     const known=!!loc&&!isPendingMeetingPlace(loc)&&!/^地点未确认|^尚未确定|^不确定地点|^未知地点/.test(loc)&&(!cur?.is_unconfirmed||meeting);
     return {meeting,meeting_id:meeting?r.active_meeting_id:'',location:known?loc:'',activity:squareText(cur?.activity,150),scene:squareText(cur?.scene,300),planned:!!cur?.is_planned,unconfirmed:!known||!!cur?.is_unconfirmed,confirmed_meeting:meeting&&!!last&&known,latest_turn:last?.id||'',recent_scene:rows.map(m=>({sender:m.sender,text:squareText(m.text,450),location:m.scene_location||''}))};
   }
@@ -1543,11 +1543,13 @@
       if(now.meeting&&!now.location&&squareText(anchor.location,100))return false;
       // A common explicit contradiction: claiming to be at a different workplace/home
       // in the present, while the actual scene is elsewhere. Do not block reminiscence.
-      const body=[action.text,...squareNormalizePhotos(action.photos,c.id).map(x=>x.description)].join(' ');
-      if(now.meeting&&now.location&&/^(?:我)?(?:现在|此刻|刚刚|正在|还在|今天在|我在)/.test(body.trim())){
-        const claims=[['办公室',/办公室/],['公司',/公司/],['家里',/家里|在家/],['医院',/医院/],['机场',/机场/],['训练场',/训练场|训练区/]];
-        if(claims.some(([label,re])=>re.test(body)&&!re.test(now.location+' '+now.activity+' '+now.scene)&&!(/回忆|以前|昨天|上次|明天|想起|本来|原来/.test(body))))return false;
-      }
+      const claims=[/办公室|\boffice\b/i,/公司|\bworkplace\b/i,/家里|在家|\bat home\b/i,/医院|\bhospital\b/i,/机场|\bairport\b/i,/训练场|训练区|\btraining ground\b/i];
+      const currentCue=/(?:现在|此刻|刚刚|正在|还在|今天在|我在|^在|\bright now\b|\bcurrently\b|\bI'm (?:at|in)\b)/i;
+      const pastCue=/回忆|以前|昨天|上次|明天|想起|本来|原来|旧照|之前|\byesterday\b|\blast time\b|\bthrowback\b/i;
+      const grounded=now.location+' '+now.activity+' '+now.scene;
+      const text=squareText(action.text,800),photos=squareNormalizePhotos(action.photos,c.id);
+      if(now.location&&currentCue.test(text)&&!pastCue.test(text)&&claims.some(re=>re.test(text)&&!re.test(grounded)))return false;
+      if(now.meeting&&now.location&&!pastCue.test(text)&&photos.some(x=>!pastCue.test(x.description)&&claims.some(re=>re.test(x.description)&&!re.test(grounded))))return false;
     }
     return true;
   }

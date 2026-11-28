@@ -150,8 +150,16 @@ test('Square: user post, home, public feed and reload on mobile WebKit',async({p
   await page.locator('#mobile-nav [data-tab="square"]').click();
   await expect(page.locator('#sq-post-text')).toBeVisible();
   await page.locator('#sq-post-text').fill('广场测试：今天的电影很好看。');
+  await page.locator('[data-action="square-add-photo"]').click();
+  await page.locator('#sq-virtual-pick').click();
+  await page.locator('#sq-photo-description').fill('电影结束时的灯光。');
+  await page.locator('#sq-add-virtual').click();
   await page.locator('[data-action="square-post"]').click();
   await expect(page.locator('.sq-feed')).toContainText('广场测试：今天的电影很好看。');
+  await expect(page.locator('.sq-feed .sq-photo img')).toHaveAttribute('src',/chat-photo-user\.webp/);
+  await page.locator('.sq-feed [data-action="square-open-photo"]').first().click();
+  await expect(page.locator('.photo-description-paper')).toContainText('电影结束时的灯光。');
+  await page.locator('[data-action="square-photo-back"]').click();
   await page.locator('.sq-feed .sq-avatar-btn').first().click();
   await expect(page.locator('.sq-home')).toContainText('公开签名');
   await expect(page.locator('.sq-home')).toContainText('广场测试：今天的电影很好看。');
