@@ -85,8 +85,27 @@
         const p=getP(data.profileId||params.get('profileId'));return squareHome(p,String(data.ownerId||params.get('ownerId')||SQUARE_USER));
       }
       case '/square-action':{
-        const p=getP(data.profileId);const action=squareApply(p,SQUARE_USER,data);
-        if(!action)bodyErr('此互动无效、内容为空或已经点赞');return {action,...squareFeed(p)};
+        const p=getP(data.profileId);
+        const input=Array.isArray(data.photos)?data.photos:[];
+        if(input.length>4||input.length&&data.type!=='post')bodyErr('每条动态最多四张照片');
+        const photos=[],blobs=[];
+        for(const item of input){
+          const description=squareText(item?.description,2000);
+          if(item?.kind==='virtual'&&description)photos.push({kind:'virtual',description});
+          else if(item?.kind==='gallery'&&isGalleryImage(item.data)){const ref=uid();blobs.push({ref,data:item.data});photos.push({kind:'gallery',ref,description});}
+          else bodyErr('照片格式无效或没有照片描写');
+        }
+        if(blobs.length)await saveChatPhotoBatch(blobs);
+        try{if(!db.profiles.includes(p))bodyErr('身份存档已改变');
+          const action=squareApply(p,SQUARE_USER,{...data,photos});
+          if(!action)bodyErr('此互动无效、内容为空或已经点赞');return {action,...squareFeed(p)};
+        }catch(e){if(blobs.length)await removeChatPhotos(blobs.map(x=>x.ref)).catch(()=>{});throw e;}
+      }
+      case '/square-photo-read':{
+        const p=getP(data.profileId),post=squareWorld(p.id).posts.find(x=>x.id===data.postId);
+        const photo=post?.photos?.[Number(data.index)];
+        if(photo?.kind!=='gallery'||!photo.ref)bodyErr('广场照片不存在');
+        return {data:await readChatPhoto(photo.ref)};
       }
       case '/square-read':{
         const p=getP(data.profileId);squareWorld(p.id).read_at=stamp();save();return squareFeed(p);
@@ -1370,7 +1389,7 @@
     exportData:()=>{const copy=JSON.parse(JSON.stringify(db));copy.connection.api_key='';copy.connection.image_api_key='';copy.connection.archive_api_key='';delete copy.systemLogs;return JSON.stringify({format:'parallel-portable-backup',schemaVersion:1,createdAt:stamp(),data:copy},null,2)},
     async exportDataWithPhotos(){
       const pack=JSON.parse(this.exportData());
-      const refs=[...new Set(pack.data.messages.filter(m=>m.photo_kind==='gallery'&&!m.recalled&&m.engine!=='recalled'&&m.photo_ref).map(m=>m.photo_ref))];
+      const refs=[...new Set([...pack.data.messages.filter(m=>m.photo_kind==='gallery'&&!m.recalled&&m.engine!=='recalled'&&m.photo_ref).map(m=>m.photo_ref),...squarePhotoItems(pack.data).map(x=>x.ref)])];
       pack.chatPhotoFiles=[];
       let size=JSON.stringify(pack).length;
       for(const ref of refs){
@@ -1398,6 +1417,7 @@
         if(!row)bodyErr('备份缺少聊天照片，已停止覆盖存档');
         needed.add(m.photo_ref);m.photo_ref=row.ref;
       }
+      for(const photo of squarePhotoItems(pack.data)){const row=byRef.get(photo.ref);if(!row)bodyErr('备份缺少广场照片，已停止覆盖存档');needed.add(photo.ref);photo.ref=row.ref;}
       const rows=[...needed].map(ref=>byRef.get(ref));
       delete pack.chatPhotoFiles;
       const metadata=JSON.stringify(pack);

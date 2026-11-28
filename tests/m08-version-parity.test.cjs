@@ -42,7 +42,7 @@ const browserRoutes=new Set([...read('parallel_src/parallel_ai_date/offline_modu
 const pythonRoutes=new Set([...read('parallel_src/parallel_ai_date/server.py').matchAll(routeRegexPY)].map(x=>x[1]));
 // M13: intentional browser/portable-only capability, like photo storage and episode archive.
 // The shared UI must explicitly gate the legacy Python shell; this is not a parity bypass.
-const browserOnly=['character-freeze','character-freeze-tick','chat-photo-read','chat-photos','discover-progress','discover-session','episode-archive-tick','square','square-action','square-home','square-read'];
+const browserOnly=['character-freeze','character-freeze-tick','chat-photo-read','chat-photos','discover-progress','discover-session','episode-archive-tick','square','square-action','square-home','square-photo-read','square-read'];
 assert.deepEqual([...browserRoutes].filter(x=>!pythonRoutes.has(x)).sort(),browserOnly,'unexpected browser-only route: investigate feature drift');
 assert.deepEqual([...pythonRoutes].filter(x=>!browserRoutes.has(x)).sort(),[],'unexpected Python-only route: investigate fork');
 // Square requires the browser ledger and the same-request text sidecar. The legacy Python runtime explicitly hides its tab.
