@@ -22,6 +22,7 @@
     target.meetings ||= [];
     if(!Array.isArray(target.meetingCheckpoints))target.meetingCheckpoints=[];
     target.episodicMemories ||= [];
+    if(!target.square||typeof target.square!=='object'||Array.isArray(target.square))target.square={};
     target.episodeArchive ||= {since:Date.now(),jobs:[],deleted:[]};
     target.episodeArchive.jobs ||= [];
     target.episodeArchive.deleted ||= [];

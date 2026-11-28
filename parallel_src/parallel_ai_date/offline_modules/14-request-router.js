@@ -78,6 +78,19 @@
         save();return {ok:true,relation:r,character:char(c,p.id)};
       }
       case '/bootstrap':episodeStore();try{save();}catch{}return {profiles:db.profiles.slice(),sources:[...new Set([...SOURCES,...Array.from(byId.values(),c=>c.source)])].sort(),settings:pub(),catalog_size:byId.size};
+      case '/square':{
+        const p=getP(data.profileId||params.get('profileId'));return squareFeed(p,String(data.author||params.get('author')||''),String(data.before||params.get('before')||''));
+      }
+      case '/square-home':{
+        const p=getP(data.profileId||params.get('profileId'));return squareHome(p,String(data.ownerId||params.get('ownerId')||SQUARE_USER));
+      }
+      case '/square-action':{
+        const p=getP(data.profileId);const action=squareApply(p,SQUARE_USER,data);
+        if(!action)bodyErr('此互动无效、内容为空或已经点赞');return {action,...squareFeed(p)};
+      }
+      case '/square-read':{
+        const p=getP(data.profileId);squareWorld(p.id).read_at=stamp();save();return squareFeed(p);
+      }
       case '/health':return {ok:true,name:'Parallel Portable',version:'0.5.1'};
       case '/identify':return await identifyProfileCanon(data.name||params.get('name')||'',data.source||params.get('source')||'',data.hint||'',data.profileId||'');
       case '/settings':{

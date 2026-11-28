@@ -193,7 +193,8 @@
     const reqMaxTokens=options.min_output_tokens&&mode==='meeting_summary'?Math.min(4096,Math.max(baselineTokens,options.min_output_tokens)):baselineTokens;
     const extraCanon=pObj&&cObj&&['surveillance','diary','meeting_summary','archive'].includes(mode)?profileCanonContext(pObj):'';
     const modelMessages=extraCanon?[{role:'system',content:extraCanon},...messages]:messages;
-    const payload={model:s.model,messages:await resolveChatPhotoInput(modelMessages),temperature:options.temperature??s.temperature,top_p:s.top_p,max_tokens:reqMaxTokens};
+    let squarePlan=null;try{squarePlan=squarePrepare(options);}catch(e){console.warn('Square context skipped:',String(e?.message||e));}
+    const payload={model:s.model,messages:await resolveChatPhotoInput(squareAugment(modelMessages,squarePlan)),temperature:options.temperature??s.temperature,top_p:s.top_p,max_tokens:reqMaxTokens};
     if(options.json_mode&&options.omit_response_format!==true)payload.response_format={type:'json_object'};
     const presetMode=(mode==='meeting'||mode==='chat')?mode:null;
     const modePresets=presetMode?(db.presets||[]).filter(x=>x.mode===presetMode).sort((a,b)=>a.sort_order-b.sort_order):[];
@@ -393,7 +394,7 @@
     if(Array.isArray(result))result=result.map(x=>x.text||'').join('');
     const reasoningRaw=[msgObj.reasoning_content,msgObj.reasoning,choice.reasoning].find(x=>typeof x==='string'&&x.length)||'';
     const finishReason=choice.finish_reason||data?.finish_reason||null;
-    const isTruncated=['length','max_tokens'].includes(String(finishReason||'').toLowerCase());
+    let isTruncated=['length','max_tokens'].includes(String(finishReason||'').toLowerCase());
     const usageRaw=data?.usage||data?.usage_metadata||data?.usageMetadata||null;
     const usageNumber=(...values)=>{for(const v of values){if(typeof v==='number'&&Number.isFinite(v)&&v>=0)return v;}return null;};
     const reasoningTokens=usageNumber(usageRaw?.completion_tokens_details?.reasoning_tokens,usageRaw?.reasoning_tokens,usageRaw?.thoughtsTokenCount);
@@ -423,7 +424,9 @@
         truncation_warning:isLen?'finish_reason=length：输出因达到 max_tokens 上限被截断':''
       });
     }
-    const rawTrimmed=result.trim();
+    const squareResult=squareSeparate(result,squarePlan,isTruncated);
+    const rawTrimmed=String(squareResult.primary||'').trim();
+    if(isTruncated&&squareResult.primaryComplete)isTruncated=false;
     // Check if HTTP 200 assistant content is actually a reverse-proxy wrapped error string
     const proxyWrapped=detectProxyWrappedError(rawTrimmed);
     if(proxyWrapped){
@@ -553,9 +556,11 @@
     if(mode==='meeting'&&!isTruncated&&parsedPreview.length<rawTrimmed.length&&parsedPreview.replace(/\s/g,'')!==rawTrimmed.replace(/\s/g,'')){
       truncWarnings.push('原始内容与解析正文存在非空白差异，请对照两者；不代表模型被截断。');
     }
+    const squareActionLog=squareCommit(squarePlan,squareResult.action);
     recordSystemLog({
       ...logBase,
       status:'success',
+      square_action:squareActionLog,
       http_status:res.status,
       duration_ms:Date.now()-startedMs,
       error:'',
