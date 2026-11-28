@@ -81,7 +81,7 @@ const api=async(path,data)=>{
   try{
     renderTypingChange(key);
     const result=await rawApi(path,data);
-    if(!String(path).startsWith('/square'))scheduleSquareSync();
+    if(!String(path).startsWith('/square')&&typeof scheduleSquareSync==='function')scheduleSquareSync();
     return result;
   }finally{
     endTypingRequest(key);
@@ -605,7 +605,7 @@ function updateNavUnread(){
     if(!count&&dot)dot.remove();
     button.setAttribute('aria-label',count?'消息，'+count+' 个未读会话':'消息');
   }
-  updateSquareUnread();
+  if(typeof updateSquareUnread==='function')updateSquareUnread();
 }
 function markDisplayedIncomingRead(){
   if(state.tab!=='messages'||!state.threadId||document.hidden||!hasCurrentThreadSnapshot())return;
