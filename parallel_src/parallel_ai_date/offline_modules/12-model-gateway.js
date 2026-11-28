@@ -556,9 +556,11 @@
     if(mode==='meeting'&&!isTruncated&&parsedPreview.length<rawTrimmed.length&&parsedPreview.replace(/\s/g,'')!==rawTrimmed.replace(/\s/g,'')){
       truncWarnings.push('原始内容与解析正文存在非空白差异，请对照两者；不代表模型被截断。');
     }
+    const squareActionLog=squareCommit(squarePlan,squareResult.action);
     recordSystemLog({
       ...logBase,
       status:'success',
+      square_action:squareActionLog,
       http_status:res.status,
       duration_ms:Date.now()-startedMs,
       error:'',
@@ -572,7 +574,6 @@
       usage,
       truncation_warning:truncWarnings.join(' ')
     });
-    squareCommit(squarePlan,squareResult.action);
     return options.json_mode?rawTrimmed.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1').trim():replyContent;
   }
   // Discovery uses stable identities, not random IDs for each new card.
