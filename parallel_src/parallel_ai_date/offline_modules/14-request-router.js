@@ -1362,7 +1362,7 @@
     }
   }
   async function durableRequest(...args){
-    await mainReady;if(mainBootFailed)throw mainError();
+    if(mainLoading)await mainReady;if(mainBootFailed)throw mainError();
     mainRequestCount++;
     try{
       const readOnly=(!args[1]&&['/settings','/presets','/system-logs'].includes(args[0]))||args[0]==='/bootstrap';

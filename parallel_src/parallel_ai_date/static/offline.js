@@ -4566,7 +4566,7 @@
     return {rawText,data,parseErr};
   };
   async function llm(messages,options={}){
-    await mainFlush();
+    if(mainPending||mainFailure)await mainFlush();
     const pid=options.profile?.id,cid=options.character?.id;
     if(!pid||!cid)return llmUnfrozen(messages,options);
     if(characterFrozen(pid,cid))bodyErr('角色休眠中，请先解除冻结');
@@ -6909,7 +6909,7 @@
     }
   }
   async function durableRequest(...args){
-    await mainReady;if(mainBootFailed)throw mainError();
+    if(mainLoading)await mainReady;if(mainBootFailed)throw mainError();
     mainRequestCount++;
     try{
       const readOnly=(!args[1]&&['/settings','/presets','/system-logs'].includes(args[0]))||args[0]==='/bootstrap';

@@ -165,7 +165,7 @@
     return {rawText,data,parseErr};
   };
   async function llm(messages,options={}){
-    await mainFlush();
+    if(mainPending||mainFailure)await mainFlush();
     const pid=options.profile?.id,cid=options.character?.id;
     if(!pid||!cid)return llmUnfrozen(messages,options);
     if(characterFrozen(pid,cid))bodyErr('角色休眠中，请先解除冻结');
