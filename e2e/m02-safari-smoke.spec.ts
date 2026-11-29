@@ -173,3 +173,37 @@ test('Square: user post, home, public feed and reload on mobile WebKit',async({p
   await expect(page.locator('.sq-feed')).toContainText('广场测试：今天的电影很好看。');
   expect(errors).toEqual([]);
 });
+
+test('Main IndexedDB: verified cutover, real quota rescue and stale tab write rejection',async({page,context})=>{
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  const initial=await page.evaluate(async()=>{
+    const e=(window as any).ParallelOffline;await e.ready;
+    const p=(await e.request('/profile',{name:'Migration',age:25,gender:'female'})).profile;
+    await e.request('/square-action',{profileId:p.id,type:'post',text:'原文 🐕‍🦺 不丢失'});
+    const legacy=localStorage.getItem('parallel-portable-v2');
+    const original=JSON.parse(e.exportData()).data;
+    // Simulate exhaustion of the old store, but allow the small pointer.
+    const set=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(k,v){if(k==='parallel-portable-v2'&&!String(v).startsWith('PARALLEL-IDB-V1:'))throw new DOMException('quota','QuotaExceededError');return set.call(this,k,v);};
+    try{await e.request('/square-action',{profileId:p.id,type:'post',text:'超出旧配额后仍保存'});}finally{Storage.prototype.setItem=set;}
+    const status=e.storageStatus(),saved=JSON.parse(e.exportData()).data;
+    const before=JSON.parse(await e.exportLegacyData()).data;
+    return {pid:p.id,legacy,mode:status.mode,marker:localStorage.getItem('parallel-portable-v2'),posts:saved.square[p.id].posts.map((x:any)=>x.text),legacyPosts:before.square[p.id].posts.map((x:any)=>x.text),sameProfile:original.profiles[0].id===saved.profiles[0].id};
+  });
+  expect(initial.mode).toBe('indexeddb');expect(initial.marker).toMatch(/^PARALLEL-IDB-V1:/);
+  expect(initial.posts).toEqual(['原文 🐕‍🦺 不丢失','超出旧配额后仍保存']);expect(initial.legacyPosts).toEqual(['原文 🐕‍🦺 不丢失']);expect(initial.sameProfile).toBe(true);
+  await page.reload();
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  const read=await page.evaluate(async pid=>{const e=(window as any).ParallelOffline;await e.ready;return (await e.request('/square',{profileId:pid})).posts.map((x:any)=>x.text);},initial.pid);
+  expect(read).toEqual(['超出旧配额后仍保存','原文 🐕‍🦺 不丢失']);
+  const stale=await context.newPage();await stale.goto('/Parallel/');await expect.poll(()=>stale.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  await stale.evaluate(async()=>{await (window as any).ParallelOffline.ready;});
+  await page.evaluate(async pid=>{await (window as any).ParallelOffline.request('/square-action',{profileId:pid,type:'post',text:'新页面写入'});},initial.pid);
+  const result=await stale.evaluate(async pid=>{const e=(window as any).ParallelOffline;try{await e.request('/square-action',{profileId:pid,type:'post',text:'旧页面不能覆盖'});return 'UNSAFE';}catch(err){return String((err as Error).message);}},initial.pid);
+  expect(result).toContain('主存档未成功保存');
+  await stale.close();
+  await page.reload();await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  const final=await page.evaluate(async pid=>{const e=(window as any).ParallelOffline;await e.ready;return (await e.request('/square',{profileId:pid})).posts.map((x:any)=>x.text);},initial.pid);
+  expect(final).toEqual(['新页面写入','超出旧配额后仍保存','原文 🐕‍🦺 不丢失']);
+});

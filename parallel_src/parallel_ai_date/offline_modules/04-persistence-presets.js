@@ -189,11 +189,10 @@
     if(existing){
       const legacy=await mainRead(handle,'legacy');
       if(!legacy||legacy.token!==existing.token||legacy.raw!==legacyRaw)throw Error('检测到另一个已保存的数据库，禁止自动覆盖');
-      // Never overwrite a possibly newer active database when the pointer was
-      // lost. A failed cutover requires manual recovery, not destructive retry.
-      throw Error('存在尚未完成切换的数据库；请保留原存档并导出备份');
-    }
-    token=uid();revision=await mainWrite(handle,token,0,raw,legacyRaw);
+      // Resume only the exact already-verified candidate; never overwrite it.
+      if(existing.revision!==1||existing.raw!==raw)throw Error('存在尚未完成切换的数据库；请保留原存档并导出备份');
+      token=existing.token;revision=existing.revision;
+    }else{token=uid();revision=await mainWrite(handle,token,0,raw,legacyRaw);}
     const verified=await mainRead(handle,'active'),original=await mainRead(handle,'legacy');
     if(verified?.token!==token||verified.revision!==revision||verified.raw!==raw||original?.raw!==legacyRaw||original.token!==token)throw Error('迁移读回校验失败');
     if(!mainPointerCurrent())throw Error('迁移期间旧存档变化，未切换');
@@ -218,7 +217,7 @@
     const raw=JSON.stringify(db);
     if(mainMode==='indexeddb'||mainMigrating){mainQueueSnapshot(raw);return;}
     try{
-      if(!mainPointerCurrent())throw Error('存档已在其他页面更新');
+      if(mainCanUseIDB&&!mainPointerCurrent())throw Error('存档已在其他页面更新');
       if(raw===lastSavedDataRaw&&lastSavedRaw&&lastSavedRaw.startsWith(STORAGE_COMPRESSED_PREFIX)){storageAvailable=true;return;}
       const stored=encodeStoredJson(raw);
       localStorage.setItem(STORE_KEY,stored);
@@ -241,8 +240,14 @@
     await mainReady;
     if(mainBootFailed||!mainStoreReadable||mainRequestCount>0)throw mainError();
     try{await mainFlush();}catch{}
-    if(mainMode!=='indexeddb'&&mainFailure)throw Error('迁移未完成，请先导出备份；原始本地存档未被覆盖。');
+    if(mainMode!=='indexeddb'&&mainFailure){mainFailure=null;mainMigrating=true;mainQueueSnapshot(JSON.stringify(db));await mainFlush();return {mode:mainMode};}
     mainFailure=null;save();await mainFlush();return {mode:mainMode};
+  }
+  async function mainLegacyBackup(){
+    await mainReady;if(!mainHandle||mainMode!=='indexeddb')throw Error('尚未迁移');
+    const old=await mainRead(mainHandle,'legacy');if(!old||old.token!==mainToken||!old.raw)throw Error('没有旧版存档快照');
+    const data=mainDecode(decompressStoredJson(old.raw));if(data.connection){data.connection.api_key='';data.connection.image_api_key='';data.connection.archive_api_key='';}delete data.systemLogs;
+    return JSON.stringify({format:'parallel-portable-backup',schemaVersion:1,createdAt:stamp(),data},null,2);
   }
   function mainStatus(){return {mode:mainMode,loading:mainLoading,pending:mainPending,error:mainFailure?String(mainFailure.message||mainFailure):'',bytes:mainLoading?0:JSON.stringify(db).length,can_migrate:mainCanUseIDB};}
   if(mainCanUseIDB&&typeof window.addEventListener==='function')window.addEventListener('beforeunload',e=>{if(mainPending||mainFailure||!storageAvailable){e.preventDefault();e.returnValue='';}});

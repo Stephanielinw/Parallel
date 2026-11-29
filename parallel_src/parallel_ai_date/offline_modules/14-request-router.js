@@ -1364,7 +1364,14 @@
   async function durableRequest(...args){
     await mainReady;if(mainBootFailed)throw mainError();
     mainRequestCount++;
-    try{const result=await request(...args);if(mainPending||mainFailure)await mainFlush();return result;}
+    try{
+      const readOnly=(!args[1]&&['/settings','/presets','/system-logs'].includes(args[0]))||args[0]==='/bootstrap';
+      if(mainFailure&&!readOnly)throw mainError();
+      if(mainFailure&&args[0]==='/bootstrap')return {profiles:db.profiles.slice(),sources:[...SOURCES],settings:pub(),catalog_size:byId.size};
+      const result=await request(...args);
+      if(mainPending||mainFailure){try{await mainFlush();}catch(e){if(!readOnly)throw e;}}
+      return result;
+    }
     finally{mainRequestCount--;}
   }
   window.ParallelOffline={
@@ -1373,6 +1380,7 @@
     storageStatus:mainStatus,
     upgradeStorage:mainUpgrade,
     retryStorage:mainRetry,
+    exportLegacyData:mainLegacyBackup,
     stripProtocolTags,
     cleanChatBubbleText,
     storedChatText,
