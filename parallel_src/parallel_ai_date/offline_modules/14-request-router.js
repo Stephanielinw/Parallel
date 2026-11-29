@@ -800,7 +800,7 @@
           const photo=target.photo_ref;
           const result=forgetMessages(p,c,[mid]);
           save();
-          if(photo)void removeChatPhotos([photo]).catch(()=>{});
+          if(photo){await mainFlush();void removeChatPhotos([photo]).catch(()=>{});}
           return {ok:true,...result};
         }catch(e){db=JSON.parse(snapshot);throw e;}
       }
@@ -820,7 +820,7 @@
           const result=forgetMessages(p,c,rows.map(m=>m.id),[mid]);
           if(!rows.length){db.meetings=db.meetings.filter(x=>x.id!==mid);db.episodicMemories=db.episodicMemories.filter(x=>x.source_key!=='meeting:'+mid);}
           save();
-          if(photos.length)void removeChatPhotos(photos).catch(()=>{});
+          if(photos.length){await mainFlush();void removeChatPhotos(photos).catch(()=>{});}
           return {ok:true,...result};
         }catch(e){db=JSON.parse(snapshot);throw e;}
       }
@@ -847,7 +847,7 @@
           event(p.id,c.id,'message_recalled',p.name+' 撤回了一条消息');
           // Keep bytes until the recall metadata has been committed.
           for(const other of db.messages)if(other.profile_id===p.id&&other.character_id===c.id&&other.quote?.id===mid)other.quote=null;
-          if(photoRef){save();void removeChatPhotos([photoRef]).catch(()=>{});}
+          if(photoRef){save();await mainFlush();void removeChatPhotos([photoRef]).catch(()=>{});}
         }
         const q=db.queue[pairKey(p.id,c.id)];
         if(q){q.pending=q.pending.filter(x=>x!==mid);if(!q.pending.length)q.dueAt=0;}
@@ -1171,7 +1171,7 @@
           return {users,queue,queued:true,paused:Boolean(queue.paused),taskState:getTaskState(p.id,c.id,'chat')};
         }catch(e){
           db=JSON.parse(snapshot);
-          await removeChatPhotos(photos.map(x=>x.ref)).catch(()=>{});
+          if(mainMode!=='indexeddb'&&!mainMigrating)await removeChatPhotos(photos.map(x=>x.ref)).catch(()=>{});
           throw e;
         }
       }
@@ -1361,8 +1361,18 @@
       default:bodyErr('未实现请求：'+route);
     }
   }
+  async function durableRequest(...args){
+    await mainReady;if(mainBootFailed)throw mainError();
+    mainRequestCount++;
+    try{const result=await request(...args);if(mainPending||mainFailure)await mainFlush();return result;}
+    finally{mainRequestCount--;}
+  }
   window.ParallelOffline={
-    request,
+    request:durableRequest,
+    ready:mainReady,
+    storageStatus:mainStatus,
+    upgradeStorage:mainUpgrade,
+    retryStorage:mainRetry,
     stripProtocolTags,
     cleanChatBubbleText,
     storedChatText,
@@ -1386,8 +1396,9 @@
     parseTranslationBatchResponse,
     buildPromptPreview:(pid,cid,mode='chat',opts={})=>prompt(getP(pid),getC(cid),mode,Array.isArray(opts?.pendingIds)?opts.pendingIds:(queueInfo(pid,cid).pendingIds||[]),opts),
     get storageAvailable(){return storageAvailable},
-    exportData:()=>{const copy=JSON.parse(JSON.stringify(db));copy.connection.api_key='';copy.connection.image_api_key='';copy.connection.archive_api_key='';delete copy.systemLogs;return JSON.stringify({format:'parallel-portable-backup',schemaVersion:1,createdAt:stamp(),data:copy},null,2)},
+    exportData:()=>{if(mainLoading||mainBootFailed)throw mainError();const copy=JSON.parse(JSON.stringify(db));copy.connection.api_key='';copy.connection.image_api_key='';copy.connection.archive_api_key='';delete copy.systemLogs;return JSON.stringify({format:'parallel-portable-backup',schemaVersion:1,createdAt:stamp(),data:copy},null,2)},
     async exportDataWithPhotos(){
+      await mainReady;
       const pack=JSON.parse(this.exportData());
       const refs=[...new Set([...pack.data.messages.filter(m=>m.photo_kind==='gallery'&&!m.recalled&&m.engine!=='recalled'&&m.photo_ref).map(m=>m.photo_ref),...squarePhotoItems(pack.data).map(x=>x.ref)])];
       pack.chatPhotoFiles=[];
@@ -1403,7 +1414,8 @@
     async importDataWithPhotos(raw){
       if(typeof raw!=='string'||raw.length>100*1024*1024)bodyErr('备份体积过大');
       let pack;try{pack=JSON.parse(raw)}catch{bodyErr('不是有效 JSON 文件')}
-      if(!Object.prototype.hasOwnProperty.call(pack,'chatPhotoFiles'))return this.importData(raw);
+      await mainReady;
+      if(!Object.prototype.hasOwnProperty.call(pack,'chatPhotoFiles'))return await this.importData(raw);
       if(pack.format!=='parallel-portable-backup'||pack.schemaVersion!==1||!Array.isArray(pack.data?.messages)||!Array.isArray(pack.chatPhotoFiles))bodyErr('照片备份格式无效');
       const byRef=new Map();
       for(const row of pack.chatPhotoFiles){
@@ -1423,9 +1435,10 @@
       const metadata=JSON.stringify(pack);
       if(metadata.length>20*1024*1024)bodyErr('文字存档体积过大');
       if(rows.length)await saveChatPhotoBatch(rows);
-      try{return this.importData(metadata)}catch(e){await removeChatPhotos(rows.map(row=>row.ref)).catch(()=>{});throw e;}
+      try{return await this.importData(metadata)}catch(e){if(mainMode!=='indexeddb'&&!mainMigrating)await removeChatPhotos(rows.map(row=>row.ref)).catch(()=>{});throw e;}
     },
     importData:(raw)=>{
+      if(mainLoading||mainBootFailed)throw mainError();
       if(typeof raw!=='string'||raw.length>20*1024*1024)bodyErr('备份体积过大');
       let pack;try{pack=JSON.parse(raw)}catch{bodyErr('不是有效 JSON 文件')}
       if(pack.format!=='parallel-portable-backup'||pack.schemaVersion!==1||!pack.data)bodyErr('这不是 Parallel 单 HTML 版的备份');
@@ -1437,7 +1450,7 @@
       delete loaded.systemLogs;
       ensureDbFields(loaded);
       const previous=db;
-      db=loaded;try{save();syncDiscoveredCatalog(db);}catch(e){db=previous;syncDiscoveredCatalog(db);throw e;}return {profiles:db.profiles.length,messages:db.messages.length};
+      db=loaded;try{save();syncDiscoveredCatalog(db);}catch(e){db=previous;syncDiscoveredCatalog(db);throw e;}const result={profiles:db.profiles.length,messages:db.messages.length};return mainPending||mainFailure?mainFlush().then(()=>result):result;
     }
   };
 })();

@@ -450,28 +450,153 @@
     sanitizeStoredData(target);
   };
   let legacySystemLogs=[];
+  // Main snapshots use a distinct database from photos/logs. The old localStorage
+  // key becomes a tiny verified pointer only AFTER the migration transaction.
+  const MAIN_IDB_PREFIX='PARALLEL-IDB-V1:',MAIN_IDB_SENTINEL='parallel-main-idb-active-v1';
+  const mainCanUseIDB=typeof window.indexedDB?.open==='function'&&!!window.document;
+  let mainMode='localStorage',mainHandle=null,mainRevision=0,mainToken='',mainQueue=Promise.resolve(),mainPending=0,mainFailure=null,mainLoading=false,mainBootFailed=false,mainMigrating=false,mainRequestCount=0;
+  const mainError=()=>Error('主存档未成功保存。请先导出完整备份，再在终端重试保存；不要清理网站数据。');
+  function mainOpen(){
+    return new Promise((resolve,reject)=>{
+      let done=false,req;const finish=(error,value)=>{if(done){try{value?.close();}catch{}return;}done=true;clearTimeout(timer);error?reject(error):resolve(value);};
+      const timer=setTimeout(()=>finish(Error('IndexedDB 打开超时')),5000);
+      try{req=window.indexedDB.open('parallel-main-snapshot-v1',1);
+        req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains('snapshots'))req.result.createObjectStore('snapshots');};
+        req.onsuccess=()=>{const handle=req.result;handle.onversionchange=()=>{handle.close();mainHandle=null;mainFailure=Error('数据库版本已变化');storageAvailable=false;};finish(null,handle);};
+        req.onerror=()=>finish(req.error||Error('IndexedDB 打开失败'));req.onblocked=()=>finish(Error('其他页面占用数据库'));
+      }catch(e){finish(e);}
+    });
+  }
+  function mainRead(handle,key){
+    return new Promise((resolve,reject)=>{try{const tx=handle.transaction('snapshots','readonly'),req=tx.objectStore('snapshots').get(key);let value;
+      req.onsuccess=()=>{value=req.result;};tx.oncomplete=()=>resolve(value);tx.onabort=tx.onerror=()=>reject(tx.error||Error('读取主存档失败'));
+    }catch(e){reject(e);}});
+  }
+  function mainWrite(handle,token,expected,raw,legacyRaw){
+    return new Promise((resolve,reject)=>{
+      let revision=0,failure=null;try{
+        const tx=handle.transaction('snapshots','readwrite'),store=tx.objectStore('snapshots'),req=store.get('active');
+        req.onsuccess=()=>{try{
+          const prior=req.result;
+          if(expected===0?!!prior:!prior||prior.token!==token||prior.revision!==expected)throw Error('存档已在其他页面更新，禁止覆盖；请导出本页备份。');
+          revision=expected+1;
+          if(expected===0)store.put({token,raw:legacyRaw},'legacy');
+          store.put({token,revision,raw},'active');
+        }catch(e){failure=e;try{tx.abort();}catch{}}};
+        tx.oncomplete=()=>resolve(revision);tx.onabort=tx.onerror=()=>reject(failure||tx.error||Error('IndexedDB 写入失败'));
+      }catch(e){reject(e);}
+    });
+  }
+  function mainDecode(raw){
+    const parsed=JSON.parse(raw);if(!parsed||!Array.isArray(parsed.profiles)||!Array.isArray(parsed.messages))throw Error('主存档格式无效');return parsed;
+  }
+  function mainPointerCurrent(){try{return localStorage.getItem(STORE_KEY)===lastSavedRaw;}catch{return false;}}
+  function mainLoad(raw){
+    const loaded=mainDecode(raw);legacySystemLogs=Array.isArray(loaded.systemLogs)?loaded.systemLogs:[];delete loaded.systemLogs;
+    ensureDbFields(loaded);db=loaded;syncDiscoveredCatalog(db);
+  }
+  let mainInitialPointer='';
   try {
-    const raw=localStorage.getItem(STORE_KEY);
+    const raw=localStorage.getItem(STORE_KEY),sentinel=localStorage.getItem(MAIN_IDB_SENTINEL);
     lastSavedRaw=raw;
-    const decoded=raw?decompressStoredJson(raw):'';
-    lastSavedDataRaw=decoded||null;
-    db=raw?JSON.parse(decoded):empty();
-    if(!db||!Array.isArray(db.profiles))throw Error('broken');
-    legacySystemLogs=Array.isArray(db.systemLogs)?db.systemLogs:[];
-    delete db.systemLogs;
-    ensureDbFields(db);syncDiscoveredCatalog(db);
-  }catch(err){db=empty();storageAvailable=false;mainStoreReadable=false;}
-  const save=()=>{
-    if(!mainStoreReadable)throw Error('无法安全读取原存档，已停止覆盖；请先导出备份。');
+    if(raw?.startsWith(MAIN_IDB_PREFIX)||sentinel?.startsWith(MAIN_IDB_PREFIX)){
+      mainInitialPointer=raw?.startsWith(MAIN_IDB_PREFIX)?raw:sentinel;
+      mainLoading=true;db=empty();storageAvailable=false;
+    }else{
+      const decoded=raw?decompressStoredJson(raw):'';
+      lastSavedDataRaw=decoded||null;
+      if(decoded)mainLoad(decoded);else{db=empty();ensureDbFields(db);syncDiscoveredCatalog(db);}
+    }
+  }catch(err){db=empty();storageAvailable=false;mainStoreReadable=false;mainBootFailed=true;}
+  const mainReady=mainLoading?(async()=>{
     try{
-      const raw=JSON.stringify(db);
-      if(raw===lastSavedDataRaw&&lastSavedRaw&&lastSavedRaw.startsWith(STORAGE_COMPRESSED_PREFIX)&&localStorage.getItem(STORE_KEY)===lastSavedRaw){storageAvailable=true;return;}
+      if(!mainCanUseIDB)throw Error('当前浏览器不支持主存档数据库');
+      mainHandle=await mainOpen();const row=await mainRead(mainHandle,'active');
+      if(!row||MAIN_IDB_PREFIX+row.token!==mainInitialPointer||!Number.isInteger(row.revision)||row.revision<1||typeof row.raw!=='string')throw Error('IndexedDB 主存档指针校验失败');
+      mainLoad(row.raw);mainMode='indexeddb';mainToken=row.token;mainRevision=row.revision;lastSavedDataRaw=row.raw;
+      if(!mainPointerCurrent()||lastSavedRaw!==mainInitialPointer){mainFailure=Error('旧页面修改了存档入口；已读取数据库，但禁止覆盖');storageAvailable=false;}
+      else storageAvailable=true;
+    }catch(e){mainFailure=e;mainBootFailed=true;mainStoreReadable=false;storageAvailable=false;}
+    finally{mainLoading=false;}
+  })():Promise.resolve();
+  function mainEnqueue(work){
+    mainPending++;
+    mainQueue=mainQueue.then(async()=>{if(mainFailure)throw mainFailure;await work();}).catch(e=>{mainFailure=e;storageAvailable=false;}).finally(()=>{mainPending--;});
+  }
+  async function mainFlush(){
+    // Include writes queued while an earlier transaction is finishing.
+    for(;;){const pending=mainQueue;await pending;if(pending===mainQueue)break;}
+    if(mainFailure)throw mainError();
+  }
+  async function mainMigrate(raw){
+    if(!mainCanUseIDB)throw Error('当前浏览器不能使用 IndexedDB');
+    if(!mainPointerCurrent())throw Error('存档已在其他页面更新，请先备份');
+    const legacyRaw=lastSavedRaw,handle=mainHandle||await mainOpen();
+    mainHandle=handle;
+    const existing=await mainRead(handle,'active');
+    // If an earlier migration reached IDB but not the pointer, only resume when
+    // the exact immutable source is still the current legacy localStorage.
+    let token,revision;
+    if(existing){
+      const legacy=await mainRead(handle,'legacy');
+      if(!legacy||legacy.token!==existing.token||legacy.raw!==legacyRaw)throw Error('检测到另一个已保存的数据库，禁止自动覆盖');
+      // Never overwrite a possibly newer active database when the pointer was
+      // lost. A failed cutover requires manual recovery, not destructive retry.
+      throw Error('存在尚未完成切换的数据库；请保留原存档并导出备份');
+    }
+    token=uid();revision=await mainWrite(handle,token,0,raw,legacyRaw);
+    const verified=await mainRead(handle,'active'),original=await mainRead(handle,'legacy');
+    if(verified?.token!==token||verified.revision!==revision||verified.raw!==raw||original?.raw!==legacyRaw||original.token!==token)throw Error('迁移读回校验失败');
+    if(!mainPointerCurrent())throw Error('迁移期间旧存档变化，未切换');
+    const marker=MAIN_IDB_PREFIX+token;
+    localStorage.setItem(STORE_KEY,marker);
+    if(localStorage.getItem(STORE_KEY)!==marker)throw Error('迁移入口写入失败');
+    lastSavedRaw=marker;lastSavedDataRaw=raw;mainToken=token;mainRevision=revision;mainMode='indexeddb';storageAvailable=true;
+    try{localStorage.setItem(MAIN_IDB_SENTINEL,marker);}catch{}
+  }
+  function mainQueueSnapshot(raw){
+    mainEnqueue(async()=>{
+      if(mainMode!=='indexeddb'){await mainMigrate(raw);mainMigrating=false;return;}
+      if(!mainPointerCurrent()||!mainHandle)throw Error('存档入口或数据库状态已变化');
+      if(raw===lastSavedDataRaw){storageAvailable=true;return;}
+      mainRevision=await mainWrite(mainHandle,mainToken,mainRevision,raw);
+      lastSavedDataRaw=raw;storageAvailable=true;
+    });
+  }
+  const save=()=>{
+    if(!mainStoreReadable||mainLoading||mainBootFailed)throw Error('无法安全读取原存档，已停止覆盖；请先导出备份。');
+    if(mainFailure)throw mainError();
+    const raw=JSON.stringify(db);
+    if(mainMode==='indexeddb'||mainMigrating){mainQueueSnapshot(raw);return;}
+    try{
+      if(!mainPointerCurrent())throw Error('存档已在其他页面更新');
+      if(raw===lastSavedDataRaw&&lastSavedRaw&&lastSavedRaw.startsWith(STORAGE_COMPRESSED_PREFIX)){storageAvailable=true;return;}
       const stored=encodeStoredJson(raw);
       localStorage.setItem(STORE_KEY,stored);
       lastSavedRaw=stored;lastSavedDataRaw=raw;storageAvailable=true;
+    }catch(err){
+      if(mainCanUseIDB&&mainPointerCurrent()&&(/quota|storage|容量|空间/i.test(String(err?.name||'')+' '+String(err?.message||err)))){mainMigrating=true;mainQueueSnapshot(raw);return;}
+      storageAvailable=false;throw Error('浏览器本地空间不足或禁止保存。请先导出备份并释放空间。后续保存会继续尝试，不会静默跳过。');
     }
-    catch(err){storageAvailable=false;throw Error('浏览器本地空间不足或禁止保存。请先导出备份并释放空间。后续保存会继续尝试，不会静默跳过。');}
   };
+  async function mainUpgrade(){
+    await mainReady;
+    if(mainBootFailed||!mainStoreReadable)throw mainError();
+    if(mainRequestCount>0)throw Error('仍有聊天或生成任务正在运行，请完成后迁移');
+    await mainFlush();
+    if(mainMode==='indexeddb')return {mode:mainMode};
+    mainMigrating=true;mainQueueSnapshot(JSON.stringify(db));await mainFlush();
+    return {mode:mainMode};
+  }
+  async function mainRetry(){
+    await mainReady;
+    if(mainBootFailed||!mainStoreReadable||mainRequestCount>0)throw mainError();
+    try{await mainFlush();}catch{}
+    if(mainMode!=='indexeddb'&&mainFailure)throw Error('迁移未完成，请先导出备份；原始本地存档未被覆盖。');
+    mainFailure=null;save();await mainFlush();return {mode:mainMode};
+  }
+  function mainStatus(){return {mode:mainMode,loading:mainLoading,pending:mainPending,error:mainFailure?String(mainFailure.message||mainFailure):'',bytes:mainLoading?0:JSON.stringify(db).length,can_migrate:mainCanUseIDB};}
+  if(mainCanUseIDB&&typeof window.addEventListener==='function')window.addEventListener('beforeunload',e=>{if(mainPending||mainFailure||!storageAvailable){e.preventDefault();e.returnValue='';}});
   // Diagnostics never share the authoritative save or its failure state.
   const LOG_MAX_COUNT=40,LOG_MAX_BYTES=4*1024*1024;
   const logByteSize=x=>{const s=JSON.stringify(x);return typeof TextEncoder==='function'?new TextEncoder().encode(s).length:s.length*3;};
@@ -543,7 +668,7 @@
     await persistLogState();
   })();
   // Keep the authoritative in-memory save if the first write fails.
-  if(mainStoreReadable){try{save();}catch{}}
+  if(mainStoreReadable&&!mainLoading){try{save();}catch{}}
   const bodyErr=s=>{throw Error(s)};
   const validatePresetPackage=(pack)=>{
     if(pack&&pack.format==='elsewhere-preset'){
@@ -4436,6 +4561,7 @@
     return {rawText,data,parseErr};
   };
   async function llm(messages,options={}){
+    await mainFlush();
     const pid=options.profile?.id,cid=options.character?.id;
     if(!pid||!cid)return llmUnfrozen(messages,options);
     if(characterFrozen(pid,cid))bodyErr('角色休眠中，请先解除冻结');
@@ -6216,7 +6342,7 @@
           const photo=target.photo_ref;
           const result=forgetMessages(p,c,[mid]);
           save();
-          if(photo)void removeChatPhotos([photo]).catch(()=>{});
+          if(photo){await mainFlush();void removeChatPhotos([photo]).catch(()=>{});}
           return {ok:true,...result};
         }catch(e){db=JSON.parse(snapshot);throw e;}
       }
@@ -6236,7 +6362,7 @@
           const result=forgetMessages(p,c,rows.map(m=>m.id),[mid]);
           if(!rows.length){db.meetings=db.meetings.filter(x=>x.id!==mid);db.episodicMemories=db.episodicMemories.filter(x=>x.source_key!=='meeting:'+mid);}
           save();
-          if(photos.length)void removeChatPhotos(photos).catch(()=>{});
+          if(photos.length){await mainFlush();void removeChatPhotos(photos).catch(()=>{});}
           return {ok:true,...result};
         }catch(e){db=JSON.parse(snapshot);throw e;}
       }
@@ -6263,7 +6389,7 @@
           event(p.id,c.id,'message_recalled',p.name+' 撤回了一条消息');
           // Keep bytes until the recall metadata has been committed.
           for(const other of db.messages)if(other.profile_id===p.id&&other.character_id===c.id&&other.quote?.id===mid)other.quote=null;
-          if(photoRef){save();void removeChatPhotos([photoRef]).catch(()=>{});}
+          if(photoRef){save();await mainFlush();void removeChatPhotos([photoRef]).catch(()=>{});}
         }
         const q=db.queue[pairKey(p.id,c.id)];
         if(q){q.pending=q.pending.filter(x=>x!==mid);if(!q.pending.length)q.dueAt=0;}
@@ -6587,7 +6713,7 @@
           return {users,queue,queued:true,paused:Boolean(queue.paused),taskState:getTaskState(p.id,c.id,'chat')};
         }catch(e){
           db=JSON.parse(snapshot);
-          await removeChatPhotos(photos.map(x=>x.ref)).catch(()=>{});
+          if(mainMode!=='indexeddb'&&!mainMigrating)await removeChatPhotos(photos.map(x=>x.ref)).catch(()=>{});
           throw e;
         }
       }
@@ -6777,8 +6903,18 @@
       default:bodyErr('未实现请求：'+route);
     }
   }
+  async function durableRequest(...args){
+    await mainReady;if(mainBootFailed)throw mainError();
+    mainRequestCount++;
+    try{const result=await request(...args);if(mainPending||mainFailure)await mainFlush();return result;}
+    finally{mainRequestCount--;}
+  }
   window.ParallelOffline={
-    request,
+    request:durableRequest,
+    ready:mainReady,
+    storageStatus:mainStatus,
+    upgradeStorage:mainUpgrade,
+    retryStorage:mainRetry,
     stripProtocolTags,
     cleanChatBubbleText,
     storedChatText,
@@ -6802,8 +6938,9 @@
     parseTranslationBatchResponse,
     buildPromptPreview:(pid,cid,mode='chat',opts={})=>prompt(getP(pid),getC(cid),mode,Array.isArray(opts?.pendingIds)?opts.pendingIds:(queueInfo(pid,cid).pendingIds||[]),opts),
     get storageAvailable(){return storageAvailable},
-    exportData:()=>{const copy=JSON.parse(JSON.stringify(db));copy.connection.api_key='';copy.connection.image_api_key='';copy.connection.archive_api_key='';delete copy.systemLogs;return JSON.stringify({format:'parallel-portable-backup',schemaVersion:1,createdAt:stamp(),data:copy},null,2)},
+    exportData:()=>{if(mainLoading||mainBootFailed)throw mainError();const copy=JSON.parse(JSON.stringify(db));copy.connection.api_key='';copy.connection.image_api_key='';copy.connection.archive_api_key='';delete copy.systemLogs;return JSON.stringify({format:'parallel-portable-backup',schemaVersion:1,createdAt:stamp(),data:copy},null,2)},
     async exportDataWithPhotos(){
+      await mainReady;
       const pack=JSON.parse(this.exportData());
       const refs=[...new Set([...pack.data.messages.filter(m=>m.photo_kind==='gallery'&&!m.recalled&&m.engine!=='recalled'&&m.photo_ref).map(m=>m.photo_ref),...squarePhotoItems(pack.data).map(x=>x.ref)])];
       pack.chatPhotoFiles=[];
@@ -6819,7 +6956,8 @@
     async importDataWithPhotos(raw){
       if(typeof raw!=='string'||raw.length>100*1024*1024)bodyErr('备份体积过大');
       let pack;try{pack=JSON.parse(raw)}catch{bodyErr('不是有效 JSON 文件')}
-      if(!Object.prototype.hasOwnProperty.call(pack,'chatPhotoFiles'))return this.importData(raw);
+      await mainReady;
+      if(!Object.prototype.hasOwnProperty.call(pack,'chatPhotoFiles'))return await this.importData(raw);
       if(pack.format!=='parallel-portable-backup'||pack.schemaVersion!==1||!Array.isArray(pack.data?.messages)||!Array.isArray(pack.chatPhotoFiles))bodyErr('照片备份格式无效');
       const byRef=new Map();
       for(const row of pack.chatPhotoFiles){
@@ -6839,9 +6977,10 @@
       const metadata=JSON.stringify(pack);
       if(metadata.length>20*1024*1024)bodyErr('文字存档体积过大');
       if(rows.length)await saveChatPhotoBatch(rows);
-      try{return this.importData(metadata)}catch(e){await removeChatPhotos(rows.map(row=>row.ref)).catch(()=>{});throw e;}
+      try{return await this.importData(metadata)}catch(e){if(mainMode!=='indexeddb'&&!mainMigrating)await removeChatPhotos(rows.map(row=>row.ref)).catch(()=>{});throw e;}
     },
     importData:(raw)=>{
+      if(mainLoading||mainBootFailed)throw mainError();
       if(typeof raw!=='string'||raw.length>20*1024*1024)bodyErr('备份体积过大');
       let pack;try{pack=JSON.parse(raw)}catch{bodyErr('不是有效 JSON 文件')}
       if(pack.format!=='parallel-portable-backup'||pack.schemaVersion!==1||!pack.data)bodyErr('这不是 Parallel 单 HTML 版的备份');
@@ -6853,7 +6992,7 @@
       delete loaded.systemLogs;
       ensureDbFields(loaded);
       const previous=db;
-      db=loaded;try{save();syncDiscoveredCatalog(db);}catch(e){db=previous;syncDiscoveredCatalog(db);throw e;}return {profiles:db.profiles.length,messages:db.messages.length};
+      db=loaded;try{save();syncDiscoveredCatalog(db);}catch(e){db=previous;syncDiscoveredCatalog(db);throw e;}const result={profiles:db.profiles.length,messages:db.messages.length};return mainPending||mainFailure?mainFlush().then(()=>result):result;
     }
   };
 })();
