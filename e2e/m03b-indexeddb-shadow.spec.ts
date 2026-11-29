@@ -126,6 +126,9 @@ test('M03-B: abort, recovery, source-change detection and corrupted candidate fa
   },first.backup);
   expect(before.status.sourceEncoding).toBe('plain-json');
   expect(before.copy).toEqual(JSON.parse(first.backup));
+  // The first fixture deliberately replaces the active localStorage bytes outside the engine.
+  // Reload the authoritative source before the next legitimate write. Production now rejects stale writers.
+  await boot(page);
   const second=await seed(page,{count:76,plain:false});
   const failed=await page.evaluate(async backup=>{
     const lab=(window as any).M03BShadowLab,source=localStorage.getItem('parallel-portable-v2');
