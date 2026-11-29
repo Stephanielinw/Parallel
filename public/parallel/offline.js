@@ -490,7 +490,7 @@
   function mainDecode(raw){
     const parsed=JSON.parse(raw);if(!parsed||!Array.isArray(parsed.profiles)||!Array.isArray(parsed.messages))throw Error('主存档格式无效');return parsed;
   }
-  function mainPointerCurrent(){try{return localStorage.getItem(STORE_KEY)===lastSavedRaw;}catch{return false;}}
+  function mainPointerCurrent(){try{const live=localStorage.getItem(STORE_KEY);return live===lastSavedRaw&&(mainMode!=='indexeddb'||live===MAIN_IDB_PREFIX+mainToken);}catch{return false;}}
   function mainLoad(raw){
     const loaded=mainDecode(raw);legacySystemLogs=Array.isArray(loaded.systemLogs)?loaded.systemLogs:[];delete loaded.systemLogs;
     ensureDbFields(loaded);db=loaded;syncDiscoveredCatalog(db);

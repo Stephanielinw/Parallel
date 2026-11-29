@@ -207,3 +207,25 @@ test('Main IndexedDB: verified cutover, real quota rescue and stale tab write re
   const final=await page.evaluate(async pid=>{const e=(window as any).ParallelOffline;await e.ready;return (await e.request('/square',{profileId:pid})).posts.map((x:any)=>x.text);},initial.pid);
   expect(final).toEqual(['新页面写入','超出旧配额后仍保存','原文 🐕‍🦺 不丢失']);
 });
+
+test('Main IndexedDB: failed pointer switch preserves old localStorage and retries exact snapshot',async({page})=>{
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  const result=await page.evaluate(async()=>{
+    const e=(window as any).ParallelOffline;await e.ready;
+    const p=(await e.request('/profile',{name:'Failure recovery',age:25,gender:'female'})).profile;
+    await e.request('/square-action',{profileId:p.id,type:'post',text:'保留旧数据'});
+    const original=localStorage.getItem('parallel-portable-v2');
+    const set=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k==='parallel-portable-v2')throw new DOMException('quota','QuotaExceededError');return set.call(this,k,v);};
+    let failure='';
+    try{await e.request('/square-action',{profileId:p.id,type:'post',text:'未落盘的新数据'});}catch(err){failure=String((err as Error).message);}finally{Storage.prototype.setItem=set;}
+    const untouched=localStorage.getItem('parallel-portable-v2')===original;
+    const backup=JSON.parse(e.exportData()).data.square[p.id].posts.map((x:any)=>x.text);
+    await e.retryStorage();
+    return {failure,untouched,backup,mode:e.storageStatus().mode,marker:localStorage.getItem('parallel-portable-v2')};
+  });
+  expect(result.failure).toContain('主存档未成功保存');
+  expect(result.untouched).toBe(true);
+  expect(result.backup).toEqual(['保留旧数据','未落盘的新数据']);
+  expect(result.mode).toBe('indexeddb');expect(result.marker).toMatch(/^PARALLEL-IDB-V1:/);
+});
