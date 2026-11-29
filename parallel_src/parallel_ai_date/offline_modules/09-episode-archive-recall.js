@@ -207,6 +207,7 @@
   const retrieveRelevantMemories=(pid,cid,queryText='',excludeMsgIds=new Set(),limit=4,maxChars=1200,asOf=0,discardedIds=null,activeMeetingId='')=>{
     const generatedTypes=new Set(['meeting_summary','episode-summary','daily-summary']);
     const sourceEvidenceValid=item=>{
+      if(item.source_type==='square')return squareMemoryVisible(item);
       if(!generatedTypes.has(item.source_type))return true;
       const ids=item.raw_msg_ids||[];
       // A generated summary without extant primary-source messages is only a
