@@ -1265,8 +1265,14 @@ test('ROUND-02: Complete 26-entry Elsewhere preset lifecycle, compilation order,
   assert.equal(enterChris.mode, 'meeting');
   assertValidMeetingPayload(capturedCalls[capturedCalls.length - 1].body.messages, '奈恩', 'Chris Redfield');
   assert.ok(
-    !JSON.stringify(capturedCalls[capturedCalls.length - 1].body.messages).includes('Leon S. Kennedy'),
-    'Switching character dynamically rebinds {{char}} to Chris Redfield without Leon residue'
+    !JSON.stringify(capturedCalls[capturedCalls.length - 1].body.messages.map((m: {role:string;content:string}) => {
+      // A separately sampled Square actor can legitimately be Leon. The original
+      // chat/meeting payload must remain isolated; never strip ordinary history.
+      const marker = '\n\n【独立附带任务 · 广场】';
+      const split = m.role === 'system' && typeof m.content === 'string' ? m.content.indexOf(marker) : -1;
+      return split < 0 ? m : {...m, content: m.content.slice(0, split)};
+    })).includes('Leon S. Kennedy'),
+    'Switching character dynamically rebinds {{char}} to Chris Redfield without Leon residue in the primary task'
   );
 
   const enterProfileB = await engine.request('/mode', {
