@@ -556,7 +556,7 @@
     if(mode==='meeting'&&!isTruncated&&parsedPreview.length<rawTrimmed.length&&parsedPreview.replace(/\s/g,'')!==rawTrimmed.replace(/\s/g,'')){
       truncWarnings.push('原始内容与解析正文存在非空白差异，请对照两者；不代表模型被截断。');
     }
-    const squareActionLog=squareCommit(squarePlan,squareResult.action);
+    const squareActionLog=squareCommit(squarePlan,squareResult.action,rawTrimmed);
     recordSystemLog({
       ...logBase,
       status:'success',

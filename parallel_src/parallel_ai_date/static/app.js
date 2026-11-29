@@ -249,19 +249,76 @@ function updateSquareUnread(data,pid=state.activeId){if(data){squareUI.unreadPid
 function scheduleSquareSync(){if(!globalThis.ParallelOffline||!state.activeId||squareUI.syncTimer)return;const pid=state.activeId;squareUI.syncTimer=setTimeout(async()=>{squareUI.syncTimer=null;if(state.activeId!==pid)return;try{const data=await rawApi('/square',{profileId:pid});if(state.activeId!==pid)return;updateSquareUnread(data,pid);if(state.tab==='square'&&squareUI.pid===pid&&squareUI.data&&data.revision!==squareUI.data.revision&&!document.querySelector('.modal-overlay')&&document.activeElement!==$('sq-post-text')){const scroll=$('view').scrollTop,existing=squareUI.data.posts||[],ids=new Set(data.posts.map(x=>x.id));if(existing.length>50)data.posts.push(...existing.filter(x=>!ids.has(x.id)));renderSquare(data,$('sq-post-text')?.value||'');$('view').scrollTop=scroll;}}catch{}},150);}
 const sqTime=t=>{const d=new Date(t);return Number.isNaN(d.getTime())?'':d.toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});};
 function sqAvatar(a){if(!a)return '<span class="mini-avatar">?</span>';return '<button type="button" class="sq-avatar-btn" data-action="open-square-home" data-id="'+esc(a.id)+'" title="'+esc(a.name)+' 的主页">'+avatar(a)+'</button>';}
+
+const squarePhotoDrafts=new Map(),squarePhotoCache=new Map();
+const sqDraftPhotos=()=>squarePhotoDrafts.get(state.activeId)||[];
+const sqPhotoKey=(pid,post,index)=>JSON.stringify([pid,post,index]);
+function sqPhotoGrid(p){
+  const photos=Array.isArray(p.photos)?p.photos:[],sender=p.author_id==='@player'?'user':'ai';
+  if(!photos.length)return '';
+  return '<div class="sq-photo-grid '+(photos.length===1?'single':'')+'">'+photos.map((x,i)=>{
+    const gallery=x.kind==='gallery',src=gallery?squarePhotoCache.get(sqPhotoKey(state.activeId,p.id,i)):chatPhotoAsset(sender);
+    return '<button type="button" class="sq-photo" data-action="square-open-photo" data-id="'+esc(p.id)+'" data-index="'+i+'" data-kind="'+esc(x.kind)+'" data-description="'+esc(x.description||'')+'" aria-label="查看广场照片"><img '+(src?'src="'+esc(src)+'"':'')+' '+(gallery&&!src?'data-sq-photo-load="'+esc(p.id)+'" data-sq-index="'+i+'"':'')+' loading="lazy" alt="'+(gallery?'真实照片':'点击查看照片内容')+'"></button>';
+  }).join('')+'</div>';
+}
+async function hydrateSquarePhotos(){
+  const pid=state.activeId;
+  for(const img of document.querySelectorAll('[data-sq-photo-load]')){
+    const post=img.dataset.sqPhotoLoad,index=Number(img.dataset.sqIndex),key=sqPhotoKey(pid,post,index);delete img.dataset.sqPhotoLoad;
+    try{const data=squarePhotoCache.get(key)||(await rawApi('/square-photo-read',{profileId:pid,postId:post,index})).data;if(state.activeId!==pid)continue;
+      if(squarePhotoCache.size>=32)squarePhotoCache.delete(squarePhotoCache.keys().next().value);
+      squarePhotoCache.set(key,data);if(img.isConnected)img.src=data;
+    }catch{if(img.isConnected)img.alt='本地照片不可用';}
+  }
+}
+function sqDraftPhotoHtml(){
+  return sqDraftPhotos().map((x,i)=>'<div class="sq-draft-photo"><img src="'+esc(x.kind==='gallery'?x.data:chatPhotoAsset('user'))+'" alt="待发布照片"><span>'+esc(x.description||'真实照片')+'</span><button type="button" class="icon-btn" data-action="square-remove-photo" data-index="'+i+'" aria-label="移除照片">'+I('x')+'</button></div>').join('');
+}
+function renderSqPhotoDraft(){const el=$('sq-photo-draft');if(el)el.innerHTML=sqDraftPhotoHtml();}
+function addSquareDraftPhoto(pid,item){
+  if(state.activeId!==pid||state.tab!=='square')return false;
+  const items=sqDraftPhotos();if(items.length>=4){toast('每条动态最多四张照片');return false;}
+  squarePhotoDrafts.set(pid,[...items,item]);renderSqPhotoDraft();return true;
+}
+function openSquarePhotoChooser(){
+  const pid=state.activeId;if(sqDraftPhotos().length>=4)return toast('每条动态最多四张照片');
+  modal('<div class="kicker">SQUARE PHOTOS</div><h2>添加照片</h2><p class="caption">真实照片存放在本地；虚拟照片使用坏狗占位图，点击可查看描写。</p><div class="inline-row"><button type="button" class="btn soft" id="sq-gallery-pick">'+I('photo')+' 图库</button><button type="button" class="btn soft" id="sq-virtual-pick">'+I('camera')+' 虚拟拍照</button></div><input id="sq-gallery-input" type="file" accept="image/*" hidden>','<button class="btn ghost" data-action="close-modal">取消</button>');
+  $('sq-virtual-pick').onclick=()=>{
+    modal('<div class="kicker">A PHOTO, IN WORDS</div><h2>虚拟拍照</h2><div class="sq-photo-grid single"><img src="'+esc(chatPhotoAsset('user'))+'" alt="坏狗照片占位图"></div><textarea id="sq-photo-description" rows="4" maxlength="2000" placeholder="你的镜头拍到了什么？"></textarea>','<button class="btn ghost" data-action="close-modal">取消</button><button class="btn primary" id="sq-add-virtual">添加</button>');
+    $('sq-add-virtual').onclick=()=>{const description=$('sq-photo-description')?.value.trim();if(!description)return toast('请填写照片内容');if(addSquareDraftPhoto(pid,{kind:'virtual',description}))closeModal();};
+  };
+  $('sq-gallery-pick').onclick=()=>$('sq-gallery-input')?.click();
+  $('sq-gallery-input').onchange=async e=>{
+    const file=e.target.files?.[0];if(!file)return;const seq=modalRequestSeq;
+    try{const item=await compressGalleryFile(file);if(state.activeId!==pid||seq!==modalRequestSeq)return;
+      modal('<div class="kicker">GALLERY PHOTO</div><h2>真实照片</h2><div class="sq-photo-grid single"><img src="'+esc(item.data)+'" alt="真实照片预览"></div><p class="caption">可补充照片内容，让文字模型知道照片里有什么（不会额外调用视觉 API）。</p><textarea id="sq-photo-description" rows="3" maxlength="2000" placeholder="照片内容说明（选填）"></textarea>','<button class="btn ghost" data-action="close-modal">取消</button><button class="btn primary" id="sq-add-gallery">添加</button>');
+      $('sq-add-gallery').onclick=()=>{if(addSquareDraftPhoto(pid,{...item,description:$('sq-photo-description')?.value.trim()||''}))closeModal();};
+    }catch(e){toast(e.message);}
+  };
+}
+async function openSquarePhoto(el){
+  const pid=state.activeId,owner=document.querySelector('.sq-home')?squareUI.owner:'',seq=modalRequestSeq,kind=el.dataset.kind,description=el.dataset.description||'';
+  const back='<button class="btn soft" data-action="square-photo-back" data-owner="'+esc(owner)+'">关闭照片</button>';
+  if(kind==='virtual')return modal('<div class="kicker">A PHOTO, IN WORDS</div><h2>照片内容</h2><div class="photo-description-paper"><p style="white-space:pre-wrap">'+esc(description)+'</p></div>',back);
+  try{const index=Number(el.dataset.index),key=sqPhotoKey(pid,el.dataset.id,index),data=squarePhotoCache.get(key)||(await rawApi('/square-photo-read',{profileId:pid,postId:el.dataset.id,index})).data;
+    if(state.activeId!==pid||seq!==modalRequestSeq)return;
+    modal('<div class="kicker">GALLERY PHOTO</div><h2>照片</h2><img class="sq-photo-full" src="'+esc(data)+'" alt="真实照片">'+(description?'<div class="photo-description-paper"><p>'+esc(description)+'</p></div>':''),back);
+  }catch(e){toast(e.message);}
+}
+
 function sqPostHtml(p){
   const a=p.author||{id:p.author_id,name:'未知角色'},comments=p.comments||[],likes=p.likes||[];
-  return '<article class="sq-post" id="sq-'+esc(p.id)+'"><div class="sq-post-header">'+sqAvatar(a)+'<div class="sq-post-author"><button class="sq-name" data-action="open-square-home" data-id="'+esc(a.id)+'">'+esc(a.name)+'</button><small>'+esc([a.source,a.matched?'已匹配':'',sqTime(p.at)].filter(Boolean).join(' · '))+'</small></div></div><div class="sq-body">'+esc(p.text)+'</div><div class="sq-actions"><button type="button" class="btn ghost sq-like '+(p.liked?'is-liked':'')+'" data-action="square-like" data-id="'+esc(p.id)+'" '+(p.liked||a.user?'disabled':'')+'>'+I('heart')+' '+likes.length+'</button><button type="button" class="btn ghost" data-action="square-comment" data-id="'+esc(p.id)+'">'+I('message')+' '+comments.length+' 评论</button></div>'+
+  return '<article class="sq-post" id="sq-'+esc(p.id)+'"><div class="sq-post-header">'+sqAvatar(a)+'<div class="sq-post-author"><button class="sq-name" data-action="open-square-home" data-id="'+esc(a.id)+'">'+esc(a.name)+'</button><small>'+esc([a.source,a.matched?'已匹配':'',sqTime(p.at)].filter(Boolean).join(' · '))+'</small></div></div><div class="sq-body">'+esc(p.text)+'</div>'+sqPhotoGrid(p)+'<div class="sq-actions"><button type="button" class="btn ghost sq-like '+(p.liked?'is-liked':'')+'" data-action="square-like" data-id="'+esc(p.id)+'" '+(p.liked||a.user?'disabled':'')+'>'+I('heart')+' '+likes.length+'</button><button type="button" class="btn ghost" data-action="square-comment" data-id="'+esc(p.id)+'">'+I('message')+' '+comments.length+' 评论</button></div>'+
     (likes.length?'<div class="sq-likers">赞：'+likes.slice(0,8).map(x=>'<button class="sq-name" data-action="open-square-home" data-id="'+esc(x.id)+'">'+esc(x.name)+'</button>').join('、')+(likes.length>8?' 等 '+likes.length+' 人':'')+'</div>':'')+
     (comments.length?'<div class="sq-comments">'+comments.map(c=>'<div class="sq-comment">'+sqAvatar(c.author||{id:c.author_id,name:'未知角色'})+'<div><button class="sq-name" data-action="open-square-home" data-id="'+esc(c.author_id)+'">'+esc(c.author?.name||'未知角色')+'</button>'+(c.reply_author_id?' <span class="caption">回复 '+esc(comments.find(v=>v.id===c.reply_to)?.author?.name||'评论')+'</span>':'')+'<p>'+esc(c.text)+'</p><small>'+esc(sqTime(c.at))+'</small> <button class="sq-reply" data-action="square-comment" data-id="'+esc(p.id)+'" data-comment="'+esc(c.id)+'">回复</button></div></div>').join('')+'</div>':'')+'</article>';
 }
-function sqComposer(){return '<div class="sq-composer"><div class="sq-post-header">'+sqAvatar({...activeProfile(),id:'@player'})+'<div><b>分享你的此刻</b><p class="caption">所有当前世界的角色都能看到公开动态。</p></div></div><textarea id="sq-post-text" maxlength="800" rows="3" placeholder="想说点什么？"></textarea><div class="sq-compose-footer"><button type="button" class="btn primary" data-action="square-post">'+I('plus')+' 发布</button></div></div>';}
+function sqComposer(){return '<div class="sq-composer"><div class="sq-post-header">'+sqAvatar({...activeProfile(),id:'@player'})+'<div><b>分享你的此刻</b><p class="caption">所有当前世界的角色都能看到公开动态。</p></div></div><textarea id="sq-post-text" maxlength="800" rows="3" placeholder="想说点什么？"></textarea><div id="sq-photo-draft" class="sq-photo-draft">'+sqDraftPhotoHtml()+'</div><div class="sq-compose-footer"><button type="button" class="btn soft" data-action="square-add-photo">'+I('photo')+' 照片</button><button type="button" class="btn primary" data-action="square-post">'+I('plus')+' 发布</button></div></div>';}
 function renderSquare(data,draft=''){
   if(state.tab!=='square'||squareUI.pid!==state.activeId)return;
   $('topbar-actions').innerHTML='<button class="btn soft" data-action="square-notices">'+I('message')+' 广场消息'+(data.unread?' ('+data.unread+')':'')+'</button>'+renderProfileDropdownHtml();
   $('view').innerHTML='<div class="sq-screen"><div class="sq-heading"><div><div class="kicker">PUBLIC SPACE</div><h2>每个人都有自己的故事。</h2></div><button class="icon-btn" title="刷新" data-action="square-refresh">'+I('refresh')+'</button></div>'+sqComposer()+'<div class="sq-feed">'+(data.posts?.length?data.posts.map(sqPostHtml).join(''):'<div class="sq-empty"><h3>广场刚刚开张</h3><p>你可以先发一条动态。正常使用 AI 功能时，角色会逐渐在这里行动。</p></div>')+'</div>'+(data.has_more?'<button class="btn soft" data-action="square-more">加载更早动态</button>':'')+'</div>';
   if($('sq-post-text'))$('sq-post-text').value=draft;
-  squareUI.data=data;updateSquareUnread(data,squareUI.pid);
+  squareUI.data=data;updateSquareUnread(data,squareUI.pid);void hydrateSquarePhotos();
 }
 async function loadSquare(more=false){
   const p=activeProfile();if(!p)return $('view').innerHTML=empty('user','先创建你的 Profile','广场按当前身份独立存档。','创建 Profile','profile');
@@ -285,6 +342,7 @@ async function openSquareHome(id='@player'){
   const a=data.owner,own=a.user;
   const button=own?'<button class="btn primary" data-action="square-go-compose">'+I('plus')+' 发布动态</button><button class="btn soft" data-action="square-edit-profile">编辑档案</button>':data.self?'':data.relation==='matched'?'<button class="btn primary" data-action="square-chat" data-id="'+esc(a.id)+'">'+I('message')+' 去聊天</button>':'<button class="btn primary" data-action="square-match" data-id="'+esc(a.id)+'">'+I('heart')+' '+(data.relation?'再次请求匹配':'请求匹配')+'</button>';
   modal('<div class="sq-home"><div class="sq-cover"></div><div class="sq-home-head">'+avatar(a,'sq-home-avatar')+'<h2>'+esc(a.name)+'</h2><p class="caption">'+esc([a.source,a.version,a.age?a.age+' 岁':''].filter(Boolean).join(' · '))+'</p><p class="sq-signature">'+esc(a.bio||'暂未填写签名')+'</p><div class="sq-stats"><div><b>'+data.post_count+'</b><small>动态</small></div><div><b>'+data.like_count+'</b><small>获赞</small></div><div><b>'+data.interaction_count+'</b><small>互动</small></div></div><div class="inline-row">'+button+'</div></div><h3>'+(own?'我的动态':'TA 的动态')+'</h3>'+(data.posts.length?data.posts.map(sqPostHtml).join(''):'<p class="caption">还没有发布动态。</p>')+'</div>','<button class="btn soft" data-action="close-modal">关闭主页</button>');
+  void hydrateSquarePhotos();
 }
 async function sqPerform(raw,button){
   if(!activeProfile()||button?.disabled)return;
@@ -292,6 +350,7 @@ async function sqPerform(raw,button){
   if(button)button.disabled=true;
   try{
     const r=await api('/square-action',{...raw,profileId:pid});
+    if(raw.type==='post')squarePhotoDrafts.delete(pid);
     if(state.activeId!==pid)return;
     if(state.tab==='square'){squareUI.pid=pid;renderSquare(r,raw.type==='post'?'':draft);}
     if(modalOpen&&home)await openSquareHome(home);
@@ -2411,6 +2470,7 @@ function inspectParallelBackupFile(raw){
     if(typeof m.photo_ref!=='string'||!m.photo_ref)throw Error('有照片消息缺少照片引用');
     needed.add(m.photo_ref);
   }
+  for(const world of Object.values(data.square||{}))for(const post of Array.isArray(world?.posts)?world.posts:[])for(const photo of Array.isArray(post?.photos)?post.photos:[]){if(photo?.kind!=='gallery')continue;if(typeof photo.ref!=='string'||!photo.ref)throw Error('广场照片缺少照片引用');needed.add(photo.ref);}
   const photoBundle=Object.prototype.hasOwnProperty.call(pack,'chatPhotoFiles');
   const files=photoBundle?pack.chatPhotoFiles:[];
   if(photoBundle&&!Array.isArray(files))throw Error('照片备份格式无效');
@@ -3120,7 +3180,11 @@ if(a==='open-square-home')return await openSquareHome(el.dataset.id);
 if(a==='square-refresh')return await loadSquare();
 if(a==='square-more')return await loadSquare(true);
 if(a==='square-notices')return await openSquareNotices();
-if(a==='square-post'){const text=$('sq-post-text')?.value.trim();if(!text)return toast('写点内容再发布');return await sqPerform({type:'post',text},el);}
+if(a==='square-add-photo')return openSquarePhotoChooser();
+if(a==='square-remove-photo'){squarePhotoDrafts.set(state.activeId,sqDraftPhotos().filter((_,i)=>i!==Number(el.dataset.index)));return renderSqPhotoDraft();}
+if(a==='square-open-photo')return await openSquarePhoto(el);
+if(a==='square-photo-back'){const owner=el.dataset.owner;closeModal();if(owner)return await openSquareHome(owner);return;}
+if(a==='square-post'){const text=$('sq-post-text')?.value.trim()||'',photos=sqDraftPhotos();if(!text&&!photos.length)return toast('写点内容或添加照片再发布');return await sqPerform({type:'post',text,photos},el);}
 if(a==='square-like')return await sqPerform({type:'like',post_id:el.dataset.id},el);
 if(a==='square-comment')return openSquareComment(el.dataset.id,el.dataset.comment||'');
 if(a==='square-comment-cancel'){const owner=el.dataset.owner;closeModal();if(owner)return await openSquareHome(owner);return;}
