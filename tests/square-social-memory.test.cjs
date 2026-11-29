@@ -33,7 +33,21 @@ function boot(){const window={};vm.runInNewContext(src,{window,indexedDB,localSt
  assert(JSON.stringify(app.buildPromptPreview(p.id,cid,'chat')).includes('我也喜欢咖啡'),'chat knows public memory');
  const p2=(await app.request('/profile',{name:'Other',age:26,gender:'male'})).profile;
  assert.equal((await app.request('/square',{profileId:p2.id})).posts.length,0);
- await assert.rejects(app.request('/square-home',{profileId:p2.id,ownerId:cid}));
+ // A generated deck (including built-ins with completed bios) is not an encounter.
+ const unseen=JSON.parse(app.exportData());
+ unseen.data.discoverSessions[p2.id]={version:1,batch_id:'unseen',filter_key:'fixture',ids:[cid],index:0};
+ app.importData(JSON.stringify(unseen));
+ store.set('parallel-active-profile',p2.id);
+ await app.request('/settings',{base_url:'https://example.invalid/v1',api_key:'fake',model:'mock',auto_translate:false});
+ answer=JSON.stringify({matches:[],__parallel_square:{type:'post',text:'NO_UNSEEN_ACTOR'}});
+ const beforeUnseen=calls.length;
+ await app.request('/identify',{name:'Unknown'});
+ assert.equal(calls.length,beforeUnseen+1);
+ assert(!JSON.stringify(calls.at(-1).messages).includes('【独立附带任务 · 广场】'));
+ assert.equal((await app.request('/square',{profileId:p2.id})).posts.length,0);
+ calls.pop(); // preserve existing call-count assertions for the original Profile
+ store.set('parallel-active-profile',p.id);
+ await assert.rejects(app.request('/square-home',{profileId:p2.id,ownerId:'re-game:leon:re2'}));
  // Import a legacy erroneous post and interaction: keep raw backup intact but hide from feed and context.
  const legacy=JSON.parse(app.exportData());const rogue='re-game:leon:re2';
  legacy.data.square[p.id].posts.push({id:'legacy-rogue',author_id:rogue,text:'SEED_ONLY_POST',at:new Date().toISOString(),comments:[],likes:[]});
