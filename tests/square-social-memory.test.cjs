@@ -7,13 +7,16 @@ function boot(){const window={};vm.runInNewContext(src,{window,indexedDB,localSt
 (async()=>{
  let app=boot(),p=(await app.request('/profile',{name:'Lin',age:25,gender:'female'})).profile;
  store.set('parallel-active-profile',p.id);
+ // The built-in catalog is not a social roster: seed a real left swipe before generation.
+ const encountered='re-game:leon:re6';
+ await app.request('/swipe',{profileId:p.id,characterId:encountered,direction:'left'});
  await app.request('/settings',{base_url:'https://example.invalid/v1',api_key:'fake',model:'mock',auto_translate:false});
  answer=JSON.stringify({matches:[],__parallel_square:{type:'post',text:'今天想喝咖啡。'}});
  const identity=await app.request('/identify',{name:'Unknown'});
  assert.equal(identity.engine,'live');assert.equal(calls.length,1,'one request, not two');
  assert(calls[0].messages.some(m=>String(m.content).includes('__parallel_square')));
  let feed=await app.request('/square',{profileId:p.id});assert.equal(feed.posts.length,1);
- const post=feed.posts[0],cid=post.author_id;
+ const post=feed.posts[0],cid=post.author_id;assert.equal(cid,encountered,'only the actually swiped actor can post');
  assert.equal((await app.request('/square-home',{profileId:p.id,ownerId:cid})).post_count,1);
  await app.request('/square-action',{profileId:p.id,type:'comment',post_id:post.id,text:'我也喜欢咖啡'});
  const own=await app.request('/square-action',{profileId:p.id,type:'post',text:'今天去看电影。'});
@@ -30,6 +33,18 @@ function boot(){const window={};vm.runInNewContext(src,{window,indexedDB,localSt
  assert(JSON.stringify(app.buildPromptPreview(p.id,cid,'chat')).includes('我也喜欢咖啡'),'chat knows public memory');
  const p2=(await app.request('/profile',{name:'Other',age:26,gender:'male'})).profile;
  assert.equal((await app.request('/square',{profileId:p2.id})).posts.length,0);
+ await assert.rejects(app.request('/square-home',{profileId:p2.id,ownerId:cid}));
+ // Import a legacy erroneous post and interaction: keep raw backup intact but hide from feed and context.
+ const legacy=JSON.parse(app.exportData());const rogue='re-game:leon:re2';
+ legacy.data.square[p.id].posts.push({id:'legacy-rogue',author_id:rogue,text:'SEED_ONLY_POST',at:new Date().toISOString(),comments:[],likes:[]});
+ legacy.data.square[p.id].actions.push({id:'legacy-rogue',actor_id:rogue,type:'post',post_id:'legacy-rogue',post_author_id:rogue,target_id:'',at:new Date().toISOString()});
+ legacy.data.square[p.id].posts[0].comments.push({id:'rogue-comment',author_id:rogue,text:'SEED_ONLY_COMMENT',at:new Date().toISOString()});
+ legacy.data.square[p.id].posts[0].likes.push(rogue);
+ app.importData(JSON.stringify(legacy));await app.request('/settings',{base_url:'https://example.invalid/v1',api_key:'fake',model:'mock',auto_translate:false});
+ const clean=await app.request('/square',{profileId:p.id});assert(!JSON.stringify(clean).includes('SEED_ONLY'));assert(!clean.posts.some(x=>x.author_id===rogue));
+ await assert.rejects(app.request('/square-action',{profileId:p.id,type:'comment',post_id:'legacy-rogue',text:'test'}));
+ assert(JSON.parse(app.exportData()).data.square[p.id].posts.some(x=>x.id==='legacy-rogue'),'legacy data retained');
+ feed=clean;
  answer=JSON.stringify({matches:[],__parallel_square:{type:'like',post_id:'fake'}});
  await app.request('/identify',{name:'Unknown'});
  assert.equal((await app.request('/square',{profileId:p.id})).revision,feed.revision,'invalid action must not fabricate interactions');

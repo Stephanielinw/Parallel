@@ -1417,6 +1417,42 @@
     if(!Array.isArray(world.actions))world.actions=[];
     return world;
   }
+  // Catalog entries are identity references, NOT members of a player's social world.
+  // A generated batch is not evidence of encounter; completed swipes/progress are.
+  function squareEncountered(p,id){
+    if(id===SQUARE_USER)return true;
+    if(!byId.has(id))return false;
+    const key=pairKey(p.id,id),swipe=db.swipes?.[key],rel=db.relations?.[key];
+    if(['left','right'].includes(swipe?.direction)||['matched','pending','unmatched'].includes(rel?.status))return true;
+    if(db.squareEncountered?.[p.id]?.includes?.(id))return true;
+    const session=db.discoverSessions?.[p.id];
+    return Array.isArray(session?.ids)&&session.ids.slice(0,Math.max(0,Number(session.index)||0)).includes(id);
+  }
+  function squareRecordEncounter(p,id){
+    if(!byId.has(id))return;
+    if(!db.squareEncountered||typeof db.squareEncountered!=='object'||Array.isArray(db.squareEncountered))db.squareEncountered={};
+    const ids=Array.isArray(db.squareEncountered[p.id])?db.squareEncountered[p.id]:[];
+    if(!ids.includes(id))db.squareEncountered[p.id]=[...ids,id];
+  }
+  const squareParticipant=(p,id)=>id===SQUARE_USER||Boolean(id&&squareEncountered(p,id)&&!sameProfileCharacter(p,byId.get(id)));
+  const squareVisiblePost=(p,post)=>squareParticipant(p,post.author_id);
+  function squareVisibleComments(p,post){
+    const accepted=new Set(),out=[];
+    for(const c of post.comments||[])if(squareParticipant(p,c.author_id)&&(!c.reply_to||accepted.has(c.reply_to))){accepted.add(c.id);out.push(c);}
+    return out;
+  }
+  function squareVisibleAction(p,a){
+    if(!squareParticipant(p,a.actor_id)||(a.target_id&&!squareParticipant(p,a.target_id))||(a.post_author_id&&!squareParticipant(p,a.post_author_id)))return false;
+    const post=squareWorld(p.id).posts.find(x=>x.id===a.post_id);
+    return !!post&&squareVisiblePost(p,post)&&(!a.comment_id||squareVisibleComments(p,post).some(c=>c.id===a.comment_id));
+  }
+  function squareMemoryVisible(m){
+    if(m.source_type!=='square')return true;
+    const p=db.profiles.find(x=>x.id===m.profile_id);
+    if(!p||!squareParticipant(p,m.owner_id))return false;
+    const a=squareWorld(p.id).actions.find(x=>'square:'+x.id===m.source_key);
+    return !!a&&squareVisibleAction(p,a);
+  }
   function squareActor(p,id){
     if(id===SQUARE_USER)return {id,name:p.name,avatar:p.avatar||'',bio:p.bio||'',source:p.canon_identity?.source||'',version:p.canon_identity?.version||'',age:p.age,matched:false,user:true};
     const c=byId.get(id);if(!c)return null;
@@ -1424,7 +1460,7 @@
     return {id:x.id,name:x.name,portrait:x.portrait||'',accent:x.accent,bio:x.bio||'',source:x.source,version:x.version,age:x.age,matched:relation(p.id,id)?.status==='matched',frozen:x.frozen,user:false};
   }
   const squareName=(p,id)=>squareActor(p,id)?.name||'未知角色';
-  const squarePostView=(p,post)=>({...post,author:squareActor(p,post.author_id),comments:(post.comments||[]).map(c=>({...c,author:squareActor(p,c.author_id)})),likes:(post.likes||[]).map(id=>squareActor(p,id)).filter(Boolean),liked:(post.likes||[]).includes(SQUARE_USER)});
+  const squarePostView=(p,post)=>({...post,author:squareActor(p,post.author_id),comments:squareVisibleComments(p,post).map(c=>({...c,author:squareActor(p,c.author_id)})),likes:(post.likes||[]).filter(id=>squareParticipant(p,id)).map(id=>squareActor(p,id)).filter(Boolean),liked:(post.likes||[]).includes(SQUARE_USER)});
   // Real photos use the same local IndexedDB blobs and full backup format as chat.
   function squarePhotoItems(data){
     return Object.values(data?.square||{}).flatMap(w=>Array.isArray(w?.posts)?w.posts.flatMap(p=>Array.isArray(p?.photos)?p.photos:[]):[]).filter(x=>x?.kind==='gallery'&&typeof x.ref==='string'&&x.ref);
@@ -1445,7 +1481,7 @@
   }
   function squareApply(p,actor,raw,allowedPosts=null,actionId=''){
     if(!raw||typeof raw!=='object'||!['post','comment','reply','like'].includes(raw.type))return null;
-    if(actor!==SQUARE_USER&&(!byId.has(actor)||sameProfileCharacter(p,byId.get(actor))||characterFrozen(p.id,actor)))return null;
+    if(actor!==SQUARE_USER&&(!squareParticipant(p,actor)||characterFrozen(p.id,actor)))return null;
     const world=squareWorld(p.id,true),type=raw.type,id=actionId||('sq_'+uid());
     if(world.actions.some(a=>a.id===id))return null;
     const text=squareText(raw.text,type==='post'?800:400),at=stamp();
@@ -1456,9 +1492,9 @@
       const postId=squareText(raw.post_id,200);
       if(allowedPosts&&!allowedPosts.has(postId))return null;
       post=world.posts.find(x=>x.id===postId);
-      if(!post)return null;
+      if(!post||!squareVisiblePost(p,post))return null;
       if(type==='reply'){
-        parent=(post.comments||[]).find(x=>x.id===raw.comment_id);
+        parent=squareVisibleComments(p,post).find(x=>x.id===raw.comment_id);
         if(!parent)return null;
       }
       if(type==='like'&&((post.likes||[]).includes(actor)||post.author_id===actor))return null;
@@ -1484,7 +1520,7 @@
   }
   function squareRecentContext(p,c,limit=8,asOf=0){
     const w=squareWorld(p.id);
-    const rows=w.actions.filter(a=>(!asOf||Date.parse(a.at)<=asOf)&&(a.actor_id===c.id||a.target_id===c.id||a.post_author_id===c.id)&&
+    const rows=w.actions.filter(a=>squareVisibleAction(p,a)&&(!asOf||Date.parse(a.at)<=asOf)&&(a.actor_id===c.id||a.target_id===c.id||a.post_author_id===c.id)&&
       db.episodicMemories.some(m=>m.profile_id===p.id&&m.owner_id===c.id&&m.source_key==='square:'+a.id&&!m.disputed)).slice(-limit);
     if(!rows.length)return '';
     return '\n【广场公开互动 · 已发生的本人记忆】\n'+rows.map(a=>{
@@ -1556,13 +1592,13 @@
   }
   function squarePrepare(options){
     const p=squareScope(options);if(!p)return null;
-    const world=squareWorld(p.id),eligible=[...byId.values()].filter(c=>c.name&&c.canon&&squareText(db.bios[c.id]||c.bio,500)&&!sameProfileCharacter(p,c)&&!characterFrozen(p.id,c.id)&&!(meetingRerolls.has(pairKey(p.id,c.id))));
+    const world=squareWorld(p.id),eligible=[...byId.values()].filter(c=>squareParticipant(p,c.id)&&c.name&&c.canon&&squareText(db.bios[c.id]||c.bio,500)&&!sameProfileCharacter(p,c)&&!characterFrozen(p.id,c.id)&&!(meetingRerolls.has(pairKey(p.id,c.id))));
     if(!eligible.length)return null;
     const recent=world.actions.slice(-6).map(a=>a.actor_id),weight=c=>(relation(p.id,c.id)?.status==='matched'?3:1)*(recent.at(-1)===c.id?0.45:1);
     let pick=Math.random()*eligible.reduce((n,c)=>n+weight(c),0),c=eligible.at(-1);
     for(const x of eligible){pick-=weight(x);if(pick<0){c=x;break;}}
-    const posts=world.posts.slice(-12).map(post=>({id:post.id,author:squareName(p,post.author_id),text:post.text.slice(0,350),photos:squarePhotoSummary(post.photos).slice(0,450),already_liked:(post.likes||[]).includes(c.id),own:post.author_id===c.id,comments:(post.comments||[]).slice(-5).map(x=>({id:x.id,author:squareName(p,x.author_id),text:x.text.slice(0,180)}))}));
-    const ownMem=db.episodicMemories.filter(m=>m.profile_id===p.id&&m.owner_id===c.id&&!m.disputed&&!m.isolated_error&&!m.archive_stale).slice().sort((a,b)=>String(a.event_at).localeCompare(String(b.event_at))).slice(-8).map(m=>({at:m.event_at,summary:m.summary}));
+    const posts=world.posts.filter(post=>squareVisiblePost(p,post)).slice(-12).map(post=>({id:post.id,author:squareName(p,post.author_id),text:post.text.slice(0,350),photos:squarePhotoSummary(post.photos).slice(0,450),already_liked:(post.likes||[]).includes(c.id),own:post.author_id===c.id,comments:squareVisibleComments(p,post).slice(-5).map(x=>({id:x.id,author:squareName(p,x.author_id),text:x.text.slice(0,180)}))}));
+    const ownMem=db.episodicMemories.filter(m=>m.profile_id===p.id&&m.owner_id===c.id&&!m.disputed&&!m.isolated_error&&!m.archive_stale&&squareMemoryVisible(m)).slice().sort((a,b)=>String(a.event_at).localeCompare(String(b.event_at))).slice(-8).map(m=>({at:m.event_at,summary:m.summary}));
     const scene=squareScene(p,c),sameActor=options.character?.id===c.id;
     const primaryMeeting=sameActor&&options.mode==='meeting',primarySchedule=sameActor&&options.mode==='surveillance';
     const publicPlayer={name:p.name,bio:p.bio||'',canon:profileCanon(p)?{name:profileCanon(p).name,source:profileCanon(p).source,version:profileCanon(p).version}:null};
@@ -1605,17 +1641,19 @@
       const saved=squareApply(p,plan.actor,action,plan.allowedPosts,plan.actionId);return {status:saved?'saved':'invalid',actor_id:plan.actor,action_id:saved?.id||'',type:saved?.type||''};}catch(e){return {status:'storage_error',actor_id:plan.actor,error:String(e?.message||e).slice(0,200)};}
   }
   function squareFeed(p,author='',before=''){
-    const world=squareWorld(p.id),all=world.posts.filter(post=>!author||post.author_id===author).slice().reverse();
+    const world=squareWorld(p.id),all=world.posts.filter(post=>squareVisiblePost(p,post)&&(!author||post.author_id===author)).slice().reverse();
     const cursor=before?all.findIndex(x=>x.id===before):-1;
     const eligible=before?(cursor>=0?all.slice(cursor+1):all.filter(x=>x.at<before)):all;
     const rows=eligible.slice(0,50);
-    const notices=world.actions.filter(a=>a.actor_id!==SQUARE_USER&&(a.target_id===SQUARE_USER||a.post_author_id===SQUARE_USER)).slice().reverse();
+    const notices=world.actions.filter(a=>squareVisibleAction(p,a)&&a.actor_id!==SQUARE_USER&&(a.target_id===SQUARE_USER||a.post_author_id===SQUARE_USER)).slice().reverse();
     return {posts:rows.map(x=>squarePostView(p,x)),has_more:eligible.length>rows.length,revision:world.actions.length,notifications:notices.slice(0,50).map(a=>({...a,actor:squareActor(p,a.actor_id)})),unread:notices.filter(a=>a.at>world.read_at).length};
   }
   function squareHome(p,id){
     const owner=squareActor(p,id);if(!owner)bodyErr('找不到该主页');
-    const world=squareWorld(p.id),posts=world.posts.filter(x=>x.author_id===id),rel=id===SQUARE_USER?null:relation(p.id,id);
-    return {owner,posts:posts.slice().reverse().slice(0,50).map(x=>squarePostView(p,x)),post_count:posts.length,like_count:posts.reduce((n,x)=>n+(x.likes||[]).length,0),interaction_count:world.actions.filter(a=>a.actor_id===id).length,relation:rel?.status||'',self:id===SQUARE_USER||sameProfileCharacter(p,byId.get(id)||{})};
+    const session=db.discoverSessions?.[p.id],current=session?.ids?.[session.index];
+    if(id!==SQUARE_USER&&!squareParticipant(p,id)&&id!==current)bodyErr('该角色尚未进入你的世界');
+    const world=squareWorld(p.id),posts=world.posts.filter(x=>x.author_id===id&&squareVisiblePost(p,x)),rel=id===SQUARE_USER?null:relation(p.id,id);
+    return {owner,posts:posts.slice().reverse().slice(0,50).map(x=>squarePostView(p,x)),post_count:posts.length,like_count:posts.reduce((n,x)=>n+(x.likes||[]).filter(v=>squareParticipant(p,v)).length,0),interaction_count:world.actions.filter(a=>a.actor_id===id&&squareVisibleAction(p,a)).length,relation:rel?.status||'',self:id===SQUARE_USER||sameProfileCharacter(p,byId.get(id)||{})};
   }
   const PROMISE_KEYWORDS=['约定','答应','下次','周末','明天见','约好','等你','不见不散','一起去','什么时候见','最喜欢','最讨厌','过敏','生日','秘密','记住','别忘'];
   const recordDialogueEpisode=(p,c,userMsgs,aiMsg,mode)=>{
@@ -3332,6 +3370,7 @@
   const retrieveRelevantMemories=(pid,cid,queryText='',excludeMsgIds=new Set(),limit=4,maxChars=1200,asOf=0,discardedIds=null,activeMeetingId='')=>{
     const generatedTypes=new Set(['meeting_summary','episode-summary','daily-summary']);
     const sourceEvidenceValid=item=>{
+      if(item.source_type==='square')return squareMemoryVisible(item);
       if(!generatedTypes.has(item.source_type))return true;
       const ids=item.raw_msg_ids||[];
       // A generated summary without extant primary-source messages is only a
@@ -5479,7 +5518,7 @@
         }catch(e){if(blobs.length)await removeChatPhotos(blobs.map(x=>x.ref)).catch(()=>{});throw e;}
       }
       case '/square-photo-read':{
-        const p=getP(data.profileId),post=squareWorld(p.id).posts.find(x=>x.id===data.postId);
+        const p=getP(data.profileId),post=squareWorld(p.id).posts.find(x=>x.id===data.postId&&squareVisiblePost(p,x));
         const photo=post?.photos?.[Number(data.index)];
         if(photo?.kind!=='gallery'||!photo.ref)bodyErr('广场照片不存在');
         return {data:await readChatPhoto(photo.ref)};
@@ -5556,7 +5595,7 @@
         if(!session||session.batch_id!==data.batchId)return {ok:false,reason:'stale'};
         const index=Number(data.index),characterId=String(data.characterId||'');
         if(!Number.isInteger(index)||index<0||index>=session.ids.length||session.ids[index]!==characterId)bodyErr('滑卡进度与当前卡组不一致');
-        if(index+1>session.index){session.index=index+1;session.updated_at=stamp();save();}
+        if(index+1>session.index){for(const id of session.ids.slice(session.index,index+1))squareRecordEncounter(p,id);session.index=index+1;session.updated_at=stamp();save();}
         return {ok:true,index:session.index,batch_id:session.batch_id};
       }
       case '/discover':case '/candidates':{
@@ -5597,7 +5636,7 @@
       }
       case '/swipe':{
         const p=getP(data.profileId),c=getC(data.characterId),d=data.direction;if(sameProfileCharacter(p,c))bodyErr('当前扮演身份不能匹配同一原作角色版本的自己');if(!['left','right'].includes(d))bodyErr('滑卡方向无效');
-        db.swipes[pairKey(p.id,c.id)]={direction:d,updated_at:stamp()};const prior=relation(p.id,c.id);const again=!!prior;
+        squareRecordEncounter(p,c.id);db.swipes[pairKey(p.id,c.id)]={direction:d,updated_at:stamp()};const prior=relation(p.id,c.id);const again=!!prior;
         if(d==='left'){save();return {direction:d,matched:false,previously_matched:prior?.status==='matched'}}
         if(prior?.status==='matched'){save();return {direction:'right',matched:true,already_matched:true,character:char(c)}}
         save(); // record the swipe before any slow model call
@@ -5902,7 +5941,7 @@
         const pendingEpisodes=episodeList(p,c).map(episodePendingCard);
         save();
         const allMsgs=messagesOf(p.id,c.id);
-        const items=[...(db.episodicMemories||[]),...pendingEpisodes].filter(m=>m.owner_id===c.id&&m.profile_id===p.id&&!m.isolated_error).sort((a,b)=>b.event_at.localeCompare(a.event_at)).map(m=>{
+        const items=[...(db.episodicMemories||[]),...pendingEpisodes].filter(m=>m.owner_id===c.id&&m.profile_id===p.id&&!m.isolated_error&&squareMemoryVisible(m)).sort((a,b)=>b.event_at.localeCompare(a.event_at)).map(m=>{
           // Read-only compatibility layer: new records use meeting_id instead
           // of embedding a second full transcript. Older embedded copies stay
           // untouched in storage, while the UI always gets the canonical

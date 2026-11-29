@@ -102,7 +102,7 @@
         }catch(e){if(blobs.length)await removeChatPhotos(blobs.map(x=>x.ref)).catch(()=>{});throw e;}
       }
       case '/square-photo-read':{
-        const p=getP(data.profileId),post=squareWorld(p.id).posts.find(x=>x.id===data.postId);
+        const p=getP(data.profileId),post=squareWorld(p.id).posts.find(x=>x.id===data.postId&&squareVisiblePost(p,x));
         const photo=post?.photos?.[Number(data.index)];
         if(photo?.kind!=='gallery'||!photo.ref)bodyErr('广场照片不存在');
         return {data:await readChatPhoto(photo.ref)};
@@ -179,7 +179,7 @@
         if(!session||session.batch_id!==data.batchId)return {ok:false,reason:'stale'};
         const index=Number(data.index),characterId=String(data.characterId||'');
         if(!Number.isInteger(index)||index<0||index>=session.ids.length||session.ids[index]!==characterId)bodyErr('滑卡进度与当前卡组不一致');
-        if(index+1>session.index){session.index=index+1;session.updated_at=stamp();save();}
+        if(index+1>session.index){for(const id of session.ids.slice(session.index,index+1))squareRecordEncounter(p,id);session.index=index+1;session.updated_at=stamp();save();}
         return {ok:true,index:session.index,batch_id:session.batch_id};
       }
       case '/discover':case '/candidates':{
@@ -220,7 +220,7 @@
       }
       case '/swipe':{
         const p=getP(data.profileId),c=getC(data.characterId),d=data.direction;if(sameProfileCharacter(p,c))bodyErr('当前扮演身份不能匹配同一原作角色版本的自己');if(!['left','right'].includes(d))bodyErr('滑卡方向无效');
-        db.swipes[pairKey(p.id,c.id)]={direction:d,updated_at:stamp()};const prior=relation(p.id,c.id);const again=!!prior;
+        squareRecordEncounter(p,c.id);db.swipes[pairKey(p.id,c.id)]={direction:d,updated_at:stamp()};const prior=relation(p.id,c.id);const again=!!prior;
         if(d==='left'){save();return {direction:d,matched:false,previously_matched:prior?.status==='matched'}}
         if(prior?.status==='matched'){save();return {direction:'right',matched:true,already_matched:true,character:char(c)}}
         save(); // record the swipe before any slow model call
@@ -525,7 +525,7 @@
         const pendingEpisodes=episodeList(p,c).map(episodePendingCard);
         save();
         const allMsgs=messagesOf(p.id,c.id);
-        const items=[...(db.episodicMemories||[]),...pendingEpisodes].filter(m=>m.owner_id===c.id&&m.profile_id===p.id&&!m.isolated_error).sort((a,b)=>b.event_at.localeCompare(a.event_at)).map(m=>{
+        const items=[...(db.episodicMemories||[]),...pendingEpisodes].filter(m=>m.owner_id===c.id&&m.profile_id===p.id&&!m.isolated_error&&squareMemoryVisible(m)).sort((a,b)=>b.event_at.localeCompare(a.event_at)).map(m=>{
           // Read-only compatibility layer: new records use meeting_id instead
           // of embedding a second full transcript. Older embedded copies stay
           // untouched in storage, while the UI always gets the canonical
