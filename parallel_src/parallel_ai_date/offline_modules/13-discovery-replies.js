@@ -173,7 +173,130 @@
     }
     return past<3?'嗯，我在。|||你想先从什么聊起？':['这点倒是挺有意思。|||不过……你为什么会突然这么想？','等一下。|||我刚忙完手头的事，现在空下来了。|||你刚刚说的那个，我其实一直记得。','我可能需要想一想再回答你。','真的？|||你有时候真的会让我意外。|||那下次见面的时候，当面跟我细说吧。'][past%4];
   };
+  // One foreground simulated call per browser runtime. The durable transcript
+  // lives inside a normal chat card, so existing backup/profile isolation applies.
+  const activeVoiceCalls=new Map();
+  let recoveredVoiceDb=null;
+  const currentVoiceCall=(pid,cid)=>activeVoiceCalls.get(pairKey(pid,cid))||null;
+  const callCard=(pid,cid,id)=>db.messages.find(m=>m.profile_id===pid&&m.character_id===cid&&m.call_record?.id===id&&!m.recalled);
+  const callActive=session=>Boolean(session&&currentVoiceCall(session.pid,session.cid)===session&&relation(session.pid,session.cid)?.status==='matched'&&relation(session.pid,session.cid)?.mode==='chat'&&!characterFrozen(session.pid,session.cid));
+  const callSnapshot=card=>JSON.parse(JSON.stringify(card.call_record));
+  const callText=(card,p,c)=>{
+    const rec=card.call_record,lines=rec.entries.map(e=>(e.sender==='ai'?c.name:p.name)+'：'+e.original);
+    return '【语音通话记录 · '+({dialing:'拨打中',connected:'通话中',ended:'已结束',declined:'未接听',cancelled:'已取消',error:'连接失败',interrupted:'连接中断'}[rec.status]||rec.status)+'】'+(lines.length?'\n'+lines.join('\n').slice(-3200):'（没有实际通话内容）');
+  };
+  const rememberCallEntry=(p,c,card,entry,index)=>{
+    appendEpisodicMemory({owner_id:c.id,profile_id:p.id,source_type:'dialogue',source_key:'voice-call:'+card.call_record.id+':'+index,knowledge_mode:'stated',summary:'与 '+p.name+' 的电话中，'+(entry.sender==='ai'?c.name:p.name)+'说：「'+entry.original.slice(0,200)+'」',importance:3,emotional_weight:3,raw_msg_ids:[card.id],event_at:entry.at});
+  };
+  const addVoiceCallEntry=(p,c,card,sender,original,zh='')=>{
+    const rec=card.call_record,entry={sender,original:String(original).trim(),zh:sender==='ai'&&db.connection.auto_translate!==false?String(zh||'').trim():'',at:stamp()};
+    rec.entries.push(entry);
+    card.text=callText(card,p,c);
+    rememberCallEntry(p,c,card,entry,rec.entries.length-1);
+    event(p.id,c.id,sender==='ai'?'ai_message':'user_message','语音通话：'+(sender==='ai'?c.name:p.name)+'：'+entry.original.slice(0,160));
+    if(sender==='ai'){recordReconnect(p.id,c.id,entry.original);syncSurveillanceFromChat(p,c,[],entry.original);}
+    return entry;
+  };
+  const finishVoiceCall=(session,status='ended',reason='')=>{
+    const card=callCard(session.pid,session.cid,session.id);
+    activeVoiceCalls.delete(pairKey(session.pid,session.cid));
+    session.controller?.abort();session.controller=null;session.busy=false;
+    if(!card)return null;
+    const rec=card.call_record;
+    if(!['dialing','connected'].includes(rec.status))return callSnapshot(card);
+    rec.status=status;rec.reason=reason;rec.ended_at=stamp();rec.duration_ms=rec.connected_at?Math.max(0,Date.parse(rec.ended_at)-Date.parse(rec.connected_at)):0;
+    const p=db.profiles.find(x=>x.id===session.pid),c=byId.get(session.cid);
+    if(p&&c){card.text=callText(card,p,c);event(p.id,c.id,'voice_call_end',c.name+' 语音通话：'+status);const r=relation(p.id,c.id);if(r)r.updated_at=stamp();}
+    save();return callSnapshot(card);
+  };
+  // Calls cannot silently continue after reload/import, frozen characters or unmatching.
+  const recoverVoiceCalls=()=>{
+    for(const session of [...activeVoiceCalls.values()])if(!callActive(session)||!callCard(session.pid,session.cid,session.id))finishVoiceCall(session,'interrupted','通话状态已改变');
+    if(recoveredVoiceDb===db)return;
+    recoveredVoiceDb=db;
+    let changed=false;
+    for(const card of db.messages){
+      const rec=card.call_record;
+      if(!rec||!['dialing','connected'].includes(rec.status)||currentVoiceCall(card.profile_id,card.character_id)?.id===rec.id)continue;
+      rec.status='interrupted';rec.reason='页面重新加载，通话已结束';rec.ended_at=rec.entries?.at(-1)?.at||rec.connected_at||rec.started_at;
+      rec.duration_ms=rec.connected_at?Math.max(0,Date.parse(rec.ended_at)-Date.parse(rec.connected_at)):0;
+      const p=db.profiles.find(x=>x.id===card.profile_id),c=byId.get(card.character_id);
+      if(p&&c)card.text=callText(card,p,c);changed=true;
+    }
+    if(changed)save();
+  };
+  const parseVoiceCallResult=raw=>{
+    const data=JSON.parse(String(raw??'').trim().replace(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i,'$1'));
+    if(!data||!['accept','decline','speak','hangup'].includes(data.action)||typeof data.original!=='string'||typeof data.zh!=='string')throw Error('通话返回格式无效，请重试');
+    const original=data.original.trim(),zh=data.zh.trim();
+    if(original.length>4000||zh.length>8000||/\[\[(?:PHOTO|LOCATION|VOICE):/.test(original)||isModelRefusalText(original)||/<\/?(?:think|analysis|reasoning)>/i.test(original))throw Error('通话返回内容无效，请重试');
+    if(['accept','speak'].includes(data.action)&&!original)throw Error('通话没有返回台词，请重试');
+    return {action:data.action,original,zh,location:typeof data.location==='string'?data.location.trim().slice(0,100):'',activity:typeof data.activity==='string'?data.activity.trim().slice(0,150):'',scene:typeof data.scene==='string'?data.scene.trim().slice(0,300):''};
+  };
+  const voiceCallPrompt=(p,c,card,opening)=>{
+    const rec=card.call_record,turns=prompt(p,c,'chat',[],{entry_point:'voice_call',excludeMessageIds:[card.id],latestText:rec.entries.at(-1)?.original||''});
+    // Preserve identity, memories, chat presets and known history; replace SMS
+    // media/output instructions with the strictly audible call contract.
+    const cutoff=turns[0].content.indexOf('【第四层 · 当前状态 (Current State)】');
+    if(cutoff>=0)turns[0].content=turns[0].content.slice(0,cutoff);
+    const slot=getCurrentSurveillanceSlot(p,c);
+    const callPresets=(db.presets||[]).filter(x=>x.mode==='call'&&x.enabled&&x.role==='system').sort((a,b)=>a.sort_order-b.sort_order).map(x=>expandPresetMacros(x.content,p,c)).join('\n');
+    turns[0].content+='\n【实时模拟语音通话】现在不是短信、语音留言或面对面小说。你和 '+p.name+' 在不同位置，只能听见彼此的声音、语气与可听背景音，不能看见对方的动作、衣着、表情或读心。括号只写可听见的语气、呼吸、停顿或环境声；其余是实际说出口的自然口语，不写第三人称旁白，不代演玩家。角色根据真实处境和意愿决定是否接听；亲密可以自然接受，不必靠拒绝证明自主性。已经接通后，按当前对话自然回应或在合理情况下主动结束；不必强行延长或终止。当前时间 '+chatClockLabel(Date.now())+'。'+(slot?.location?'日程参考（不一定已发生）：'+slot.location+' · '+(slot.activity||'')+'。':'')+' 已经确认的通话位置：'+(rec.location||'未知')+'。\n'+buildCharacterLanguageDirective(db.connection.character_language_pref||'natural',db.connection.character_language_custom||'')+'\n'+callPresets+'\n【电话最终输出契约，覆盖上方短信格式】只返回 JSON 对象 {"action":"accept|decline|speak|hangup","original":"（可听见的语气或声音）实际说出口的话","zh":"整段对应中文译文","location":"你实际所在的地点，未知则空字符串","activity":"你实际在做什么","scene":"只陈述你实际发生的动作，不替玩家编造现场"}。'+(opening?'首次拨打 action 只可 accept 或 decline；拒接时 original 与 zh 必须为空，玩家听不到未接电话的台词。':'接通后 action 只可 speak 或 hangup；hangup 可以有告别台词，也可以为空。')+(db.connection.auto_translate!==false?' 非中文 original 同次生成完整中文 zh；已经是中文则 zh 填空。':' zh 填空。')+' 不要虚构位置或把计划当事实，不要在 JSON 外附加解释。';
+    for(const e of rec.entries.slice(-24))turns.push({role:e.sender==='ai'?'assistant':'user',content:e.original});
+    if(opening)turns.push({role:'user',content:'【系统事件】'+p.name+' 正在拨打你的语音电话。判断是否接听；若接听，说出第一句话。'});
+    return turns;
+  };
+  async function voiceCallGenerate(p,c,card,session,opening){
+    session.busy=true;
+    session.controller=typeof AbortController!=='undefined'?new AbortController():null;
+    try{
+      let response;
+      if(pub().mode==='demo')response={action:opening?'accept':'speak',original:opening?'（语气轻松）Hey, what’s up?':'（稍微停顿）I’m listening.',zh:opening?'（语气轻松）嘿，怎么了？':'（稍微停顿）我在听。',location:'',activity:'语音通话',scene:''};
+      else response=parseVoiceCallResult(await llm(voiceCallPrompt(p,c,card,opening),{profile:p,character:c,mode:'call',entry_point:opening?'voice_call_open':'voice_call_turn',json_mode:true,omit_response_format:true,signal:session.controller?.signal}));
+      if(opening){const remaining=2500-(Date.now()-Date.parse(card.call_record.started_at));if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));}
+      if(!callActive(session)||callCard(p.id,c.id,session.id)!==card)return {discarded:true};
+      if(opening&&!['accept','decline'].includes(response.action)||!opening&&!['speak','hangup'].includes(response.action))throw Error('通话状态与模型返回不一致');
+      if(opening&&response.action==='decline')return {call:finishVoiceCall(session,'declined','对方未接听')};
+      const rec=card.call_record;
+      if(opening){rec.connected_at=stamp();rec.status='connected';}
+      if(response.location&&!isPendingMeetingPlace(response.location)&&!incompatibleCharacterSlot(c,{location:response.location}))rec.location=response.location;
+      rec.activity=response.activity;rec.scene=response.scene;
+      // A connected call is actual phone activity, but never a face-to-face visit.
+      reconcilePhoneActivity(p.id,c.id,Date.now());
+      if(response.original)addVoiceCallEntry(p,c,card,'ai',response.original,response.zh);
+      card.text=callText(card,p,c);save();
+      if(response.action==='hangup')return {call:finishVoiceCall(session,'ended','对方已挂断')};
+      return {call:callSnapshot(card)};
+    }catch(e){
+      if(!callActive(session)||callCard(p.id,c.id,session.id)!==card)return {discarded:true};
+      if(opening)return {call:finishVoiceCall(session,'error','通话连接失败'),warning:String(e?.message||e),apiError:e.apiError||null};
+      return {call:callSnapshot(card),warning:String(e?.message||e),apiError:e.apiError||null};
+    }finally{session.busy=false;session.controller=null;}
+  }
+  async function startVoiceCall(p,c,id){
+    const r=requireMatch(p.id,c.id);
+    if(r.mode!=='chat'||characterFrozen(p.id,c.id))bodyErr('当前无法拨打电话');
+    if(activeVoiceCalls.size)bodyErr('已有一通电话正在进行');
+    if(pub().mode==='normal')bodyErr('请先配置 API 或开启演示模式');
+    if(queueInfo(p.id,c.id).status==='inflight'||getTaskState(p.id,c.id,'chat')?.status==='inflight')bodyErr('对方正在回复消息，请稍后拨打');
+    if(!/^[a-zA-Z0-9_-]{8,100}$/.test(id)||callCard(p.id,c.id,id))bodyErr('无效通话 ID');
+    const card=write(p.id,c.id,'user','chat','【语音通话记录 · 拨打中】','human');
+    card.call_record={id,status:'dialing',started_at:stamp(),connected_at:'',ended_at:'',duration_ms:0,reason:'',location:'',activity:'',scene:'',entries:[]};
+    const session={id,pid:p.id,cid:c.id,busy:false,controller:null};
+    activeVoiceCalls.set(pairKey(p.id,c.id),session);
+    save();
+    return voiceCallGenerate(p,c,card,session,true);
+  }
+  async function speakVoiceCall(p,c,id,original,retry=false){
+    const session=currentVoiceCall(p.id,c.id),card=callCard(p.id,c.id,id);
+    if(!callActive(session)||session.id!==id||!card||card.call_record.status!=='connected')bodyErr('通话已结束');
+    if(session.busy)bodyErr('正在等待对方回应');
+    if(retry){if(card.call_record.entries.at(-1)?.sender!=='user')bodyErr('没有需要重试的发言');}
+    else{if(!original||original.length>4000)bodyErr('语音文字长度需为 1–4000 字');addVoiceCallEntry(p,c,card,'user',original);save();}
+    return voiceCallGenerate(p,c,card,session,false);
+  }
   async function produceReply(p,c,mode,userMsg=null,entryPoint='',retryOpts={}){
+    if(currentVoiceCall(p.id,c.id))return {reply:null,replies:[],skipped:'voice-call-active'};
     if(characterFrozen(p.id,c.id))return {reply:null,replies:[],skipped:'character-frozen'};
     if(mode==='meeting'&&meetingRerolls.has(pairKey(p.id,c.id)))return {reply:null,replies:[],warning:'正在重 Roll 当前一幕，请等待本次结果。'};
     const curMode=pub().mode;
@@ -414,6 +537,7 @@
     return {bubbles:splitChatBubbles(demoTxt),engine:'demo'};
   }
   async function produceProactiveMessage(p,c,reason='idle',unresolvedMem=null,isBackground=true){
+    if(currentVoiceCall(p.id,c.id))return {replies:[],skipped:'voice-call-active'};
     if(characterFrozen(p.id,c.id))return {replies:[],skipped:'character-frozen'};
     const departurePlanId=pendingDeparturePlan(p.id,c.id);
     const farewellPlan=reason==='freeze_farewell'?relation(p.id,c.id)?.freeze_schedule:null;
@@ -453,7 +577,7 @@
     // M10: the asynchronous model call can outlive a user reply, a switch
     // to meeting mode, or the start of quiet hours. Revalidate *before* write.
     const latestRows=messagesOf(p.id,c.id);
-    if((latestRows.at(-1)?.id||'')!==previousLast)
+    if(currentVoiceCall(p.id,c.id)||(latestRows.at(-1)?.id||'')!==previousLast)
       return {replies:[],skipped:'conversation-changed'};
     const currentRel=relation(p.id,c.id);
     if(!currentRel||characterFrozen(p.id,c.id)||epoch!==freezeEpoch(p.id,c.id)||currentRel.status!=='matched'||currentRel.mode!=='chat'||(farewellPlan&&currentRel.freeze_schedule?.id!==farewellPlan.id))

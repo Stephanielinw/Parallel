@@ -226,7 +226,8 @@
     surveillance:'每日监控行踪生成',
     diary:'角色私密日记生成',
     translation:'双语译文翻译',
-    chat_translation:'双语译文翻译'
+    chat_translation:'双语译文翻译',
+    call:'语音通话',voice_call_open:'拨打语音通话',voice_call_turn:'语音通话回应'
   };
   // --- Bilingual mobile chat translation helpers (independent companion store, zero prompt/memory pollution) ---
   const MINOR_ZH_CHAT_TOKENS=new Set([
@@ -512,6 +513,7 @@
   }
   async function flushQueue(p,c,force,retryOpts={}){
     if(characterFrozen(p.id,c.id))return {reply:null,replies:[],skipped:'character-frozen',queue:queueInfo(p.id,c.id)};
+    if(currentVoiceCall(p.id,c.id))return {reply:null,replies:[],skipped:'voice-call-active',queue:queueInfo(p.id,c.id)};
     const key=pairKey(p.id,c.id),q=db.queue[key];
     const tKey=taskKeyOf(p.id,c.id,'chat');
     const ts=getTaskState(p.id,c.id,'chat');

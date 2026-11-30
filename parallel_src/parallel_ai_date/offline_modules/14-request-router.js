@@ -31,10 +31,25 @@
   async function request(path,data){
     const [route,qs='']=path.split('?'), params=new URLSearchParams(qs);data=data||{};
     const transitioned=applyScheduledFreezes();
+    recoverVoiceCalls();
     const scopedPid=String(data.profileId||params.get('profileId')||''),scopedCid=String(data.characterId||params.get('characterId')||'');
-    const frozenAllowed=new Set(['/thread','/task-state','/memories','/memory-action','/nickname','/unmatch','/character-freeze','/proactive-check','/chat-flush','/chat-photo-read']);
+    const frozenAllowed=new Set(['/voice-call-end','/thread','/task-state','/memories','/memory-action','/nickname','/unmatch','/character-freeze','/proactive-check','/chat-flush','/chat-photo-read']);
     if(scopedPid&&scopedCid&&characterFrozen(scopedPid,scopedCid)&&!frozenAllowed.has(route))bodyErr('角色休眠中，请先解除冻结');
+    if(scopedPid&&scopedCid&&currentVoiceCall(scopedPid,scopedCid)&&['/mode','/message','/reply','/message-regenerate','/chat-photos','/message-edit','/message-delete'].includes(route))bodyErr('请先结束当前语音通话');
     switch(route){
+      case '/voice-call-start':{
+        const p=getP(data.profileId),c=getC(data.characterId);
+        return startVoiceCall(p,c,String(data.callId||''));
+      }
+      case '/voice-call-speak':{
+        const p=getP(data.profileId),c=getC(data.characterId);
+        return speakVoiceCall(p,c,String(data.callId||''),String(data.original||'').trim(),data.retry===true);
+      }
+      case '/voice-call-end':{
+        const p=getP(data.profileId),c=getC(data.characterId),id=String(data.callId||''),session=currentVoiceCall(p.id,c.id),card=callCard(p.id,c.id,id);
+        if(session?.id===id)return {call:finishVoiceCall(session,card?.call_record.status==='dialing'?'cancelled':'ended','你已挂断')};
+        return {call:card?callSnapshot(card):null};
+      }
       case '/character-freeze-tick':{
         const p=getP(data.profileId);
         if(data.allowFarewell!==true||pub().mode==='normal'||proactiveQuietReason([],Date.now()))return {transitioned,sent:[]};
@@ -289,7 +304,7 @@
             return {delivered:[],sent:[],skipped:'global-stagger-cooldown'};
           }
         }
-        const matchedRels=Object.values(db.relations).filter(r=>r.profile_id===p.id&&r.status==='matched'&&!characterFrozen(p.id,r.character_id)&&r.mode==='chat'&&byId.has(r.character_id)&&(!targetCid||r.character_id===targetCid));
+        const matchedRels=Object.values(db.relations).filter(r=>r.profile_id===p.id&&r.status==='matched'&&!characterFrozen(p.id,r.character_id)&&r.mode==='chat'&&!currentVoiceCall(p.id,r.character_id)&&byId.has(r.character_id)&&(!targetCid||r.character_id===targetCid));
         const candidatesList=[];
         for(const r of matchedRels){
           const cid=r.character_id;
@@ -829,6 +844,7 @@
         if(!mid)bodyErr('缺少消息 ID');
         const targetMsg=db.messages.find(m=>m.id===mid&&m.profile_id===p.id&&m.character_id===c.id);
         if(!targetMsg)bodyErr('消息不存在');
+        if(targetMsg.call_record)bodyErr('通话记录不能作为普通短信撤回');
         if(targetMsg.sender!=='user')bodyErr('只能撤回自己发送的消息');
         if(targetMsg){
           const photoRef=targetMsg.photo_ref;
@@ -1236,7 +1252,7 @@
       }
       case '/presets':return {
         entries:db.presets.slice().sort((a,b)=>a.mode.localeCompare(b.mode)||a.sort_order-b.sort_order),
-        diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}
+        diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}
       };
       case '/preset-import':{
         const how=data.import_mode;if(!['append','replace'].includes(how))bodyErr('请选择追加或替换预设');
@@ -1246,11 +1262,11 @@
           const offset=Math.max(-1,...next.filter(x=>x.mode===mode).map(x=>x.sort_order))+1;
           entries.filter(x=>x.mode===mode).sort((a,b)=>a.sort_order-b.sort_order).forEach((x,i)=>next.push({...x,id:uid(),sort_order:offset+i}));
         }
-        db.presets=next;save();return {ok:true,imported:entries.length,modes,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+        db.presets=next;save();return {ok:true,imported:entries.length,modes,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
       }
       case '/preset':{
-        if(data.action==='delete'){db.presets=db.presets.filter(x=>x.id!==data.id);save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}}}
-        if(data.action==='order'){(data.ids||[]).forEach((id,i)=>{const x=db.presets.find(p=>p.id===id);if(x)x.sort_order=i});save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}}}
+        if(data.action==='delete'){db.presets=db.presets.filter(x=>x.id!==data.id);save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}}}
+        if(data.action==='order'){(data.ids||[]).forEach((id,i)=>{const x=db.presets.find(p=>p.id===id);if(x)x.sort_order=i});save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}}}
         if(data.action==='disable_defaults'){
           const targetMode=data.mode||'meeting';
           for(const x of db.presets){
@@ -1258,7 +1274,7 @@
               x.enabled=false;
             }
           }
-          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
         }
         if(data.action==='deduplicate'){
           const targetMode=data.mode||'meeting';
@@ -1270,9 +1286,9 @@
             seen.add(k);
             return true;
           });
-          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
         }
-        const mode=data.mode||'chat',role=data.role||'system';if(!['chat','meeting'].includes(mode)||!['system','user','assistant'].includes(role))bodyErr('预设模式不正确');const old=db.presets.find(x=>x.id===data.id),id=old?.id||uid();const nameStr=String(data.name||'新条目').slice(0,100);const groupStr=String(data.group??old?.group??inferPresetGroup({name:nameStr})??'').trim().slice(0,70);const obj={id,mode,name:nameStr,group:groupStr,source_id:old?.source_id||'',origin:old?.origin||'parallel',role,content:String(data.content||'').slice(0,60000),enabled:!!data.enabled,sort_order:old?.sort_order??(Math.max(-1,...db.presets.filter(x=>x.mode===mode).map(x=>x.sort_order))+1)};if(old)Object.assign(old,obj);else db.presets.push(obj);save();return {ok:true,id,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+        const mode=data.mode||'chat',role=data.role||'system';if(!['chat','meeting','call'].includes(mode)||!['system','user','assistant'].includes(role)||(mode==='call'&&role!=='system'))bodyErr('预设模式不正确');const old=db.presets.find(x=>x.id===data.id),id=old?.id||uid();const nameStr=String(data.name||'新条目').slice(0,100);const groupStr=String(data.group??old?.group??inferPresetGroup({name:nameStr})??'').trim().slice(0,70);const obj={id,mode,name:nameStr,group:groupStr,source_id:old?.source_id||'',origin:old?.origin||'parallel',role,content:String(data.content||'').slice(0,60000),enabled:!!data.enabled,sort_order:old?.sort_order??(Math.max(-1,...db.presets.filter(x=>x.mode===mode).map(x=>x.sort_order))+1)};if(old)Object.assign(old,obj);else db.presets.push(obj);save();return {ok:true,id,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
       }
       case '/system-logs':{
         await logReady;

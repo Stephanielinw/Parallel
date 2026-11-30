@@ -687,14 +687,14 @@
     if(!pack||typeof pack!=='object'||Array.isArray(pack)||pack.format!=='parallel-text-preset'||pack.schemaVersion!==1)
       bodyErr('仅支持 Parallel 自有预设 JSON（v1），不支持第三方预设格式');
     const modes=pack.modes,entries=pack.entries;
-    if(!Array.isArray(modes)||modes.length<1||modes.length>2||new Set(modes).size!==modes.length||modes.some(x=>!['chat','meeting'].includes(x)))bodyErr('预设的模式列表无效');
+    if(!Array.isArray(modes)||modes.length<1||modes.length>3||new Set(modes).size!==modes.length||modes.some(x=>!['chat','meeting','call'].includes(x)))bodyErr('预设的模式列表无效');
     if(!Array.isArray(entries)||entries.length<1||entries.length>200)bodyErr('预设应包含 1–200 个条目');
     if(new TextEncoder().encode(JSON.stringify(pack)).length>4*1024*1024)bodyErr('预设文件超过 4 MB');
     const reqFields=['mode','name','role','enabled','content','sort_order'];
     const optFields=new Set(['mode','name','role','enabled','content','sort_order','group','source_id','origin','raw_name']);
     return {modes,entries:entries.map((x,i)=>{
       const valid=x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).every(k=>optFields.has(k))&&reqFields.every(k=>Object.prototype.hasOwnProperty.call(x,k))&&modes.includes(x.mode)&&['system','user','assistant'].includes(x.role)&&typeof x.name==='string'&&x.name.trim().length>0&&x.name.length<=100&&typeof x.content==='string'&&x.content.length<=60000&&typeof x.enabled==='boolean'&&Number.isInteger(x.sort_order)&&x.sort_order>=0&&x.sort_order<=10000;
-      if(!valid)bodyErr('预设条目 '+(i+1)+' 格式无效');
+      if(!valid||(x.mode==='call'&&x.role!=='system'))bodyErr('预设条目 '+(i+1)+' 格式无效（语音通话仅支持 System 条目）');
       const group=String(x.group||inferPresetGroup(x)||'').trim().slice(0,70);
       return {mode:x.mode,name:x.name.trim(),raw_name:String(x.raw_name||x.name).trim().slice(0,100),group,source_id:String(x.source_id||''),origin:String(x.origin||'parallel'),role:x.role,enabled:x.enabled,content:x.content,sort_order:x.sort_order};
     })};
@@ -994,7 +994,8 @@
     surveillance:'每日监控行踪生成',
     diary:'角色私密日记生成',
     translation:'双语译文翻译',
-    chat_translation:'双语译文翻译'
+    chat_translation:'双语译文翻译',
+    call:'语音通话',voice_call_open:'拨打语音通话',voice_call_turn:'语音通话回应'
   };
   // --- Bilingual mobile chat translation helpers (independent companion store, zero prompt/memory pollution) ---
   const MINOR_ZH_CHAT_TOKENS=new Set([
@@ -1280,6 +1281,7 @@
   }
   async function flushQueue(p,c,force,retryOpts={}){
     if(characterFrozen(p.id,c.id))return {reply:null,replies:[],skipped:'character-frozen',queue:queueInfo(p.id,c.id)};
+    if(currentVoiceCall(p.id,c.id))return {reply:null,replies:[],skipped:'voice-call-active',queue:queueInfo(p.id,c.id)};
     const key=pairKey(p.id,c.id),q=db.queue[key];
     const tKey=taskKeyOf(p.id,c.id,'chat');
     const ts=getTaskState(p.id,c.id,'chat');
@@ -2092,7 +2094,10 @@
       activity:'见面结束，等待后续日程更新',
       scene:''
     }:active;
-    return {...witnessedSurveillanceSlot(p,c,display),isCurrent:true,isMeetingLive:false};
+    const observed={...witnessedSurveillanceSlot(p,c,display),isCurrent:true,isMeetingLive:false};
+    const live=currentVoiceCall(p.id,c.id),recCall=live&&callCard(p.id,c.id,live.id)?.call_record;
+    if(recCall?.status==='connected'&&at>=Date.parse(recCall.connected_at))return {...observed,location:recCall.location||observed.location,activity:'与 '+p.name+' 语音通话'+(recCall.activity?' · '+recCall.activity:''),scene:recCall.scene||c.name+' 正在与 '+p.name+' 通话。',status:'语音通话中',isCallLive:true,source:recCall.location?'call_update':observed.source};
+    return observed;
   };
   // Meeting is a live wall-clock interval, not a guessed future schedule.
   const syncSurveillanceOnMeetingStart=(p,c,loc,meetingId)=>{
@@ -4373,7 +4378,7 @@
       const mLabel=m.mode==='meeting'?'线下见面':'线上短信';
       const who=m.sender==='ai'?c.name:p.name;
       timelineLines.push(`#${idx+1} ${tTag}（${mLabel}·${who}）`);
-      const originalBody=m.sender==='user'?String(m.text??''):(m.mode==='meeting'?cleanMeetingNovelText(m.text):(cleanChatBubbleText(m.text)||'…'));
+      const originalBody=m.call_record?'[系统记录：以下是双方实际发生的语音通话原文，并非玩家发出的短信；按各自姓名区分发言]\n'+String(m.text??''):(m.sender==='user'?String(m.text??''):(m.mode==='meeting'?cleanMeetingNovelText(m.text):(cleanChatBubbleText(m.text)||'…')));
       const quoted=m.quote&&m.mode==='chat'?('[引用'+(m.quote.sender==='user'?'自己':'对方')+'的消息：「'+String(m.quote.text||'').slice(0,220)+'」]\n'):'';
       const cleanBody=quoted+originalBody;
       const useVision=mode==='chat'&&m.sender==='user'&&m.photo_kind==='gallery'&&m.photo_ref&&(protectedIds.includes(m.id)||(!protectedIds.length&&workingHistory.slice(idx+1).every(x=>x.sender==='user')));
@@ -5204,7 +5209,130 @@
     }
     return past<3?'嗯，我在。|||你想先从什么聊起？':['这点倒是挺有意思。|||不过……你为什么会突然这么想？','等一下。|||我刚忙完手头的事，现在空下来了。|||你刚刚说的那个，我其实一直记得。','我可能需要想一想再回答你。','真的？|||你有时候真的会让我意外。|||那下次见面的时候，当面跟我细说吧。'][past%4];
   };
+  // One foreground simulated call per browser runtime. The durable transcript
+  // lives inside a normal chat card, so existing backup/profile isolation applies.
+  const activeVoiceCalls=new Map();
+  let recoveredVoiceDb=null;
+  const currentVoiceCall=(pid,cid)=>activeVoiceCalls.get(pairKey(pid,cid))||null;
+  const callCard=(pid,cid,id)=>db.messages.find(m=>m.profile_id===pid&&m.character_id===cid&&m.call_record?.id===id&&!m.recalled);
+  const callActive=session=>Boolean(session&&currentVoiceCall(session.pid,session.cid)===session&&relation(session.pid,session.cid)?.status==='matched'&&relation(session.pid,session.cid)?.mode==='chat'&&!characterFrozen(session.pid,session.cid));
+  const callSnapshot=card=>JSON.parse(JSON.stringify(card.call_record));
+  const callText=(card,p,c)=>{
+    const rec=card.call_record,lines=rec.entries.map(e=>(e.sender==='ai'?c.name:p.name)+'：'+e.original);
+    return '【语音通话记录 · '+({dialing:'拨打中',connected:'通话中',ended:'已结束',declined:'未接听',cancelled:'已取消',error:'连接失败',interrupted:'连接中断'}[rec.status]||rec.status)+'】'+(lines.length?'\n'+lines.join('\n').slice(-3200):'（没有实际通话内容）');
+  };
+  const rememberCallEntry=(p,c,card,entry,index)=>{
+    appendEpisodicMemory({owner_id:c.id,profile_id:p.id,source_type:'dialogue',source_key:'voice-call:'+card.call_record.id+':'+index,knowledge_mode:'stated',summary:'与 '+p.name+' 的电话中，'+(entry.sender==='ai'?c.name:p.name)+'说：「'+entry.original.slice(0,200)+'」',importance:3,emotional_weight:3,raw_msg_ids:[card.id],event_at:entry.at});
+  };
+  const addVoiceCallEntry=(p,c,card,sender,original,zh='')=>{
+    const rec=card.call_record,entry={sender,original:String(original).trim(),zh:sender==='ai'&&db.connection.auto_translate!==false?String(zh||'').trim():'',at:stamp()};
+    rec.entries.push(entry);
+    card.text=callText(card,p,c);
+    rememberCallEntry(p,c,card,entry,rec.entries.length-1);
+    event(p.id,c.id,sender==='ai'?'ai_message':'user_message','语音通话：'+(sender==='ai'?c.name:p.name)+'：'+entry.original.slice(0,160));
+    if(sender==='ai'){recordReconnect(p.id,c.id,entry.original);syncSurveillanceFromChat(p,c,[],entry.original);}
+    return entry;
+  };
+  const finishVoiceCall=(session,status='ended',reason='')=>{
+    const card=callCard(session.pid,session.cid,session.id);
+    activeVoiceCalls.delete(pairKey(session.pid,session.cid));
+    session.controller?.abort();session.controller=null;session.busy=false;
+    if(!card)return null;
+    const rec=card.call_record;
+    if(!['dialing','connected'].includes(rec.status))return callSnapshot(card);
+    rec.status=status;rec.reason=reason;rec.ended_at=stamp();rec.duration_ms=rec.connected_at?Math.max(0,Date.parse(rec.ended_at)-Date.parse(rec.connected_at)):0;
+    const p=db.profiles.find(x=>x.id===session.pid),c=byId.get(session.cid);
+    if(p&&c){card.text=callText(card,p,c);event(p.id,c.id,'voice_call_end',c.name+' 语音通话：'+status);const r=relation(p.id,c.id);if(r)r.updated_at=stamp();}
+    save();return callSnapshot(card);
+  };
+  // Calls cannot silently continue after reload/import, frozen characters or unmatching.
+  const recoverVoiceCalls=()=>{
+    for(const session of [...activeVoiceCalls.values()])if(!callActive(session)||!callCard(session.pid,session.cid,session.id))finishVoiceCall(session,'interrupted','通话状态已改变');
+    if(recoveredVoiceDb===db)return;
+    recoveredVoiceDb=db;
+    let changed=false;
+    for(const card of db.messages){
+      const rec=card.call_record;
+      if(!rec||!['dialing','connected'].includes(rec.status)||currentVoiceCall(card.profile_id,card.character_id)?.id===rec.id)continue;
+      rec.status='interrupted';rec.reason='页面重新加载，通话已结束';rec.ended_at=rec.entries?.at(-1)?.at||rec.connected_at||rec.started_at;
+      rec.duration_ms=rec.connected_at?Math.max(0,Date.parse(rec.ended_at)-Date.parse(rec.connected_at)):0;
+      const p=db.profiles.find(x=>x.id===card.profile_id),c=byId.get(card.character_id);
+      if(p&&c)card.text=callText(card,p,c);changed=true;
+    }
+    if(changed)save();
+  };
+  const parseVoiceCallResult=raw=>{
+    const data=JSON.parse(String(raw??'').trim().replace(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i,'$1'));
+    if(!data||!['accept','decline','speak','hangup'].includes(data.action)||typeof data.original!=='string'||typeof data.zh!=='string')throw Error('通话返回格式无效，请重试');
+    const original=data.original.trim(),zh=data.zh.trim();
+    if(original.length>4000||zh.length>8000||/\[\[(?:PHOTO|LOCATION|VOICE):/.test(original)||isModelRefusalText(original)||/<\/?(?:think|analysis|reasoning)>/i.test(original))throw Error('通话返回内容无效，请重试');
+    if(['accept','speak'].includes(data.action)&&!original)throw Error('通话没有返回台词，请重试');
+    return {action:data.action,original,zh,location:typeof data.location==='string'?data.location.trim().slice(0,100):'',activity:typeof data.activity==='string'?data.activity.trim().slice(0,150):'',scene:typeof data.scene==='string'?data.scene.trim().slice(0,300):''};
+  };
+  const voiceCallPrompt=(p,c,card,opening)=>{
+    const rec=card.call_record,turns=prompt(p,c,'chat',[],{entry_point:'voice_call',excludeMessageIds:[card.id],latestText:rec.entries.at(-1)?.original||''});
+    // Preserve identity, memories, chat presets and known history; replace SMS
+    // media/output instructions with the strictly audible call contract.
+    const cutoff=turns[0].content.indexOf('【第四层 · 当前状态 (Current State)】');
+    if(cutoff>=0)turns[0].content=turns[0].content.slice(0,cutoff);
+    const slot=getCurrentSurveillanceSlot(p,c);
+    const callPresets=(db.presets||[]).filter(x=>x.mode==='call'&&x.enabled&&x.role==='system').sort((a,b)=>a.sort_order-b.sort_order).map(x=>expandPresetMacros(x.content,p,c)).join('\n');
+    turns[0].content+='\n【实时模拟语音通话】现在不是短信、语音留言或面对面小说。你和 '+p.name+' 在不同位置，只能听见彼此的声音、语气与可听背景音，不能看见对方的动作、衣着、表情或读心。括号只写可听见的语气、呼吸、停顿或环境声；其余是实际说出口的自然口语，不写第三人称旁白，不代演玩家。角色根据真实处境和意愿决定是否接听；亲密可以自然接受，不必靠拒绝证明自主性。已经接通后，按当前对话自然回应或在合理情况下主动结束；不必强行延长或终止。当前时间 '+chatClockLabel(Date.now())+'。'+(slot?.location?'日程参考（不一定已发生）：'+slot.location+' · '+(slot.activity||'')+'。':'')+' 已经确认的通话位置：'+(rec.location||'未知')+'。\n'+buildCharacterLanguageDirective(db.connection.character_language_pref||'natural',db.connection.character_language_custom||'')+'\n'+callPresets+'\n【电话最终输出契约，覆盖上方短信格式】只返回 JSON 对象 {"action":"accept|decline|speak|hangup","original":"（可听见的语气或声音）实际说出口的话","zh":"整段对应中文译文","location":"你实际所在的地点，未知则空字符串","activity":"你实际在做什么","scene":"只陈述你实际发生的动作，不替玩家编造现场"}。'+(opening?'首次拨打 action 只可 accept 或 decline；拒接时 original 与 zh 必须为空，玩家听不到未接电话的台词。':'接通后 action 只可 speak 或 hangup；hangup 可以有告别台词，也可以为空。')+(db.connection.auto_translate!==false?' 非中文 original 同次生成完整中文 zh；已经是中文则 zh 填空。':' zh 填空。')+' 不要虚构位置或把计划当事实，不要在 JSON 外附加解释。';
+    for(const e of rec.entries.slice(-24))turns.push({role:e.sender==='ai'?'assistant':'user',content:e.original});
+    if(opening)turns.push({role:'user',content:'【系统事件】'+p.name+' 正在拨打你的语音电话。判断是否接听；若接听，说出第一句话。'});
+    return turns;
+  };
+  async function voiceCallGenerate(p,c,card,session,opening){
+    session.busy=true;
+    session.controller=typeof AbortController!=='undefined'?new AbortController():null;
+    try{
+      let response;
+      if(pub().mode==='demo')response={action:opening?'accept':'speak',original:opening?'（语气轻松）Hey, what’s up?':'（稍微停顿）I’m listening.',zh:opening?'（语气轻松）嘿，怎么了？':'（稍微停顿）我在听。',location:'',activity:'语音通话',scene:''};
+      else response=parseVoiceCallResult(await llm(voiceCallPrompt(p,c,card,opening),{profile:p,character:c,mode:'call',entry_point:opening?'voice_call_open':'voice_call_turn',json_mode:true,omit_response_format:true,signal:session.controller?.signal}));
+      if(opening){const remaining=2500-(Date.now()-Date.parse(card.call_record.started_at));if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));}
+      if(!callActive(session)||callCard(p.id,c.id,session.id)!==card)return {discarded:true};
+      if(opening&&!['accept','decline'].includes(response.action)||!opening&&!['speak','hangup'].includes(response.action))throw Error('通话状态与模型返回不一致');
+      if(opening&&response.action==='decline')return {call:finishVoiceCall(session,'declined','对方未接听')};
+      const rec=card.call_record;
+      if(opening){rec.connected_at=stamp();rec.status='connected';}
+      if(response.location&&!isPendingMeetingPlace(response.location)&&!incompatibleCharacterSlot(c,{location:response.location}))rec.location=response.location;
+      rec.activity=response.activity;rec.scene=response.scene;
+      // A connected call is actual phone activity, but never a face-to-face visit.
+      reconcilePhoneActivity(p.id,c.id,Date.now());
+      if(response.original)addVoiceCallEntry(p,c,card,'ai',response.original,response.zh);
+      card.text=callText(card,p,c);save();
+      if(response.action==='hangup')return {call:finishVoiceCall(session,'ended','对方已挂断')};
+      return {call:callSnapshot(card)};
+    }catch(e){
+      if(!callActive(session)||callCard(p.id,c.id,session.id)!==card)return {discarded:true};
+      if(opening)return {call:finishVoiceCall(session,'error','通话连接失败'),warning:String(e?.message||e),apiError:e.apiError||null};
+      return {call:callSnapshot(card),warning:String(e?.message||e),apiError:e.apiError||null};
+    }finally{session.busy=false;session.controller=null;}
+  }
+  async function startVoiceCall(p,c,id){
+    const r=requireMatch(p.id,c.id);
+    if(r.mode!=='chat'||characterFrozen(p.id,c.id))bodyErr('当前无法拨打电话');
+    if(activeVoiceCalls.size)bodyErr('已有一通电话正在进行');
+    if(pub().mode==='normal')bodyErr('请先配置 API 或开启演示模式');
+    if(queueInfo(p.id,c.id).status==='inflight'||getTaskState(p.id,c.id,'chat')?.status==='inflight')bodyErr('对方正在回复消息，请稍后拨打');
+    if(!/^[a-zA-Z0-9_-]{8,100}$/.test(id)||callCard(p.id,c.id,id))bodyErr('无效通话 ID');
+    const card=write(p.id,c.id,'user','chat','【语音通话记录 · 拨打中】','human');
+    card.call_record={id,status:'dialing',started_at:stamp(),connected_at:'',ended_at:'',duration_ms:0,reason:'',location:'',activity:'',scene:'',entries:[]};
+    const session={id,pid:p.id,cid:c.id,busy:false,controller:null};
+    activeVoiceCalls.set(pairKey(p.id,c.id),session);
+    save();
+    return voiceCallGenerate(p,c,card,session,true);
+  }
+  async function speakVoiceCall(p,c,id,original,retry=false){
+    const session=currentVoiceCall(p.id,c.id),card=callCard(p.id,c.id,id);
+    if(!callActive(session)||session.id!==id||!card||card.call_record.status!=='connected')bodyErr('通话已结束');
+    if(session.busy)bodyErr('正在等待对方回应');
+    if(retry){if(card.call_record.entries.at(-1)?.sender!=='user')bodyErr('没有需要重试的发言');}
+    else{if(!original||original.length>4000)bodyErr('语音文字长度需为 1–4000 字');addVoiceCallEntry(p,c,card,'user',original);save();}
+    return voiceCallGenerate(p,c,card,session,false);
+  }
   async function produceReply(p,c,mode,userMsg=null,entryPoint='',retryOpts={}){
+    if(currentVoiceCall(p.id,c.id))return {reply:null,replies:[],skipped:'voice-call-active'};
     if(characterFrozen(p.id,c.id))return {reply:null,replies:[],skipped:'character-frozen'};
     if(mode==='meeting'&&meetingRerolls.has(pairKey(p.id,c.id)))return {reply:null,replies:[],warning:'正在重 Roll 当前一幕，请等待本次结果。'};
     const curMode=pub().mode;
@@ -5445,6 +5573,7 @@
     return {bubbles:splitChatBubbles(demoTxt),engine:'demo'};
   }
   async function produceProactiveMessage(p,c,reason='idle',unresolvedMem=null,isBackground=true){
+    if(currentVoiceCall(p.id,c.id))return {replies:[],skipped:'voice-call-active'};
     if(characterFrozen(p.id,c.id))return {replies:[],skipped:'character-frozen'};
     const departurePlanId=pendingDeparturePlan(p.id,c.id);
     const farewellPlan=reason==='freeze_farewell'?relation(p.id,c.id)?.freeze_schedule:null;
@@ -5484,7 +5613,7 @@
     // M10: the asynchronous model call can outlive a user reply, a switch
     // to meeting mode, or the start of quiet hours. Revalidate *before* write.
     const latestRows=messagesOf(p.id,c.id);
-    if((latestRows.at(-1)?.id||'')!==previousLast)
+    if(currentVoiceCall(p.id,c.id)||(latestRows.at(-1)?.id||'')!==previousLast)
       return {replies:[],skipped:'conversation-changed'};
     const currentRel=relation(p.id,c.id);
     if(!currentRel||characterFrozen(p.id,c.id)||epoch!==freezeEpoch(p.id,c.id)||currentRel.status!=='matched'||currentRel.mode!=='chat'||(farewellPlan&&currentRel.freeze_schedule?.id!==farewellPlan.id))
@@ -5627,10 +5756,25 @@
   async function request(path,data){
     const [route,qs='']=path.split('?'), params=new URLSearchParams(qs);data=data||{};
     const transitioned=applyScheduledFreezes();
+    recoverVoiceCalls();
     const scopedPid=String(data.profileId||params.get('profileId')||''),scopedCid=String(data.characterId||params.get('characterId')||'');
-    const frozenAllowed=new Set(['/thread','/task-state','/memories','/memory-action','/nickname','/unmatch','/character-freeze','/proactive-check','/chat-flush','/chat-photo-read']);
+    const frozenAllowed=new Set(['/voice-call-end','/thread','/task-state','/memories','/memory-action','/nickname','/unmatch','/character-freeze','/proactive-check','/chat-flush','/chat-photo-read']);
     if(scopedPid&&scopedCid&&characterFrozen(scopedPid,scopedCid)&&!frozenAllowed.has(route))bodyErr('角色休眠中，请先解除冻结');
+    if(scopedPid&&scopedCid&&currentVoiceCall(scopedPid,scopedCid)&&['/mode','/message','/reply','/message-regenerate','/chat-photos','/message-edit','/message-delete'].includes(route))bodyErr('请先结束当前语音通话');
     switch(route){
+      case '/voice-call-start':{
+        const p=getP(data.profileId),c=getC(data.characterId);
+        return startVoiceCall(p,c,String(data.callId||''));
+      }
+      case '/voice-call-speak':{
+        const p=getP(data.profileId),c=getC(data.characterId);
+        return speakVoiceCall(p,c,String(data.callId||''),String(data.original||'').trim(),data.retry===true);
+      }
+      case '/voice-call-end':{
+        const p=getP(data.profileId),c=getC(data.characterId),id=String(data.callId||''),session=currentVoiceCall(p.id,c.id),card=callCard(p.id,c.id,id);
+        if(session?.id===id)return {call:finishVoiceCall(session,card?.call_record.status==='dialing'?'cancelled':'ended','你已挂断')};
+        return {call:card?callSnapshot(card):null};
+      }
       case '/character-freeze-tick':{
         const p=getP(data.profileId);
         if(data.allowFarewell!==true||pub().mode==='normal'||proactiveQuietReason([],Date.now()))return {transitioned,sent:[]};
@@ -5885,7 +6029,7 @@
             return {delivered:[],sent:[],skipped:'global-stagger-cooldown'};
           }
         }
-        const matchedRels=Object.values(db.relations).filter(r=>r.profile_id===p.id&&r.status==='matched'&&!characterFrozen(p.id,r.character_id)&&r.mode==='chat'&&byId.has(r.character_id)&&(!targetCid||r.character_id===targetCid));
+        const matchedRels=Object.values(db.relations).filter(r=>r.profile_id===p.id&&r.status==='matched'&&!characterFrozen(p.id,r.character_id)&&r.mode==='chat'&&!currentVoiceCall(p.id,r.character_id)&&byId.has(r.character_id)&&(!targetCid||r.character_id===targetCid));
         const candidatesList=[];
         for(const r of matchedRels){
           const cid=r.character_id;
@@ -6425,6 +6569,7 @@
         if(!mid)bodyErr('缺少消息 ID');
         const targetMsg=db.messages.find(m=>m.id===mid&&m.profile_id===p.id&&m.character_id===c.id);
         if(!targetMsg)bodyErr('消息不存在');
+        if(targetMsg.call_record)bodyErr('通话记录不能作为普通短信撤回');
         if(targetMsg.sender!=='user')bodyErr('只能撤回自己发送的消息');
         if(targetMsg){
           const photoRef=targetMsg.photo_ref;
@@ -6832,7 +6977,7 @@
       }
       case '/presets':return {
         entries:db.presets.slice().sort((a,b)=>a.mode.localeCompare(b.mode)||a.sort_order-b.sort_order),
-        diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}
+        diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}
       };
       case '/preset-import':{
         const how=data.import_mode;if(!['append','replace'].includes(how))bodyErr('请选择追加或替换预设');
@@ -6842,11 +6987,11 @@
           const offset=Math.max(-1,...next.filter(x=>x.mode===mode).map(x=>x.sort_order))+1;
           entries.filter(x=>x.mode===mode).sort((a,b)=>a.sort_order-b.sort_order).forEach((x,i)=>next.push({...x,id:uid(),sort_order:offset+i}));
         }
-        db.presets=next;save();return {ok:true,imported:entries.length,modes,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+        db.presets=next;save();return {ok:true,imported:entries.length,modes,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
       }
       case '/preset':{
-        if(data.action==='delete'){db.presets=db.presets.filter(x=>x.id!==data.id);save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}}}
-        if(data.action==='order'){(data.ids||[]).forEach((id,i)=>{const x=db.presets.find(p=>p.id===id);if(x)x.sort_order=i});save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}}}
+        if(data.action==='delete'){db.presets=db.presets.filter(x=>x.id!==data.id);save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}}}
+        if(data.action==='order'){(data.ids||[]).forEach((id,i)=>{const x=db.presets.find(p=>p.id===id);if(x)x.sort_order=i});save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}}}
         if(data.action==='disable_defaults'){
           const targetMode=data.mode||'meeting';
           for(const x of db.presets){
@@ -6854,7 +6999,7 @@
               x.enabled=false;
             }
           }
-          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
         }
         if(data.action==='deduplicate'){
           const targetMode=data.mode||'meeting';
@@ -6866,9 +7011,9 @@
             seen.add(k);
             return true;
           });
-          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
         }
-        const mode=data.mode||'chat',role=data.role||'system';if(!['chat','meeting'].includes(mode)||!['system','user','assistant'].includes(role))bodyErr('预设模式不正确');const old=db.presets.find(x=>x.id===data.id),id=old?.id||uid();const nameStr=String(data.name||'新条目').slice(0,100);const groupStr=String(data.group??old?.group??inferPresetGroup({name:nameStr})??'').trim().slice(0,70);const obj={id,mode,name:nameStr,group:groupStr,source_id:old?.source_id||'',origin:old?.origin||'parallel',role,content:String(data.content||'').slice(0,60000),enabled:!!data.enabled,sort_order:old?.sort_order??(Math.max(-1,...db.presets.filter(x=>x.mode===mode).map(x=>x.sort_order))+1)};if(old)Object.assign(old,obj);else db.presets.push(obj);save();return {ok:true,id,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+        const mode=data.mode||'chat',role=data.role||'system';if(!['chat','meeting','call'].includes(mode)||!['system','user','assistant'].includes(role)||(mode==='call'&&role!=='system'))bodyErr('预设模式不正确');const old=db.presets.find(x=>x.id===data.id),id=old?.id||uid();const nameStr=String(data.name||'新条目').slice(0,100);const groupStr=String(data.group??old?.group??inferPresetGroup({name:nameStr})??'').trim().slice(0,70);const obj={id,mode,name:nameStr,group:groupStr,source_id:old?.source_id||'',origin:old?.origin||'parallel',role,content:String(data.content||'').slice(0,60000),enabled:!!data.enabled,sort_order:old?.sort_order??(Math.max(-1,...db.presets.filter(x=>x.mode===mode).map(x=>x.sort_order))+1)};if(old)Object.assign(old,obj);else db.presets.push(obj);save();return {ok:true,id,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
       }
       case '/system-logs':{
         await logReady;

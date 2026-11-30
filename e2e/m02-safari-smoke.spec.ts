@@ -311,3 +311,42 @@ test('Chat: avatar opens character space and simulated voice stays a transcript 
   await expect(page.locator('.voice-transcript')).toContainText('（嗓音沙哑）刚醒，怎么了？');
   expect(errors).toEqual([]);
 });
+
+test('Voice call: ring, connect, simulated mic, hang up and reopen transcript in mobile WebKit',async({page})=>{
+  const errors:string[]=[];page.on('pageerror',e=>errors.push(String(e)));
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  await page.evaluate(async()=>{
+    const engine=window.ParallelOffline!;await (engine as any).ready;
+    const pack=JSON.parse(engine.exportData()),pid='live-call-ui',cid='re-game:leon:re6';
+    pack.data.profiles=[{id:pid,name:'Call UI',age:25,gender:'female',interested_in:['all'],min_age:18,max_age:65,sources:[],interests:[],bio:'',intent:'',avatar:'',role_character_id:'',created_at:new Date().toISOString()}];
+    pack.data.relations[pid+'|'+cid]={profile_id:pid,character_id:cid,status:'matched',mode:'chat',updated_at:new Date().toISOString()};
+    engine.importData(JSON.stringify(pack));localStorage.setItem('parallel-active-profile',pid);
+  });
+  await page.reload();
+  const choose=page.locator('#modal-overlay [data-action="choose-api-mode"][data-demo="yes"]');
+  await choose.waitFor({state:'visible',timeout:10000});await choose.click();
+  await expect(page.locator('#modal-overlay')).toHaveCount(0);
+  await page.locator('#mobile-nav [data-tab="messages"]').click();
+  await page.locator('.thread-card').first().click();
+  await page.locator('[data-action="toggle-chat-plus"]').click();
+  await page.locator('[data-feature="call"]').click();
+  const screen=page.locator('#voice-call-screen');
+  await expect(screen).toBeVisible();
+  await expect(screen).toContainText('正在拨打');
+  await expect(screen.locator('[data-call-action="mic"]')).toBeDisabled();
+  await expect(screen).toContainText('正在和 Leon S. Kennedy 通话',{timeout:10000});
+  await expect(screen).toContainText('Hey, what’s up?');
+  await screen.locator('[data-call-action="mic"]').click();
+  await screen.locator('#voice-call-input').fill('（轻声）想你了。');
+  await screen.locator('[data-call-action="send"]').click();
+  await expect(screen.locator('.voice-call-transcript')).toContainText('I’m listening.');
+  await expect(screen.locator('.voice-call-transcript')).toContainText('（轻声）想你了。');
+  await screen.locator('[data-call-action="hangup"]').click();
+  await expect(screen).toHaveCount(0);
+  await expect(page.locator('.voice-call-card')).toHaveCount(1);
+  await page.locator('.voice-call-card').click();
+  await expect(page.locator('.voice-call-archive')).toContainText('（轻声）想你了。');
+  await expect(page.locator('.voice-call-archive')).toContainText('I’m listening.');
+  expect(errors).toEqual([]);
+});
