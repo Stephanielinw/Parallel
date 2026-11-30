@@ -687,14 +687,14 @@
     if(!pack||typeof pack!=='object'||Array.isArray(pack)||pack.format!=='parallel-text-preset'||pack.schemaVersion!==1)
       bodyErr('仅支持 Parallel 自有预设 JSON（v1），不支持第三方预设格式');
     const modes=pack.modes,entries=pack.entries;
-    if(!Array.isArray(modes)||modes.length<1||modes.length>2||new Set(modes).size!==modes.length||modes.some(x=>!['chat','meeting'].includes(x)))bodyErr('预设的模式列表无效');
+    if(!Array.isArray(modes)||modes.length<1||modes.length>3||new Set(modes).size!==modes.length||modes.some(x=>!['chat','meeting','call'].includes(x)))bodyErr('预设的模式列表无效');
     if(!Array.isArray(entries)||entries.length<1||entries.length>200)bodyErr('预设应包含 1–200 个条目');
     if(new TextEncoder().encode(JSON.stringify(pack)).length>4*1024*1024)bodyErr('预设文件超过 4 MB');
     const reqFields=['mode','name','role','enabled','content','sort_order'];
     const optFields=new Set(['mode','name','role','enabled','content','sort_order','group','source_id','origin','raw_name']);
     return {modes,entries:entries.map((x,i)=>{
       const valid=x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).every(k=>optFields.has(k))&&reqFields.every(k=>Object.prototype.hasOwnProperty.call(x,k))&&modes.includes(x.mode)&&['system','user','assistant'].includes(x.role)&&typeof x.name==='string'&&x.name.trim().length>0&&x.name.length<=100&&typeof x.content==='string'&&x.content.length<=60000&&typeof x.enabled==='boolean'&&Number.isInteger(x.sort_order)&&x.sort_order>=0&&x.sort_order<=10000;
-      if(!valid)bodyErr('预设条目 '+(i+1)+' 格式无效');
+      if(!valid||(x.mode==='call'&&x.role!=='system'))bodyErr('预设条目 '+(i+1)+' 格式无效（语音通话仅支持 System 条目）');
       const group=String(x.group||inferPresetGroup(x)||'').trim().slice(0,70);
       return {mode:x.mode,name:x.name.trim(),raw_name:String(x.raw_name||x.name).trim().slice(0,100),group,source_id:String(x.source_id||''),origin:String(x.origin||'parallel'),role:x.role,enabled:x.enabled,content:x.content,sort_order:x.sort_order};
     })};
@@ -994,7 +994,8 @@
     surveillance:'每日监控行踪生成',
     diary:'角色私密日记生成',
     translation:'双语译文翻译',
-    chat_translation:'双语译文翻译'
+    chat_translation:'双语译文翻译',
+    call:'语音通话',voice_call_open:'拨打语音通话',voice_call_turn:'语音通话回应'
   };
   // --- Bilingual mobile chat translation helpers (independent companion store, zero prompt/memory pollution) ---
   const MINOR_ZH_CHAT_TOKENS=new Set([
@@ -5211,6 +5212,7 @@
   // One foreground simulated call per browser runtime. The durable transcript
   // lives inside a normal chat card, so existing backup/profile isolation applies.
   const activeVoiceCalls=new Map();
+  let recoveredVoiceDb=null;
   const currentVoiceCall=(pid,cid)=>activeVoiceCalls.get(pairKey(pid,cid))||null;
   const callCard=(pid,cid,id)=>db.messages.find(m=>m.profile_id===pid&&m.character_id===cid&&m.call_record?.id===id&&!m.recalled);
   const callActive=session=>Boolean(session&&currentVoiceCall(session.pid,session.cid)===session&&relation(session.pid,session.cid)?.status==='matched'&&relation(session.pid,session.cid)?.mode==='chat'&&!characterFrozen(session.pid,session.cid));
@@ -5246,6 +5248,8 @@
   // Calls cannot silently continue after reload/import, frozen characters or unmatching.
   const recoverVoiceCalls=()=>{
     for(const session of [...activeVoiceCalls.values()])if(!callActive(session)||!callCard(session.pid,session.cid,session.id))finishVoiceCall(session,'interrupted','通话状态已改变');
+    if(recoveredVoiceDb===db)return;
+    recoveredVoiceDb=db;
     let changed=false;
     for(const card of db.messages){
       const rec=card.call_record;
@@ -5285,6 +5289,7 @@
       let response;
       if(pub().mode==='demo')response={action:opening?'accept':'speak',original:opening?'（语气轻松）Hey, what’s up?':'（稍微停顿）I’m listening.',zh:opening?'（语气轻松）嘿，怎么了？':'（稍微停顿）我在听。',location:'',activity:'语音通话',scene:''};
       else response=parseVoiceCallResult(await llm(voiceCallPrompt(p,c,card,opening),{profile:p,character:c,mode:'call',entry_point:opening?'voice_call_open':'voice_call_turn',json_mode:true,omit_response_format:true,signal:session.controller?.signal}));
+      if(opening){const remaining=2500-(Date.now()-Date.parse(card.call_record.started_at));if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));}
       if(!callActive(session)||callCard(p.id,c.id,session.id)!==card)return {discarded:true};
       if(opening&&!['accept','decline'].includes(response.action)||!opening&&!['speak','hangup'].includes(response.action))throw Error('通话状态与模型返回不一致');
       if(opening&&response.action==='decline')return {call:finishVoiceCall(session,'declined','对方未接听')};
@@ -5292,6 +5297,8 @@
       if(opening){rec.connected_at=stamp();rec.status='connected';}
       if(response.location&&!isPendingMeetingPlace(response.location)&&!incompatibleCharacterSlot(c,{location:response.location}))rec.location=response.location;
       rec.activity=response.activity;rec.scene=response.scene;
+      // A connected call is actual phone activity, but never a face-to-face visit.
+      reconcilePhoneActivity(p.id,c.id,Date.now());
       if(response.original)addVoiceCallEntry(p,c,card,'ai',response.original,response.zh);
       card.text=callText(card,p,c);save();
       if(response.action==='hangup')return {call:finishVoiceCall(session,'ended','对方已挂断')};
@@ -6970,7 +6977,7 @@
       }
       case '/presets':return {
         entries:db.presets.slice().sort((a,b)=>a.mode.localeCompare(b.mode)||a.sort_order-b.sort_order),
-        diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}
+        diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}
       };
       case '/preset-import':{
         const how=data.import_mode;if(!['append','replace'].includes(how))bodyErr('请选择追加或替换预设');
@@ -6980,11 +6987,11 @@
           const offset=Math.max(-1,...next.filter(x=>x.mode===mode).map(x=>x.sort_order))+1;
           entries.filter(x=>x.mode===mode).sort((a,b)=>a.sort_order-b.sort_order).forEach((x,i)=>next.push({...x,id:uid(),sort_order:offset+i}));
         }
-        db.presets=next;save();return {ok:true,imported:entries.length,modes,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+        db.presets=next;save();return {ok:true,imported:entries.length,modes,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
       }
       case '/preset':{
-        if(data.action==='delete'){db.presets=db.presets.filter(x=>x.id!==data.id);save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}}}
-        if(data.action==='order'){(data.ids||[]).forEach((id,i)=>{const x=db.presets.find(p=>p.id===id);if(x)x.sort_order=i});save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}}}
+        if(data.action==='delete'){db.presets=db.presets.filter(x=>x.id!==data.id);save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}}}
+        if(data.action==='order'){(data.ids||[]).forEach((id,i)=>{const x=db.presets.find(p=>p.id===id);if(x)x.sort_order=i});save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}}}
         if(data.action==='disable_defaults'){
           const targetMode=data.mode||'meeting';
           for(const x of db.presets){
@@ -6992,7 +6999,7 @@
               x.enabled=false;
             }
           }
-          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
         }
         if(data.action==='deduplicate'){
           const targetMode=data.mode||'meeting';
@@ -7004,9 +7011,9 @@
             seen.add(k);
             return true;
           });
-          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+          save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
         }
-        const mode=data.mode||'chat',role=data.role||'system';if(!['chat','meeting'].includes(mode)||!['system','user','assistant'].includes(role))bodyErr('预设模式不正确');const old=db.presets.find(x=>x.id===data.id),id=old?.id||uid();const nameStr=String(data.name||'新条目').slice(0,100);const groupStr=String(data.group??old?.group??inferPresetGroup({name:nameStr})??'').trim().slice(0,70);const obj={id,mode,name:nameStr,group:groupStr,source_id:old?.source_id||'',origin:old?.origin||'parallel',role,content:String(data.content||'').slice(0,60000),enabled:!!data.enabled,sort_order:old?.sort_order??(Math.max(-1,...db.presets.filter(x=>x.mode===mode).map(x=>x.sort_order))+1)};if(old)Object.assign(old,obj);else db.presets.push(obj);save();return {ok:true,id,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting')}};
+        const mode=data.mode||'chat',role=data.role||'system';if(!['chat','meeting','call'].includes(mode)||!['system','user','assistant'].includes(role)||(mode==='call'&&role!=='system'))bodyErr('预设模式不正确');const old=db.presets.find(x=>x.id===data.id),id=old?.id||uid();const nameStr=String(data.name||'新条目').slice(0,100);const groupStr=String(data.group??old?.group??inferPresetGroup({name:nameStr})??'').trim().slice(0,70);const obj={id,mode,name:nameStr,group:groupStr,source_id:old?.source_id||'',origin:old?.origin||'parallel',role,content:String(data.content||'').slice(0,60000),enabled:!!data.enabled,sort_order:old?.sort_order??(Math.max(-1,...db.presets.filter(x=>x.mode===mode).map(x=>x.sort_order))+1)};if(old)Object.assign(old,obj);else db.presets.push(obj);save();return {ok:true,id,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
       }
       case '/system-logs':{
         await logReady;
