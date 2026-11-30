@@ -31,10 +31,25 @@
   async function request(path,data){
     const [route,qs='']=path.split('?'), params=new URLSearchParams(qs);data=data||{};
     const transitioned=applyScheduledFreezes();
+    recoverVoiceCalls();
     const scopedPid=String(data.profileId||params.get('profileId')||''),scopedCid=String(data.characterId||params.get('characterId')||'');
     const frozenAllowed=new Set(['/thread','/task-state','/memories','/memory-action','/nickname','/unmatch','/character-freeze','/proactive-check','/chat-flush','/chat-photo-read']);
     if(scopedPid&&scopedCid&&characterFrozen(scopedPid,scopedCid)&&!frozenAllowed.has(route))bodyErr('角色休眠中，请先解除冻结');
+    if(scopedPid&&scopedCid&&currentVoiceCall(scopedPid,scopedCid)&&['/mode','/message','/reply','/message-regenerate','/chat-photos','/message-edit','/message-delete'].includes(route))bodyErr('请先结束当前语音通话');
     switch(route){
+      case '/voice-call-start':{
+        const p=getP(data.profileId),c=getC(data.characterId);
+        return startVoiceCall(p,c,String(data.callId||''));
+      }
+      case '/voice-call-speak':{
+        const p=getP(data.profileId),c=getC(data.characterId);
+        return speakVoiceCall(p,c,String(data.callId||''),String(data.original||'').trim(),data.retry===true);
+      }
+      case '/voice-call-end':{
+        const p=getP(data.profileId),c=getC(data.characterId),id=String(data.callId||''),session=currentVoiceCall(p.id,c.id),card=callCard(p.id,c.id,id);
+        if(session?.id===id)return {call:finishVoiceCall(session,card?.call_record.status==='dialing'?'cancelled':'ended','你已挂断')};
+        return {call:card?callSnapshot(card):null};
+      }
       case '/character-freeze-tick':{
         const p=getP(data.profileId);
         if(data.allowFarewell!==true||pub().mode==='normal'||proactiveQuietReason([],Date.now()))return {transitioned,sent:[]};
@@ -289,7 +304,7 @@
             return {delivered:[],sent:[],skipped:'global-stagger-cooldown'};
           }
         }
-        const matchedRels=Object.values(db.relations).filter(r=>r.profile_id===p.id&&r.status==='matched'&&!characterFrozen(p.id,r.character_id)&&r.mode==='chat'&&byId.has(r.character_id)&&(!targetCid||r.character_id===targetCid));
+        const matchedRels=Object.values(db.relations).filter(r=>r.profile_id===p.id&&r.status==='matched'&&!characterFrozen(p.id,r.character_id)&&r.mode==='chat'&&!currentVoiceCall(p.id,r.character_id)&&byId.has(r.character_id)&&(!targetCid||r.character_id===targetCid));
         const candidatesList=[];
         for(const r of matchedRels){
           const cid=r.character_id;
@@ -829,6 +844,7 @@
         if(!mid)bodyErr('缺少消息 ID');
         const targetMsg=db.messages.find(m=>m.id===mid&&m.profile_id===p.id&&m.character_id===c.id);
         if(!targetMsg)bodyErr('消息不存在');
+        if(targetMsg.call_record)bodyErr('通话记录不能作为普通短信撤回');
         if(targetMsg.sender!=='user')bodyErr('只能撤回自己发送的消息');
         if(targetMsg){
           const photoRef=targetMsg.photo_ref;
