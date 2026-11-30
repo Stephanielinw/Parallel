@@ -19,7 +19,7 @@ const makeEngine=()=>{
   const win={};
   vm.runInNewContext(source,{window:win,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},indexedDB:idb,
     crypto:{randomUUID:()=> 'm'+(++n)},URLSearchParams,AbortController,TextEncoder,setTimeout,clearTimeout,console,
-    fetch:async(url,opts)=>{calls.push(JSON.parse(opts.body));return {ok:true,status:200,json:async()=>({choices:[{message:{content:'Nice photos.|||[[PHOTO: A coffee mug on a wooden desk.]]|||Do you want one?'},finish_reason:'stop'}]})}}
+    fetch:async(url,opts)=>{calls.push(JSON.parse(opts.body));return {ok:true,status:200,json:async()=>({choices:[{message:{content:'Nice photos.|||[[PHOTO: A coffee mug on a wooden desk.]]|||[[VOICE: (laughing quietly) Do you want one?]]'},finish_reason:'stop'}]})}}
   });
   return win.ParallelOffline;
 };
@@ -34,9 +34,14 @@ const makeEngine=()=>{
   assert.equal(first.users.length,3);assert.equal(first.queue.pendingIds.length,3);
   await e.request('/message',{...payload,text:'Look at these.'});
   assert.equal(calls.length,0);
+  const voice=await e.request('/message',{...payload,text:'[[VOICE: （嗓音沙哑）刚醒，怎么了？]]'});
+  assert.equal(voice.user.text,'[[VOICE: （嗓音沙哑）刚醒，怎么了？]]');
   const result=await e.request('/chat-flush',{...payload,force:true});
   assert.equal(result.replies.length,3);assert.equal(result.replies[1].photo_kind,'virtual');assert.equal(result.replies[1].photo_description,'A coffee mug on a wooden desk.');
   assert.equal(calls.length,1);
+  assert.equal(e.parseChatVoice(result.replies[2].text),'(laughing quietly) Do you want one?');
+  assert(calls[0].messages.some(m=>typeof m.content==='string'&&m.content.includes('[[VOICE: （嗓音沙哑）刚醒，怎么了？]]')));
+  assert(calls[0].messages.some(m=>m.role==='system'&&String(m.content).includes('【模拟语音消息】')));
   const pic=calls[0].messages.filter(m=>Array.isArray(m.content));
   assert.equal(pic.length,2);assert.equal(pic[0].content[1].image_url.url,'data:image/jpeg;base64,AA==');
   assert(calls[0].messages.some(m=>typeof m.content==='string'&&m.content.includes('一张虚拟自拍。')));
@@ -55,5 +60,12 @@ const makeEngine=()=>{
   assert.equal(e.parseChatPhoto('[[PHOTO: a cup]]'),'a cup');
   assert.equal(e.parseChatPhoto('ordinary text'),'');
   assert.equal(e.splitChatBubbles('[[PHOTO: broken').length,0);
+  assert.equal(e.parseChatVoice('[[VOICE: （轻声）你好。]]'),'（轻声）你好。');
+  assert.equal(e.splitChatBubbles('[[VOICE: broken').length,0);
+  const longVoice='[[VOICE: （低声）'+'这是一段完整的语音。'.repeat(25)+']]';
+  assert.equal(e.splitChatBubbles(longVoice).length,1);
+  assert.equal(e.splitChatBubbles(longVoice)[0],longVoice);
+  assert.equal(e.splitChatBubbles('早安|||[[VOICE: （困倦）刚醒。]]|||[[PHOTO: Coffee.]]').length,3);
+  assert.equal(e.parseChatVoice(JSON.parse(e.exportData()).data.messages.find(m=>m.id===voice.user.id).text),'（嗓音沙哑）刚醒，怎么了？');
   console.log('Chat photo integration, batching, backup, recall, redaction and protocol checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
