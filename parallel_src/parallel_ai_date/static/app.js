@@ -61,7 +61,7 @@ const CHAT_PLUS_ITEMS=[
   {id:'voice',label:'语音',icon:'mic'},
   {id:'location',label:'定位',icon:'map'},
   {id:'sticker',label:'表情包',icon:'sticker'},
-  {id:'call',label:'电话',icon:'phone'},
+  {id:'call',label:'语音通话',icon:'phone'},
   {id:'videocall',label:'视频电话',icon:'video'}
 ];
 const I=(name,cls='ic')=>`<svg class="${cls}" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]||ICONS.info}</svg>`;
@@ -232,6 +232,7 @@ async function bootstrap(){
 }
 function renderChrome(){const nav=x=>`<button type="button" class="${x.id===state.tab?'active ':''}nav-link" data-action="nav" data-tab="${x.id}">${I(x.icon)}<span>${x.detail}</span></button>`;$('side-nav').innerHTML=tabs.map(nav).join('');$('mobile-nav').innerHTML=tabs.map(x=>`<button type="button" class="${x.id===state.tab?'active':''}" data-action="nav" data-tab="${x.id}">${I(x.icon)}<span>${x.label}</span></button>`).join('');const p=activeProfile();$('sidebar-current').innerHTML=p?`${globalThis.ParallelOffline?`<button class="sq-avatar-btn" data-action="open-square-home" data-id="@player" title="我的主页">${avatar(p)}</button>`:avatar(p)}<span><span class="subtle" style="font-size:9px">正在扮演</span><br>${esc(p.name)}</span>`:`<span class="mini-avatar empty-dog">${I('paw')}</span><span class="subtle">尚未创建角色</span>`;const mode=$('mode-pill');mode.textContent=getModeLabel(state.settings);mode.classList.toggle('live',state.settings.mode==='live');$('section-title').textContent=tabs.find(x=>x.id===state.tab)?.detail||'Parallel';$('section-eyebrow').textContent=({profile:'YOUR IDENTITY',discover:'DISCOVER ANOTHER WORLD',messages:'CONNECTIONS THAT REMEMBER',square:'EVERYONE HAS A STORY',terminal:'YOUR CREATIVE CONTROL'})[state.tab];const ctx=({profile:[['dog','不同 Profile 可以扮演完全不同的人。'],['shield','原作人物身份与其世界观背景将保持独立。']],discover:[['sparkleheart','每次刷新尝试展示 10 位已有作品角色。'],['clock','重复相遇，记忆不会重置。']],square:[['message','公开动态与互动进入角色正式记忆。'],['heart','没有匹配的角色也可以在广场活动。']],messages:[['letter','消息气泡与面对面小说使用不同预设。'],['book','解除匹配后再次相遇，旧消息仍然存在。']],terminal:[['lock','API Key 仅存放在本机服务的数据目录。'],['sliders','文字 Prompt 可以按模式分开编辑。']]})[state.tab];$('side-info').innerHTML=`<h3>一点关于这里的事</h3>${ctx.map(v=>`<div class="side-fact">${I(v[0])}<span>${v[1]}</span></div>`).join('')}`;updateNavUnread()}
 async function navigate(tab){
+  if(liveCallUI)return toast('请先结束当前语音通话');
   const existingInput=$('chat-input');
   if(existingInput&&state.renderedThreadId)state.draftInputs[state.renderedThreadId]=existingInput.value;
   state.profileMenuOpen=false;
@@ -721,6 +722,7 @@ function isCurrentPair(pid,cid){return state.activeId===pid&&state.threadId===ci
 // One profile transition owns all ephemeral UI invalidation. Previously the
 // two switch buttons reset different subsets and caches were keyed by cid.
 function activateProfile(nextId){
+  if(liveCallUI){toast('请先结束当前语音通话');return false;}
   if(!nextId||!state.profiles.some(p=>p.id===nextId)||nextId===state.activeId)return false;
   const oldInput=$('chat-input');
   if(oldInput&&state.renderedThreadId)state.draftInputs[state.renderedThreadId]=oldInput.value;
@@ -914,7 +916,7 @@ function renderMessagesListItems(){
   const count=state.threads.filter(x=>x.queue?.paused&&x.queue?.count>0&&(x.taskState?.last_error||['error','interrupted'].includes(x.queue?.recoveryKind))&&!x.taskState?.userPaused).length;
   const retry=count>1?`<div style="padding:8px"><button class="btn soft" data-action="retry-backlog">重试 ${count} 个积压回复</button></div>`:'';
   return retry+`<div class="threads-header">CONNECTIONS · ${state.threads.length}</div>${state.threads.map(x=>{
-    const rawLast=(x.last?.engine==='recalled'||x.last?.recalled)?'撤回了一条消息':(x.last?.text||'刚刚匹配');
+    const rawLast=(x.last?.engine==='recalled'||x.last?.recalled)?'撤回了一条消息':(x.last?.call_record?callRecordLabel(x.last.call_record):(x.last?.text||'刚刚匹配'));
     const lastTxt=cleanBodyText(rawLast,x.last?.sender||'ai');
     const dName=displayName(x.character);
     const snow=Boolean(x.character.frozen||x.character.freeze_schedule),unread=threadHasUnread(x);
@@ -1005,6 +1007,69 @@ function toggleVoiceMode(enabled){
   if(plus){plus.classList.remove('active','is-open');plus.setAttribute('aria-expanded','false');}
   renderVoiceMode();
 }
+// Simulated live call: no real microphone or audio permissions are requested.
+let liveCallUI=null;
+const callDurationLabel=ms=>{const n=Math.max(0,Math.floor((Number(ms)||0)/1000)),h=Math.floor(n/3600),m=Math.floor(n/60)%60;return (h?String(h).padStart(2,'0')+':':'')+String(m).padStart(2,'0')+':'+String(n%60).padStart(2,'0');};
+const callRecordLabel=rec=>rec?.status==='ended'?'语音通话 '+callDurationLabel(rec.duration_ms):({declined:'语音通话 · 对方未接听',cancelled:'语音通话 · 已取消',error:'语音通话 · 连接失败',interrupted:'语音通话 · 连接中断',dialing:'正在拨打语音通话',connected:'语音通话中'}[rec?.status]||'语音通话');
+function callTranscriptHtml(rec,name){
+  return (rec?.entries||[]).map(e=>'<div class="voice-call-turn '+(e.sender==='user'?'mine':'theirs')+'"><div class="voice-call-turn-meta">'+esc(e.sender==='user'?'我':name)+' · '+esc(fmtTime(e.at))+'</div><div class="voice-call-original">'+esc(e.original)+'</div>'+(e.zh&&state.settings.auto_translate!==false?'<div class="voice-call-translation">'+esc(e.zh)+'</div>':'')+'</div>').join('');
+}
+function openCallRecord(mid){
+  const m=state.messages.find(x=>x.id===mid),c=state.threads.find(x=>x.character.id===state.threadId)?.character;
+  if(!m?.call_record||m.recalled||!c)return;
+  const rec=m.call_record;
+  modal('<div class="kicker">VOICE CALL · 通话记录</div><h2>'+esc(callRecordLabel(rec))+'</h2><p class="caption">'+esc(displayName(c))+' · '+esc(fmtTime(rec.started_at))+'</p><div class="voice-call-archive">'+(callTranscriptHtml(rec,displayName(c))||'<p class="caption">没有实际通话内容</p>')+'</div>','<button class="btn primary" data-action="close-modal">关闭</button>');
+}
+function renderLiveCall(ui){
+  if(liveCallUI!==ui)return;
+  let root=$('voice-call-screen');
+  if(!root){root=document.createElement('section');root.id='voice-call-screen';root.className='voice-call-screen';root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');document.body.appendChild(root);}
+  const rec=ui.record||{},status=rec.status||'dialing',connected=status==='connected',dialing=status==='dialing',ended=!connected&&!dialing;
+  root.innerHTML='<header class="voice-call-header"><div class="kicker">VOICE CALL</div><h2>'+esc(dialing?'正在拨打 '+ui.name+' 的电话':connected?'正在和 '+ui.name+' 通话':callRecordLabel(rec))+'</h2></header><div class="voice-call-person">'+avatar({...ui.character,avatar:ui.character.portrait})+'<b>'+esc(ui.name)+'</b><span id="voice-call-clock">'+esc(connected?callDurationLabel(Date.now()-Date.parse(rec.connected_at)):dialing?'正在等待对方接听…':callRecordLabel(rec))+'</span></div><div class="voice-call-transcript" id="voice-call-transcript" role="log" aria-live="polite">'+(dialing?'<div class="voice-call-wait">'+I('phone')+'<p>正在呼叫对方…</p></div>':callTranscriptHtml(rec,ui.name)||'<div class="voice-call-wait">没有实际通话内容</div>')+(ui.busy&&connected?'<div class="voice-call-wait">对方正在回应…</div>':'')+(ui.warning?'<p class="voice-call-warning">'+esc(ui.warning)+'</p>':'')+'</div>'+(ui.composing&&connected&&!ui.busy?'<div class="voice-call-compose"><label for="voice-call-input">说话内容</label><textarea id="voice-call-input" rows="3" maxlength="4000" placeholder="（语气、嗓音或背景音）你想说的话…">'+esc(ui.draft||'')+'</textarea><div><button type="button" data-call-action="cancel-input" class="btn ghost">取消</button><button type="button" data-call-action="send" class="btn primary">说完了</button></div></div>':'')+'<footer class="voice-call-controls"><button type="button" class="voice-call-control" data-call-action="hangup"><span class="voice-call-round hangup">'+I('phone')+'</span><span>'+esc(ended?'返回聊天':'挂断')+'</span></button><button type="button" class="voice-call-control" data-call-action="mic" '+(!connected||ui.busy||ui.retry?'disabled':'')+'><span class="voice-call-round mic">'+I('mic')+'</span><span>'+esc(ui.composing?'关闭麦克风':'麦克风')+'</span></button></footer>'+(ui.retry&&connected&&!ui.busy?'<button class="btn soft voice-call-retry" data-call-action="retry">重试对方回应</button>':'');
+  const log=$('voice-call-transcript');if(log)log.scrollTop=log.scrollHeight;
+  root.onclick=e=>{const btn=e.target.closest('[data-call-action]');if(!btn||btn.disabled)return;e.preventDefault();e.stopPropagation();const a=btn.dataset.callAction;if(a==='hangup')void hangupLiveCall(ui);else if(a==='mic'){ui.composing=!ui.composing;renderLiveCall(ui);$('voice-call-input')?.focus();}else if(a==='cancel-input'){ui.composing=false;ui.draft='';renderLiveCall(ui);}else if(a==='send')void speakLiveCall(ui,false);else if(a==='retry')void speakLiveCall(ui,true);};
+  const input=$('voice-call-input');if(input)input.oninput=()=>{ui.draft=input.value;};
+}
+async function refreshAfterCall(ui){
+  if(state.activeId===ui.pid&&state.threadId===ui.cid&&state.tab==='messages'){try{await loadThreads(ui.cid);}catch(e){toast(e.message);}}
+  else refreshInboxQuietly(ui.pid);
+}
+async function startLiveCall(){
+  if(!globalThis.ParallelOffline)return toast('当前版本暂不支持模拟电话，请使用网页版');
+  if(liveCallUI||state.chatMode!=='chat'||state.chatBusy||state.flushBusy||state.queue?.status==='inflight'||state.revealingBubbles)return toast('当前正在互动，请稍后拨打');
+  const thread=state.threads.find(t=>t.character.id===state.threadId);
+  if(!thread||thread.character.frozen)return;
+  const c=thread.character,id='call_'+(globalThis.crypto?.randomUUID?.()||Date.now()+'_'+Math.random().toString(36).slice(2));
+  const ui={pid:state.activeId,cid:c.id,id,name:displayName(c),character:c,record:{status:'dialing',entries:[]},busy:true,composing:false,draft:'',warning:'',retry:false};
+  liveCallUI=ui;state.chatPlusOpen=false;renderMessages();renderLiveCall(ui);
+  try{
+    const res=await api('/voice-call-start',{profileId:ui.pid,characterId:ui.cid,callId:id});
+    if(liveCallUI!==ui)return;
+    ui.record=res.call||{status:'interrupted',entries:[]};ui.warning=res.warning||'';ui.busy=false;renderLiveCall(ui);
+  }catch(e){if(liveCallUI!==ui)return;ui.record={status:'error',entries:[]};ui.warning=e.message;ui.busy=false;renderLiveCall(ui);}
+}
+async function speakLiveCall(ui,retry){
+  if(liveCallUI!==ui||ui.busy||ui.record?.status!=='connected')return;
+  const text=String(ui.draft||'').trim();if(!retry&&!text)return toast('请输入你要说的话');
+  ui.busy=true;ui.composing=false;ui.warning='';ui.retry=false;
+  if(!retry){ui.record={...ui.record,entries:[...(ui.record.entries||[]),{sender:'user',original:text,zh:'',at:new Date().toISOString()}]};ui.draft='';}
+  renderLiveCall(ui);
+  try{
+    const res=await api('/voice-call-speak',{profileId:ui.pid,characterId:ui.cid,callId:ui.id,original:text,retry});
+    if(liveCallUI!==ui)return;
+    ui.record=res.call||{...ui.record,status:'interrupted'};ui.warning=res.warning||'';ui.retry=Boolean(res.warning&&ui.record.status==='connected');
+  }catch(e){if(liveCallUI!==ui)return;ui.warning=e.message;ui.retry=true;}
+  if(liveCallUI===ui){ui.busy=false;renderLiveCall(ui);}
+}
+async function hangupLiveCall(ui){
+  if(liveCallUI!==ui||ui.ending)return;
+  ui.ending=true;
+  try{
+    if(['dialing','connected'].includes(ui.record?.status))await api('/voice-call-end',{profileId:ui.pid,characterId:ui.cid,callId:ui.id});
+    liveCallUI=null;$('voice-call-screen')?.remove();await refreshAfterCall(ui);
+  }catch(e){ui.ending=false;ui.warning=e.message;renderLiveCall(ui);}
+}
+setInterval(()=>{const ui=liveCallUI,clock=$('voice-call-clock');if(clock&&ui?.record?.status==='connected')clock.textContent=callDurationLabel(Date.now()-Date.parse(ui.record.connected_at));},1000);
 function renderChatVoice(m,transcript){
   const spoken=transcript.replace(/[（(][^）)]*[）)]/g,'').trim();
   const sec=Math.max(1,Math.min(60,Math.ceil(Array.from(spoken||transcript).length/4)));
@@ -1333,6 +1398,7 @@ function renderChatMessagesHtml(c){
     if(m.engine==='recalled'||m.recalled){
       return `<div class="recall-notice" data-recalled-id="${esc(m.id)}">${I('refresh','recall-ic')}<span>${m.sender==='user'?'你撤回了一条消息':`${esc(displayName(c))} 撤回了一条消息`}</span></div>`;
     }
+    if(m.call_record){return '<div class="bubble-row mine voice-call-card-row" data-message-id="'+esc(m.id)+'"><div><button type="button" class="voice-call-card" data-action="open-call-record" data-id="'+esc(m.id)+'">'+I('phone')+'<span><b>'+esc(callRecordLabel(m.call_record))+'</b><small>点击查看通话记录</small></span></button><div class="chat-time">'+esc(fmtTime(m.created_at))+'</div></div></div>';}
     const isRealMsg=Boolean(m.id&&m.id!=='pending'&&m.id!=='typing');
     const origText=cleanBodyText(m.text,m.sender),voice=m.mode==='chat'?voiceTranscript(m.text):'',sharedLocation=m.mode==='chat'?locationName(m.text):'';
     let translationHtml='';
@@ -3364,6 +3430,7 @@ if(a==='toggle-chat-plus'){
 }
 if(a==='open-chat-photo')return await openChatPhoto(el.dataset.id);
 if(a==='open-chat-voice')return openChatVoice(el.dataset.id);
+if(a==='open-call-record')return openCallRecord(el.dataset.id);
 if(a==='open-chat-location')return openChatLocation(el.dataset.id);
 if(a==='chat-voice-compose')return openVoiceComposer();
 if(a==='chat-voice-keyboard')return toggleVoiceMode(false);
@@ -3371,6 +3438,7 @@ if(a==='chat-plus-item'){
   if(el.dataset.feature==='photo')return openPhotoChooser();
   if(el.dataset.feature==='voice')return toggleVoiceMode(true);
   if(el.dataset.feature==='location')return openLocationComposer();
+  if(el.dataset.feature==='call')return startLiveCall();
   const label=el.dataset.label||'功能';
   toast(`「${label}」功能位置已就绪，接下来可以为你定制具体交互`);
   return;
