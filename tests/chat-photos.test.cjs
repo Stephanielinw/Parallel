@@ -19,7 +19,7 @@ const makeEngine=()=>{
   const win={};
   vm.runInNewContext(source,{window:win,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},indexedDB:idb,
     crypto:{randomUUID:()=> 'm'+(++n)},URLSearchParams,AbortController,TextEncoder,setTimeout,clearTimeout,console,
-    fetch:async(url,opts)=>{calls.push(JSON.parse(opts.body));return {ok:true,status:200,json:async()=>({choices:[{message:{content:'Nice photos.|||[[PHOTO: A coffee mug on a wooden desk.]]|||[[VOICE: (laughing quietly) Do you want one?]]'},finish_reason:'stop'}]})}}
+    fetch:async(url,opts)=>{calls.push(JSON.parse(opts.body));return {ok:true,status:200,json:async()=>({choices:[{message:{content:'Nice photos.|||[[PHOTO: A coffee mug on a wooden desk.]]|||[[VOICE: (laughing quietly) Do you want one?]]|||[[LOCATION: Roadside cafe]]'},finish_reason:'stop'}]})}}
   });
   return win.ParallelOffline;
 };
@@ -36,8 +36,10 @@ const makeEngine=()=>{
   assert.equal(calls.length,0);
   const voice=await e.request('/message',{...payload,text:'[[VOICE: （嗓音沙哑）刚醒，怎么了？]]'});
   assert.equal(voice.user.text,'[[VOICE: （嗓音沙哑）刚醒，怎么了？]]');
+  const loc=await e.request('/message',{...payload,text:'[[LOCATION: 学校图书馆]]'});
+  assert.equal(loc.user.text,'[[LOCATION: 学校图书馆]]');
   const result=await e.request('/chat-flush',{...payload,force:true});
-  assert.equal(result.replies.length,3);assert.equal(result.replies[1].photo_kind,'virtual');assert.equal(result.replies[1].photo_description,'A coffee mug on a wooden desk.');
+  assert.equal(result.replies.length,4);assert.equal(e.parseChatLocation(result.replies[3].text),'Roadside cafe');assert.equal(result.replies[1].photo_kind,'virtual');assert.equal(result.replies[1].photo_description,'A coffee mug on a wooden desk.');
   assert.equal(calls.length,1);
   assert.equal(e.parseChatVoice(result.replies[2].text),'(laughing quietly) Do you want one?');
   assert(calls[0].messages.some(m=>typeof m.content==='string'&&m.content.includes('[[VOICE: （嗓音沙哑）刚醒，怎么了？]]')));
@@ -60,6 +62,11 @@ const makeEngine=()=>{
   assert.equal(e.parseChatPhoto('[[PHOTO: a cup]]'),'a cup');
   assert.equal(e.parseChatPhoto('ordinary text'),'');
   assert.equal(e.splitChatBubbles('[[PHOTO: broken').length,0);
+  assert.equal(e.parseChatLocation('[[LOCATION: 学校图书馆]]'),'学校图书馆');
+  assert.equal(e.splitChatBubbles('[[LOCATION: broken').length,0);
+  assert.equal(e.splitChatBubbles('早安|||[[LOCATION: 学校图书馆]]|||[[VOICE: （低声）你好]]|||[[PHOTO: Coffee.]]').length,4);
+  assert.equal(e.parseChatLocation(JSON.parse(e.exportData()).data.messages.find(m=>m.id===loc.user.id).text),'学校图书馆');
+  assert(calls[0].messages.some(m=>typeof m.content==='string'&&m.content.includes('[[LOCATION: 学校图书馆]]')));
   assert.equal(e.parseChatVoice('[[VOICE: （轻声）你好。]]'),'（轻声）你好。');
   assert.equal(e.splitChatBubbles('[[VOICE: broken').length,0);
   const longVoice='[[VOICE: （低声）'+'这是一段完整的语音。'.repeat(25)+']]';
