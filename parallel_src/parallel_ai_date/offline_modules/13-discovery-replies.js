@@ -176,6 +176,7 @@
   // One foreground simulated call per browser runtime. The durable transcript
   // lives inside a normal chat card, so existing backup/profile isolation applies.
   const activeVoiceCalls=new Map();
+  let recoveredVoiceDb=null;
   const currentVoiceCall=(pid,cid)=>activeVoiceCalls.get(pairKey(pid,cid))||null;
   const callCard=(pid,cid,id)=>db.messages.find(m=>m.profile_id===pid&&m.character_id===cid&&m.call_record?.id===id&&!m.recalled);
   const callActive=session=>Boolean(session&&currentVoiceCall(session.pid,session.cid)===session&&relation(session.pid,session.cid)?.status==='matched'&&relation(session.pid,session.cid)?.mode==='chat'&&!characterFrozen(session.pid,session.cid));
@@ -211,6 +212,8 @@
   // Calls cannot silently continue after reload/import, frozen characters or unmatching.
   const recoverVoiceCalls=()=>{
     for(const session of [...activeVoiceCalls.values()])if(!callActive(session)||!callCard(session.pid,session.cid,session.id))finishVoiceCall(session,'interrupted','通话状态已改变');
+    if(recoveredVoiceDb===db)return;
+    recoveredVoiceDb=db;
     let changed=false;
     for(const card of db.messages){
       const rec=card.call_record;
@@ -250,6 +253,7 @@
       let response;
       if(pub().mode==='demo')response={action:opening?'accept':'speak',original:opening?'（语气轻松）Hey, what’s up?':'（稍微停顿）I’m listening.',zh:opening?'（语气轻松）嘿，怎么了？':'（稍微停顿）我在听。',location:'',activity:'语音通话',scene:''};
       else response=parseVoiceCallResult(await llm(voiceCallPrompt(p,c,card,opening),{profile:p,character:c,mode:'call',entry_point:opening?'voice_call_open':'voice_call_turn',json_mode:true,omit_response_format:true,signal:session.controller?.signal}));
+      if(opening){const remaining=2500-(Date.now()-Date.parse(card.call_record.started_at));if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));}
       if(!callActive(session)||callCard(p.id,c.id,session.id)!==card)return {discarded:true};
       if(opening&&!['accept','decline'].includes(response.action)||!opening&&!['speak','hangup'].includes(response.action))throw Error('通话状态与模型返回不一致');
       if(opening&&response.action==='decline')return {call:finishVoiceCall(session,'declined','对方未接听')};
@@ -257,6 +261,8 @@
       if(opening){rec.connected_at=stamp();rec.status='connected';}
       if(response.location&&!isPendingMeetingPlace(response.location)&&!incompatibleCharacterSlot(c,{location:response.location}))rec.location=response.location;
       rec.activity=response.activity;rec.scene=response.scene;
+      // A connected call is actual phone activity, but never a face-to-face visit.
+      reconcilePhoneActivity(p.id,c.id,Date.now());
       if(response.original)addVoiceCallEntry(p,c,card,'ai',response.original,response.zh);
       card.text=callText(card,p,c);save();
       if(response.action==='hangup')return {call:finishVoiceCall(session,'ended','对方已挂断')};
