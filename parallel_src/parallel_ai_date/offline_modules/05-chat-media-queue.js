@@ -512,6 +512,7 @@
   }
   async function flushQueue(p,c,force,retryOpts={}){
     if(characterFrozen(p.id,c.id))return {reply:null,replies:[],skipped:'character-frozen',queue:queueInfo(p.id,c.id)};
+    if(currentVoiceCall(p.id,c.id))return {reply:null,replies:[],skipped:'voice-call-active',queue:queueInfo(p.id,c.id)};
     const key=pairKey(p.id,c.id),q=db.queue[key];
     const tKey=taskKeyOf(p.id,c.id,'chat');
     const ts=getTaskState(p.id,c.id,'chat');
