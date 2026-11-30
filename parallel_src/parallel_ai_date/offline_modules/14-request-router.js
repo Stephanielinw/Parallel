@@ -232,7 +232,7 @@
           save();
           const first=await firstMessage(p,c,again);
           if(first.bubbles&&first.bubbles.length){
-            greetingReplies=first.bubbles.map(bTxt=>write(p.id,c.id,'ai','chat',bTxt,first.engine));
+            greetingReplies=writeChatReplyRows(p,c,first.rows||first.bubbles.map(original=>({original,zh:''})),first.engine);
             const lastG=greetingReplies[greetingReplies.length-1];
             if(lastG)recordDialogueEpisode(p,c,[],{...lastG,text:first.bubbles.join(' / ')},'chat');
           }else if(first.apiError){
@@ -449,7 +449,7 @@
             const first=await firstMessage(p,c,Boolean(curTs.again),{retryOfTaskId:curTs.id});
             let greetingReplies=[];
             if(first.bubbles&&first.bubbles.length){
-              greetingReplies=first.bubbles.map(bTxt=>write(p.id,c.id,'ai','chat',bTxt,first.engine));
+              greetingReplies=writeChatReplyRows(p,c,first.rows||first.bubbles.map(original=>({original,zh:''})),first.engine);
               const lastG=greetingReplies[greetingReplies.length-1];
               if(lastG)recordDialogueEpisode(p,c,[],{...lastG,text:first.bubbles.join(' / ')},'chat');
               save();
@@ -951,7 +951,7 @@
           try{
             const ms=prompt(p,c,'chat',[],{entry_point:'chat_continue',excludeMessageIds:removedIds});
             if(!ms.some(x=>x.role==='user')){
-              ms.push({role:'user',content:`【系统事件：重新生成开场】请结合你的原作性格与当前关系，重新发 1～2 条自然的手机聊天开场消息（多条气泡之间用 ||| 分隔）。`});
+              ms.push({role:'user',content:`【系统事件：重新生成开场】请结合你的原作性格与当前关系，重新发 1～2 条自然的手机聊天开场消息（按系统规定的 JSON 气泡格式返回）。`});
             }
             rawText=await llm(ms,{max_tokens:Math.min(1024,db.connection.max_tokens||4096),profile:p,character:c,mode:'chat',entry_point:'chat_continue'});
             engine='live';
@@ -969,7 +969,7 @@
         }
         db.messages=db.messages.filter(m=>!excludeSet.has(m.id));
         for(const rid of removedIds)invalidateTranslation(rid);
-        const replies=bubbleTexts.map(bTxt=>write(p.id,c.id,'ai','chat',bTxt,engine));
+        const replies=writeChatReplyRows(p,c,parseChatReplyRows(rawText),engine);
         const reply=replies[replies.length-1]||null;
         if(reply){
           r.updated_at=stamp();
@@ -1389,7 +1389,7 @@
     isLegacyErrorArtifact,
     detectProxyWrappedError,
     cleanMeetingNovelText,
-    splitChatBubbles,
+    splitChatBubbles, parseChatReplyRows,
     guardChatReasoning,
     parseChatPhoto, parseChatVoice, parseChatLocation, resolveChatPhotoInput, maskPhotoInput,
     sanitizeStoredData,
