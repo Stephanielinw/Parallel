@@ -248,3 +248,56 @@ test('Main IndexedDB: failed pointer switch preserves old localStorage and retri
   expect(result.backup).toEqual(['保留旧数据','未落盘的新数据']);
   expect(result.mode).toBe('indexeddb');expect(result.marker).toMatch(/^PARALLEL-IDB-V1:/);
 });
+
+test('Chat: avatar opens character space and simulated voice stays a transcript bubble',async({page})=>{
+  const errors:string[]=[];page.on('pageerror',e=>errors.push(String(e)));
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  await page.evaluate(async()=>{
+    const engine=window.ParallelOffline!;await (engine as any).ready;
+    const pack=JSON.parse(engine.exportData()),pid='voice-ui',cid='re-game:leon:re6';
+    pack.data.profiles=[{id:pid,name:'Voice UI',age:25,gender:'female',interested_in:['all'],min_age:18,max_age:65,sources:[],interests:[],bio:'',intent:'',avatar:'',role_character_id:'',created_at:new Date().toISOString()}];
+    pack.data.relations[pid+'|'+cid]={profile_id:pid,character_id:cid,status:'matched',mode:'chat',updated_at:new Date().toISOString()};
+    pack.data.messages=[{id:'voice-ai-fixture',profile_id:pid,character_id:cid,mode:'chat',sender:'ai',engine:'live',text:'[[VOICE: （压低声音）你还醒着吗？]]',created_at:new Date().toISOString()}];
+    engine.importData(JSON.stringify(pack));localStorage.setItem('parallel-active-profile',pid);
+  });
+  const openThread=async()=>{
+    await page.reload();
+    const choose=page.locator('#modal-overlay [data-action="choose-api-mode"][data-demo="no"]');
+    await choose.waitFor({state:'visible',timeout:10000});
+    await choose.click();
+    await expect(page.locator('#modal-overlay')).toHaveCount(0);
+    await page.locator('#mobile-nav [data-tab="messages"]').click();
+    await page.locator('.thread-card').first().click();
+  };
+  await openThread();
+  await expect(page.locator('.chat-header-actions [data-action="open-char-hub"]')).toHaveCount(0);
+  await page.locator('.chat-avatar-trigger').click();
+  await expect(page.locator('#modal-overlay')).toContainText('角色专属空间');
+  await expect(page.locator('#modal-overlay [data-action="open-square-home"]')).toBeVisible();
+  await page.locator('#modal-overlay .modal-close').click();
+  await expect(page.locator('.chat-voice-bubble')).toHaveCount(1);
+  await expect(page.locator('#chat-body')).not.toContainText('你还醒着吗？');
+  await page.locator('.chat-voice-bubble').first().click();
+  await expect(page.locator('.voice-transcript')).toContainText('（压低声音）你还醒着吗？');
+  await page.locator('#modal-overlay .modal-close').click();
+  await page.locator('[data-action="toggle-chat-plus"]').click();
+  await page.locator('[data-feature="voice"]').click();
+  await expect(page.locator('#chat-voice-mic')).toBeVisible();
+  await expect(page.locator('#chat-input')).not.toBeVisible();
+  await page.locator('#chat-voice-mic').click();
+  await page.locator('#chat-voice-text').fill('（嗓音沙哑）刚醒，怎么了？');
+  await page.locator('#send-chat-voice').click();
+  await expect(page.locator('.chat-voice-bubble')).toHaveCount(2);
+  await expect(page.locator('#chat-body')).not.toContainText('刚醒，怎么了？');
+  await page.locator('.chat-voice-bubble').last().click();
+  await expect(page.locator('.voice-transcript')).toContainText('（嗓音沙哑）刚醒，怎么了？');
+  await page.locator('#modal-overlay .modal-close').click();
+  await page.locator('[data-action="chat-voice-keyboard"]').click();
+  await expect(page.locator('#chat-input')).toBeVisible();
+  await openThread();
+  await expect(page.locator('.chat-voice-bubble')).toHaveCount(2);
+  await page.locator('.chat-voice-bubble').last().click();
+  await expect(page.locator('.voice-transcript')).toContainText('（嗓音沙哑）刚醒，怎么了？');
+  expect(errors).toEqual([]);
+});
