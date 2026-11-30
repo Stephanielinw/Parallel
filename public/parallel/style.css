@@ -702,3 +702,20 @@ html,body,#root{width:100%;height:100%;min-height:0;margin:0;overflow:hidden;ove
 .sq-notice{font-size:13px;line-height:1.5}
 .sq-notice p{font-size:13px}
 @media(max-width:580px){.sq-screen{gap:6px}.sq-post{grid-template-columns:36px minmax(0,1fr);gap:10px;padding:13px 0}.sq-post>.sq-avatar-btn .mini-avatar{width:36px;height:36px}.sq-body{font-size:15px}.sq-comment{font-size:12px}.sq-likers{font-size:12px}.sq-photo-grid{max-width:100%}}
+
+/* Simulated voice mode: retains the normal text draft, with a distinct mic control. */
+.chat-compose .chat-voice-mic,.chat-compose .chat-voice-keyboard{display:none}
+.chat-compose.voice-compose-mode #chat-input,.chat-compose.voice-compose-mode .send{display:none}
+.chat-compose.voice-compose-mode .chat-voice-mic{display:flex;flex:1;min-width:0;align-items:center;justify-content:center;gap:8px;min-height:42px;border:1px solid #dfcdb8;border-radius:14px;background:#fffdf9;color:var(--ink);font:inherit;cursor:pointer}
+.chat-compose.voice-compose-mode .chat-voice-keyboard{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;min-height:40px;padding:0 9px;border:0;border-radius:10px;background:transparent;color:var(--ink);font-size:12px;cursor:pointer}
+.chat-voice-mic .ic,.chat-voice-bubble .ic{width:21px;height:21px;flex-shrink:0}
+.chat-voice-bubble{display:flex;align-items:center;gap:9px;justify-content:space-between;min-width:80px;width:var(--voice-width,110px);max-width:48vw;min-height:24px;border:0;background:transparent;color:inherit;padding:1px 0;cursor:pointer;font:inherit;white-space:nowrap}
+.voice-wave{display:flex;align-items:center;justify-content:flex-start;gap:3px;flex:1}
+.voice-wave i{display:block;width:2px;height:9px;border-radius:2px;background:currentColor;opacity:.8}
+.voice-wave i:nth-child(2),.voice-wave i:nth-child(4){height:15px}
+.voice-wave i:nth-child(3){height:20px}
+.bubble-row.mine .chat-voice-bubble{flex-direction:row-reverse}
+.bubble-row.mine .voice-wave{justify-content:flex-end}
+.voice-transcript{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;padding:12px 14px;border-radius:12px;background:#f7efe5;color:var(--ink)}
+.voice-transcript p{margin:0}
+.voice-transcript .caption{margin-top:12px}

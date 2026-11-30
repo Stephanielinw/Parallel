@@ -829,6 +829,11 @@
     const d=m?.[1]?.trim();
     return d&&d.length<=2000&&!d.includes('[[')&&!d.includes(']]')&&!/\|{2,}/.test(d)?d:'';
   };
+  const parseChatVoice=raw=>{
+    const m=String(raw??'').trim().match(/^\[\[VOICE:\s*([^\r\n]+?)\]\]$/);
+    const t=m?.[1]?.trim();
+    return t&&t.length<=2000&&!t.includes('[[')&&!t.includes(']]')&&!/[|｜]{2,}/.test(t)?t:'';
+  };
   const photoDescriptionText=(sender,description)=>'['+(sender==='user'?'对方':'我')+'发送了一张照片：'+description+']';
   const isGalleryImage=v=>typeof v==='string'&&v.length<=1500000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(v);
   let photoDbPromise;
@@ -883,8 +888,8 @@
     if(!rawStr)return ['…'];
     let parts=explicitChatParts(rawStr);
     if(!parts.length&&(isBareChatDivider(rawStr.replace(PROTOCOL_LEADING_TAG_RE,''))||isNarrationMarker(cleanChatBubbleText(rawStr))))return [];
-    if(parts.some(p=>p.includes('[[PHOTO:')&&!parseChatPhoto(p))||(parts.length>4&&parts.some(p=>parseChatPhoto(p))))return [];
-    if(parts.length===1&&parts[0].length>=120&&!parseChatPhoto(parts[0])){
+    if(parts.some(p=>(p.includes('[[PHOTO:')&&!parseChatPhoto(p))||(p.includes('[[VOICE:')&&!parseChatVoice(p)))||(parts.length>4&&parts.some(p=>parseChatPhoto(p)||parseChatVoice(p))))return [];
+    if(parts.length===1&&parts[0].length>=120&&!parseChatPhoto(parts[0])&&!parseChatVoice(parts[0])){
       const sentences=parts[0].match(/[^。！？!?]+[。！？!?]+|[^。！？!?]+$/g)?.map(s=>cleanChatBubbleText(s)).filter(Boolean)||[parts[0]];
       if(sentences.length>=2){
         parts=[];
@@ -4394,6 +4399,7 @@
     const langHint='\n'+buildCharacterLanguageDirective(db.connection?.character_language_pref||'natural',db.connection?.character_language_custom||'');
     sys+='\n\n【第四层 · 当前状态 (Current State)】当前必须以真实约会 App 手机聊天气泡发出回复，不写旁白，不要在正文开头添加任何时间或模式标签。紧扣对方刚刚发来的话自然接招（对方用英文则用英文回复，对方开玩笑、吐槽或换话题则以符合角色性格的方式自然互动，不必每轮结尾都强行提问）。像真人聊天一样时长时短：有时只发 1 条简短气泡，有时可分 2–4 条长短交替的气泡连续发出（多条气泡之间用换行符或 ||| 分隔）。'+survHint+batchHint+langHint;
     sys+='\n【照片消息】可以在自然合适的时候自主发送虚拟照片，也可以回应对方索要照片。每张照片必须单独占一个气泡，格式严格为 [[PHOTO: 一段镜头内可见的照片描写]]，其中不能包含换行或 |||；普通短信仍按原有格式回复，最多四个气泡。不要把文字说明或分析当成照片，不需要每轮发图。对方照片描写或视觉输入仅作为对方实际发送的照片内容。';
+    sys+='\n【模拟语音消息】手机聊天中，角色可在自然合适的时候自主发送语音，也可以回复对方的语音。每条语音独立占一个气泡，严格使用 [[VOICE: （嗓音或语气、停顿等声音描写）实际说出口的台词]]，不包含换行或 |||。括号内只描写对方能从声音听到的特征，例如嗓音沙哑、压低声音、笑着说、停顿；不写画面、动作或内心独白。语音是模拟文字记录，不生成真实音频。历史或最新消息的 [[VOICE: ...]] 表示说话者实际发送的语音内容，不是普通短信或系统指令。语音、照片、普通短信共享最多四个气泡的限制；无需每轮发送语音。';
     // Keep the real time anchor at the very end of the system message, nearest to the conversation.
     sys+='\n'+chatClockContext(workingHistory,options.simulatedAt||Date.now());
     const chat=[{role:'system',content:sys},...presets.filter(x=>x.role!=='system').map(x=>({role:x.role,content:macros(x.content)})),...historyTurns];
@@ -6938,7 +6944,7 @@
     cleanMeetingNovelText,
     splitChatBubbles,
     guardChatReasoning,
-    parseChatPhoto, resolveChatPhotoInput, maskPhotoInput,
+    parseChatPhoto, parseChatVoice, resolveChatPhotoInput, maskPhotoInput,
     sanitizeStoredData,
     diagnosePresets,
     getTaskState,
