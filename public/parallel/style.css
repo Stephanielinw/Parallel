@@ -665,3 +665,40 @@ html,body,#root{width:100%;height:100%;min-height:0;margin:0;overflow:hidden;ove
 @media(max-width:580px){.sq-screen{gap:12px}.sq-post,.sq-composer{padding:12px}.sq-heading h2{font-size:18px}.sq-heading .kicker{font-size:9px}.sq-body{font-size:14px}.mobile-nav{gap:3px!important}.mobile-nav button{min-width:0;padding-left:3px!important;padding-right:3px!important}.sq-home-avatar{width:78px;height:78px}}
 
 .sq-photo-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-width:440px;margin:8px 0 12px}.sq-photo-grid.single{grid-template-columns:minmax(0,1fr);max-width:230px}.sq-photo-grid img{display:block;width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px;background:#eae4dd}.sq-photo{padding:0;border:0;background:none;cursor:pointer;min-width:0}.sq-photo-full{max-width:100%;max-height:60dvh;object-fit:contain;display:block;margin:12px auto;border-radius:12px}.sq-photo-draft{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.sq-draft-photo{position:relative;width:84px;min-width:0;display:grid;gap:3px}.sq-draft-photo img{width:84px;height:84px;object-fit:cover;border-radius:10px}.sq-draft-photo span{font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sq-draft-photo .icon-btn{position:absolute;right:2px;top:2px;width:25px;height:25px;min-width:0;min-height:0;background:#fffdf9;border-radius:50%;padding:3px}.sq-compose-footer{gap:8px}#sq-photo-description{width:100%;min-height:80px;box-sizing:border-box;resize:vertical}
+
+/* Square: compact social feed; comments are inline, not miniature posts. */
+.sq-screen{max-width:700px;gap:8px}
+.sq-heading{min-height:36px;gap:8px;align-items:center}
+.sq-notice-entry{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:0;background:transparent;color:#92705e;font-size:13px;border-radius:8px;cursor:pointer;min-height:34px;text-align:left}
+.sq-notice-entry.has-unread{background:#f2e6d9;color:var(--ink);font-weight:700}
+.sq-notice-entry svg,.sq-likers svg{width:15px;height:15px;flex-shrink:0;vertical-align:middle}
+.sq-compose-open{flex-shrink:0;min-width:38px;min-height:38px}
+.sq-feed{gap:0;background:transparent}
+.sq-post{display:grid;grid-template-columns:42px minmax(0,1fr);align-items:start;gap:12px;border:0;border-bottom:1px solid #e5d7c5;background:transparent;border-radius:0;padding:16px 0}
+.sq-post>.sq-avatar-btn{align-self:start}
+.sq-post-main{min-width:0}
+.sq-post-author{gap:1px}
+.sq-post-author .sq-name{font-size:15px;font-weight:700}
+.sq-post-author small:empty{display:none}
+.sq-body{font-size:15px;line-height:1.55;margin:5px 0 8px}
+.sq-meta{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sq-meta>small{font-size:11px;color:#8a7667}
+.sq-actions{gap:4px}
+.sq-actions .btn{font-size:12px;min-height:32px;padding:4px 6px}
+.sq-actions .btn svg{width:15px;height:15px}
+.sq-interactions{background:#f7efe5;border-radius:8px;margin-top:6px;padding:7px 9px}
+.sq-likers{font-size:12px;line-height:1.45;margin:0;color:#92705e;overflow-wrap:anywhere}
+.sq-likers+.sq-comments{border-top:1px solid #e9ddcf;padding-top:5px;margin-top:5px}
+.sq-comments{background:transparent;border-radius:0;padding:0;margin:0;display:grid;gap:4px}
+.sq-comment{display:block;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.sq-comment .sq-name,.sq-likers .sq-name,.sq-comment .sq-reply{display:inline;vertical-align:baseline;font-size:inherit;line-height:inherit;min-width:0;min-height:0;padding:0;border:0;white-space:normal;overflow-wrap:anywhere}
+.sq-comment .sq-name,.sq-likers .sq-name{color:#846452;font-weight:650}
+.sq-comment-text{white-space:pre-wrap}
+.sq-comment-relation{color:#8a7667}
+.sq-comment .sq-reply{font-size:11px;color:#92705e;margin-left:4px}
+.sq-compose-dialog h2{margin:0 0 5px}
+.sq-compose-dialog textarea{width:100%;resize:vertical;min-height:130px;border:1px solid #dfcdb8;border-radius:12px;padding:12px;background:#fffdf9;color:var(--ink);font:inherit;box-sizing:border-box}
+.sq-compose-dialog .sq-compose-footer{justify-content:flex-start}
+.sq-notice{font-size:13px;line-height:1.5}
+.sq-notice p{font-size:13px}
+@media(max-width:580px){.sq-screen{gap:6px}.sq-post{grid-template-columns:36px minmax(0,1fr);gap:10px;padding:13px 0}.sq-post>.sq-avatar-btn .mini-avatar{width:36px;height:36px}.sq-body{font-size:15px}.sq-comment{font-size:12px}.sq-likers{font-size:12px}.sq-photo-grid{max-width:100%}}
