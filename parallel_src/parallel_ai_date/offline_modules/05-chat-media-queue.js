@@ -61,6 +61,11 @@
     const d=m?.[1]?.trim();
     return d&&d.length<=2000&&!d.includes('[[')&&!d.includes(']]')&&!/\|{2,}/.test(d)?d:'';
   };
+  const parseChatVoice=raw=>{
+    const m=String(raw??'').trim().match(/^\[\[VOICE:\s*([^\r\n]+?)\]\]$/);
+    const t=m?.[1]?.trim();
+    return t&&t.length<=2000&&!t.includes('[[')&&!t.includes(']]')&&!/[|｜]{2,}/.test(t)?t:'';
+  };
   const photoDescriptionText=(sender,description)=>'['+(sender==='user'?'对方':'我')+'发送了一张照片：'+description+']';
   const isGalleryImage=v=>typeof v==='string'&&v.length<=1500000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(v);
   let photoDbPromise;
@@ -115,8 +120,8 @@
     if(!rawStr)return ['…'];
     let parts=explicitChatParts(rawStr);
     if(!parts.length&&(isBareChatDivider(rawStr.replace(PROTOCOL_LEADING_TAG_RE,''))||isNarrationMarker(cleanChatBubbleText(rawStr))))return [];
-    if(parts.some(p=>p.includes('[[PHOTO:')&&!parseChatPhoto(p))||(parts.length>4&&parts.some(p=>parseChatPhoto(p))))return [];
-    if(parts.length===1&&parts[0].length>=120&&!parseChatPhoto(parts[0])){
+    if(parts.some(p=>(p.includes('[[PHOTO:')&&!parseChatPhoto(p))||(p.includes('[[VOICE:')&&!parseChatVoice(p)))||(parts.length>4&&parts.some(p=>parseChatPhoto(p)||parseChatVoice(p))))return [];
+    if(parts.length===1&&parts[0].length>=120&&!parseChatPhoto(parts[0])&&!parseChatVoice(parts[0])){
       const sentences=parts[0].match(/[^。！？!?]+[。！？!?]+|[^。！？!?]+$/g)?.map(s=>cleanChatBubbleText(s)).filter(Boolean)||[parts[0]];
       if(sentences.length>=2){
         parts=[];
