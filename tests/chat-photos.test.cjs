@@ -50,7 +50,7 @@ const makeEngine=()=>{
   assert.equal(bilingual[result.replies[0].id].source,'same_reply');
   assert(calls[0].messages.some(m=>m.role==='system'&&String(m.content).includes('原文必须以你在原作中实际最自然使用的语言为默认')));
   assert(calls[0].messages.some(m=>m.role==='system'&&String(m.content).includes('非中文原文必须同一次返回完整 zh')));
-  const thread=await e.request('/thread',payload);
+  const thread=await e.request('/thread?profileId='+encodeURIComponent(pid)+'&characterId='+encodeURIComponent(cid));
   assert.equal(thread.translations[result.replies[0].id].translated_text,'照片不错。');
   assert.equal(calls.length,1);
   assert.equal(e.splitChatBubbles('{"bubbles":[{"original":"Hi","zh":"嗨"}]}')[0],'Hi');
