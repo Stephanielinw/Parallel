@@ -35,6 +35,7 @@ const localStorage={setItem:(k,v)=>rows.set(k,v)};
 let closed=0;
 function closeModal(){closed++;}
 const h=new Function('state','$','localStorage','closeModal','renderMessages','isCurrentThreadPaused',`
+let liveCallUI=null;
 let activeChatQuote={profileId:'p1',characterId:'re-game:carlos:re3',text:'P1 quote'};
 `+extractedModal+extractedState+`
 return {
