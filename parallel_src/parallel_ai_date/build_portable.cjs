@@ -3,6 +3,8 @@ const path = require('path');
 
 const baseDir = __dirname;
 const staticDir = path.join(baseDir, 'static');
+const {previewBootstrap}=require('./chat-preview-assets.cjs');
+const previews=previewBootstrap(staticDir);
 
 const indexHtml = fs.readFileSync(path.join(staticDir, 'index.html'), 'utf8');
 const styleCss = fs.readFileSync(path.join(staticDir, 'style.css'), 'utf8');
@@ -16,7 +18,7 @@ let portableHtml = indexHtml
   )
   .replace(
     '<script src="/app.js" defer></script>',
-    () => `<script>${offlineJs}</script><script>${appJs}</script>`
+    () => `<script>${previews}</script><script>${offlineJs}</script><script>${appJs}</script>`
   );
 
 const outPaths = [
