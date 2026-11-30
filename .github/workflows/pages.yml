@@ -113,6 +113,7 @@ jobs:
           test -f dist/parallel/style.css
           test -f dist/parallel/chat-photo-user.webp
           test -f dist/parallel/chat-photo-ai.webp
+          test -f dist/parallel/chat-location.jpg
           test -f dist/assets/aistudio/image_0cf832e3.png
           test ! -f public/assets/aistudio/_____685745cf.json
           test ! -f dist/assets/aistudio/_____685745cf.json

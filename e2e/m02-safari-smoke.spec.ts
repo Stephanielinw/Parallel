@@ -295,7 +295,17 @@ test('Chat: avatar opens character space and simulated voice stays a transcript 
   await page.locator('#modal-overlay .modal-close').click();
   await page.locator('[data-action="chat-voice-keyboard"]').click();
   await expect(page.locator('#chat-input')).toBeVisible();
+  await page.locator('[data-action="toggle-chat-plus"]').click();
+  await page.locator('[data-feature="location"]').click();
+  await page.locator('#chat-location-name').fill('学校图书馆');
+  await page.locator('#send-chat-location').click();
+  await expect(page.locator('.chat-location-card')).toContainText('学校图书馆');
+  await expect.poll(()=>page.locator('.chat-location-card img').evaluate((img:HTMLImageElement)=>[img.naturalWidth,img.naturalHeight])).toEqual([1672,941]);
+  await page.locator('.chat-location-card').click();
+  await expect(page.locator('#modal-overlay')).toContainText('学校图书馆');
+  await page.locator('#modal-overlay .modal-close').click();
   await openThread();
+  await expect(page.locator('.chat-location-card')).toContainText('学校图书馆');
   await expect(page.locator('.chat-voice-bubble')).toHaveCount(2);
   await page.locator('.chat-voice-bubble').last().click();
   await expect(page.locator('.voice-transcript')).toContainText('（嗓音沙哑）刚醒，怎么了？');

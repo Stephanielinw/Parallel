@@ -8,11 +8,15 @@ const index=read(base+'index.html');
 const css=read(base+'style.css');
 const offline=read(base+'offline.js');
 const app=read(base+'app.js');
+const {previewAssets,previewBootstrap}=require('../parallel_src/parallel_ai_date/chat-preview-assets.cjs');
+const previews=previewBootstrap(path.join(root,base));
+const sourcePreviews=previewAssets(path.join(root,base)),publicPreviews=previewAssets(path.join(root,'public/parallel')),distPreviews=previewAssets(path.join(root,'dist/parallel'));
+for(const key of ['map','user','ai']){assert(sourcePreviews[key].equals(publicPreviews[key]),'Source/public preview bytes differ: '+key);assert(sourcePreviews[key].equals(distPreviews[key]),'Source/dist preview bytes differ: '+key);}
 const expected=index
   .replace('<title>Parallel — 跨世界心动</title><link rel="stylesheet" href="/style.css">',
     '<title>Parallel — 跨世界心动 (单文件直开版)</title><style>'+css+'</style>')
   .replace('<script src="/app.js" defer></script>',
-    '<script>'+offline+'</script><script>'+app+'</script>');
+    ()=>'<script>'+previews+'</script><script>'+offline+'</script><script>'+app+'</script>');
 assert.notEqual(expected,index,'portable substitutions must match the canonical index');
 for(const file of ['parallel_src/Parallel_v0.5_直接打开.html','public/Parallel_v0.5_直接打开.html']){
   assert.equal(read(file),expected,'downloadable standalone HTML must embed this build\'s complete engine and frontend: '+file);

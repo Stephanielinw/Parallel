@@ -3,6 +3,12 @@ const path = require('path');
 
 const baseDir = __dirname;
 const staticDir = path.join(baseDir, 'static');
+const {previewBootstrap}=require('./chat-preview-assets.cjs');
+const previews=previewBootstrap(staticDir);
+// Preview bytes are canonical in static/. Copy the verified original into Pages without re-encoding.
+const publicStatic=path.resolve(baseDir,'..','..','public','parallel');
+fs.mkdirSync(publicStatic,{recursive:true});
+fs.copyFileSync(path.join(staticDir,'chat-location.jpg'),path.join(publicStatic,'chat-location.jpg'));
 
 const indexHtml = fs.readFileSync(path.join(staticDir, 'index.html'), 'utf8');
 const styleCss = fs.readFileSync(path.join(staticDir, 'style.css'), 'utf8');
@@ -16,7 +22,7 @@ let portableHtml = indexHtml
   )
   .replace(
     '<script src="/app.js" defer></script>',
-    () => `<script>${offlineJs}</script><script>${appJs}</script>`
+    () => `<script>${previews}</script><script>${offlineJs}</script><script>${appJs}</script>`
   );
 
 const outPaths = [

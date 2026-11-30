@@ -1391,7 +1391,7 @@
     cleanMeetingNovelText,
     splitChatBubbles,
     guardChatReasoning,
-    parseChatPhoto, parseChatVoice, resolveChatPhotoInput, maskPhotoInput,
+    parseChatPhoto, parseChatVoice, parseChatLocation, resolveChatPhotoInput, maskPhotoInput,
     sanitizeStoredData,
     diagnosePresets,
     getTaskState,
