@@ -2854,7 +2854,7 @@ function renderPresetDiagnosticsBox(mode,items){
     <div class="preset-diag-head">
       <div>
         <div class="kicker">PRESET DIAGNOSTICS · 预设编译与冲突诊断</div>
-        <h4>${mode==='meeting'?'面对面小说模式':'手机聊天模式'} · 已启用 ${diag.enabledCount}/${diag.totalCount} 条（共 ${diag.totalEnabledChars} 字符）</h4>
+        <h4>${mode==='meeting'?'面对面小说模式':mode==='call'?'语音通话模式':'手机聊天模式'} · 已启用 ${diag.enabledCount}/${diag.totalCount} 条（共 ${diag.totalEnabledChars} 字符）</h4>
       </div>
       <span class="preset-badge ${diag.enabledCount>0?'ok':'warn'}">${diag.enabledCount>0?'编译就绪':'无启用条目'}</span>
     </div>
@@ -2956,10 +2956,11 @@ function renderPresets(){
   return `<div class="terminal-card preset-editor">
     <div class="kicker">TEXT PRESETS</div>
     <h3>Prompt 条目管理</h3>
-    <p class="caption">手机聊天与面对面小说使用独立预设。按原始编组折叠查看，条目编号及顺序仍与实际请求一致。</p>
+    <p class="caption">手机聊天、面对面小说与语音通话可分别管理预设。通话继承聊天的人物判断规则，通话专属 System 条目额外应用。按原始编组折叠查看。</p>
     <div class="terminal-tabs">
       <button class="terminal-tab ${state.presetMode==='chat'?'active':''}" data-action="preset-mode" data-mode="chat">手机聊天</button>
       <button class="terminal-tab ${state.presetMode==='meeting'?'active':''}" data-action="preset-mode" data-mode="meeting">面对面小说</button>
+      ${globalThis.ParallelOffline?`<button class="terminal-tab ${state.presetMode==='call'?'active':''}" data-action="preset-mode" data-mode="call">语音通话</button>`:''}
     </div>
     ${renderPresetDiagnosticsBox(state.presetMode,items)}
     <div class="preset-toolbar"><span class="caption">${items.length} 个 Prompt 条目 · ${items.filter(x=>x.enabled).length} 个启用 · ${items.filter(x=>!x.enabled).length} 个禁用</span><button type="button" class="btn soft" data-action="add-preset">${I('plus')} 添加条目</button></div>
@@ -3108,7 +3109,7 @@ async function refreshSystemLogs(){
   if(state.tab==='terminal')renderTerminal();
 }
 function makePresetPackage(scope){
-  const modes=scope==='current'?[state.presetMode]:['chat','meeting'];
+  const modes=scope==='current'?[state.presetMode]:['chat','meeting','call'].filter(m=>state.presets.some(p=>p.mode===m));
   const entries=state.presets.filter(p=>modes.includes(p.mode)).sort((a,b)=>modes.indexOf(a.mode)-modes.indexOf(b.mode)||a.sort_order-b.sort_order).map(p=>({mode:p.mode,name:p.name,role:p.role,enabled:!!p.enabled,content:p.content,sort_order:p.sort_order,...(p.group?{group:p.group}:{})}));
   if(!entries.length)throw Error('当前模式没有可导出的 Prompt 条目');
   return {format:'parallel-text-preset',schemaVersion:1,name:'Parallel 自定义文字预设',exportedAt:new Date().toISOString(),modes,entries};
@@ -3125,7 +3126,7 @@ async function choosePresetImport(file){if(!file)return;
       const disCnt=pack.entries.length-enCnt;
       desc=`Elsewhere 自有预设 · 共 ${pack.entries.length} 个条目（${enCnt} 个启用、${disCnt} 个禁用）→ 导入至面对面小说模式`;
     }else if(pack?.format==='parallel-text-preset'&&pack.schemaVersion===1&&Array.isArray(pack.entries)&&Array.isArray(pack.modes)&&pack.entries.length>0&&pack.entries.length<=200){
-      desc=pack.modes.map(m=>(m==='chat'?'手机聊天':'面对面小说')+' '+pack.entries.filter(x=>x.mode===m).length+' 条').join('、');
+      desc=pack.modes.map(m=>(m==='chat'?'手机聊天':m==='call'?'语音通话':'面对面小说')+' '+pack.entries.filter(x=>x.mode===m).length+' 条').join('、');
     }else throw Error('仅支持 Parallel 或 Elsewhere 自有预设 JSON');
     state.presetImportDraft=pack;
     modal(`<h2>导入文字预设</h2><p>文件：${esc(file.name)}</p><p>包含：${esc(desc)}</p><div class="notice"><b>推荐使用「替换涉及模式」</b>：将完整替换为新预设的 ${pack.entries.length} 个条目，避免与系统默认保底条目叠加冲突。<br>「追加导入」会保留当前已有条目并在末尾追加。不会修改原始 JSON 文件，也不会影响聊天或 API 设置。</div>`,`<button class="btn ghost" data-action="close-modal">取消</button><button class="btn soft" data-action="apply-preset-import" data-how="append">追加导入</button><button class="btn primary" data-action="apply-preset-import" data-how="replace">替换涉及模式（推荐）</button>`);
@@ -3134,7 +3135,7 @@ async function choosePresetImport(file){if(!file)return;
 async function applyPresetImport(how){
   const pack=state.presetImportDraft;if(!pack)throw Error('请重新选择预设文件');
   const isElsewhere=pack.format==='elsewhere-preset';
-  const result=await api('/preset-import',{import_mode:how,preset:pack});state.presetImportDraft=null;if(isElsewhere)state.presetMode='meeting';closeModal();await refreshPresets();toast(`成功导入 ${result.imported} 个 Prompt 条目（${how==='replace'?'已替换目标模式':'已追加'}）`);
+  const result=await api('/preset-import',{import_mode:how,preset:pack});state.presetImportDraft=null;if(isElsewhere)state.presetMode='meeting';else if(result.modes?.length===1)state.presetMode=result.modes[0];closeModal();await refreshPresets();toast(`成功导入 ${result.imported} 个 Prompt 条目（${how==='replace'?'已替换目标模式':'已追加'}）`);
 }
 async function refreshPresets(){const view=$('view');const previousScroll=state.tab==='terminal'&&state.terminalTab==='presets'?(view?.scrollTop??null):null;const d=await api('/presets');state.presets=d.entries||[];state.presetDiagnostics=d.diagnostics||{};renderTerminal();if(previousScroll!==null&&$('view'))$('view').scrollTop=previousScroll;}
 
@@ -3142,11 +3143,11 @@ function editPresetModal(p){
   const item=p||{id:'',name:'新 Prompt 条目',group:'',role:'system',enabled:true,content:'',mode:state.presetMode};
   const groups=[...new Set(state.presets.filter(x=>x.mode===state.presetMode).map(getPresetGroupName).filter(g=>g!=='未分组'))];
   const html=`<h2>${p?'编辑 Prompt':'新增 Prompt'}</h2>
-    <p>仅适用于「${item.mode==='chat'?'手机聊天':'面对面小说'}」模式。编组仅用于整理，实际调用仍依条目顺序。</p>
+    <p>仅适用于「${item.mode==='chat'?'手机聊天':item.mode==='call'?'语音通话':'面对面小说'}」模式。编组仅用于整理，实际调用仍依条目顺序。</p>
     <form id="preset-edit-form">
       <div class="field"><label for="pe-name">条目名称</label><input id="pe-name" maxlength="100" value="${esc(item.name)}" required></div>
       <div class="field"><label for="pe-group">所属编组（可选）</label><input id="pe-group" maxlength="70" list="pe-group-list" value="${esc(item.group||(getPresetGroupName(item)==='未分组'?'':getPresetGroupName(item)))}" placeholder="例如：入园仪式"><datalist id="pe-group-list">${groups.map(g=>`<option value="${esc(g)}"></option>`).join('')}</datalist><small class="field-hint">使用已有编组名可放进同一组；留空显示为「未分组」。</small></div>
-      <div class="field"><label for="pe-role">Role</label><select id="pe-role">${['system','user','assistant'].map(r=>`<option ${item.role===r?'selected':''}>${r}</option>`).join('')}</select></div>
+      <div class="field"><label for="pe-role">Role</label><select id="pe-role">${(item.mode==='call'?['system']:['system','user','assistant']).map(r=>`<option ${item.role===r?'selected':''}>${r}</option>`).join('')}</select></div>
       <div class="field"><label for="pe-content">Prompt 内容</label><textarea id="pe-content" rows="9" style="min-height:170px">${esc(item.content)}</textarea></div>
       <label class="inline-row" style="font-size:12px;margin-top:12px"><input id="pe-enabled" type="checkbox" ${item.enabled?'checked':''}> 启用此条目</label>
     </form>`;
