@@ -38,3 +38,10 @@ test('M14 inbox badge and freeze SVG',()=>{
   assert.ok(appJs.includes('thread-status-slot'));assert.ok(styleCss.includes('.thread-status-slot{'));
   assert.ok(appJs.includes("I('snowflake')"));assert.ok(!appJs.includes('❄'));
 });
+
+// Every unread indicator must be positioned relative to its own tab, not the nav container.
+test('Unread dots stay on their own navigation buttons',()=>{
+  assert.ok(styleCss.includes('#app #side-nav [data-tab],#app #mobile-nav [data-tab]{position:relative}'));
+  assert.ok(appJs.includes('#mobile-nav [data-tab="square"]'));
+  assert.ok(appJs.includes('#mobile-nav [data-tab="messages"]'));
+});
