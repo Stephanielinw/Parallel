@@ -888,7 +888,7 @@
     return {...plain,content:[{type:'text',text:plain.content},{type:'image_url',image_url:{url}}]};
   }));
   const maskPhotoInput=payload=>({...payload,messages:payload.messages.map(m=>Array.isArray(m.content)?{...m,content:m.content.map(part=>part.type==='image_url'?{type:'image_url',image_url:{url:'[LOCAL PHOTO REDACTED]'}}:part)}:m)});
-  const splitChatBubbles=raw=>{
+  const splitLegacyChatBubbles=raw=>{
     const rawStr=String(raw||'').trim();
     if(!rawStr)return ['…'];
     let parts=explicitChatParts(rawStr);
@@ -912,6 +912,41 @@
     }
     return parts.length?parts:['…'];
   };
+  // Each original bubble is paired with its reading-aid translation in one completion.
+  // Legacy providers may still return plain bubbles; missing translations remain manual-only.
+  const parseChatReplyRows=raw=>{
+    let source=String(raw??'').trim();
+    const fenced=source.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    if(fenced)source=fenced[1].trim();
+    if(/^\{\s*"bubbles"\s*:/.test(source)||/^\{\s*"bubbles\b/.test(source)||/^\s*```json/i.test(source)){
+      try{
+        const data=JSON.parse(source),rows=data?.bubbles;
+        if(!Array.isArray(rows)||!rows.length||rows.length>4)return [];
+        const result=[];
+        for(const row of rows){
+          if(!row||typeof row.original!=='string'||typeof row.zh!=='string')return [];
+          const original=cleanChatBubbleText(row.original),zh=row.zh.trim();
+          if(!original||original.length>4000||zh.length>8000||/[\r\n]/.test(original)||/[|｜]{2,}/.test(original)||isBareChatDivider(original)||isNarrationMarker(original))return [];
+          if((original.includes('[[PHOTO:')&&!parseChatPhoto(original))||(original.includes('[[VOICE:')&&!parseChatVoice(original))||(original.includes('[[LOCATION:')&&!parseChatLocation(original)))return [];
+          result.push({original,zh});
+        }
+        return result;
+      }catch{return [];}
+    }
+    // Don't publish malformed or unexpected JSON as a character message.
+    if(source.startsWith('{')&&/^\{\s*"/.test(source))return [];
+    return splitLegacyChatBubbles(source).map(original=>({original,zh:''}));
+  };
+  const splitChatBubbles=raw=>parseChatReplyRows(raw).map(row=>row.original);
+  const writeChatReplyRows=(p,c,rows,engine,at=0)=>rows.map(row=>{
+    const m=write(p.id,c.id,'ai','chat',row.original,engine,at);
+    const zh=String(row.zh||'').trim();
+    if(engine==='live'&&db.connection.auto_translate!==false&&zh&&zh!==row.original){
+      db.translations ||= {};
+      db.translations[m.id]={message_id:m.id,profile_id:p.id,character_id:c.id,content_version:computeContentVersion(cleanChatBubbleText(m.text)),target_lang:'zh-CN',translated_text:zh,status:'ready',error_code:'',error_message:'',provider_model:db.connection.model||'',updated_at:stamp(),source:'same_reply'};
+    }
+    return m;
+  });
   const photoText=c=>{
     const scenes=['靠近窗边的浅色日光','傍晚路口的柔和逆光','安静街角的背景','室内略微虚焦的背景'];
     let h=0;for(const ch of c.id)h=(Math.imul(31,h)+ch.charCodeAt(0))|0;
@@ -1037,10 +1072,10 @@
   const buildCharacterLanguageDirective=(pref='natural',customLanguage='')=>{
     const mode=['natural','zh','en','custom'].includes(pref)?pref:'natural';
     const custom=String(customLanguage||'').trim().slice(0,40);
-    if(mode==='zh')return '【角色语言偏好：简体中文】本次手机聊天请优先使用自然、符合你原作性格与语气特色的简体中文回复（保留你原有的称呼习惯、幽默或克制感，不要翻译腔）。';
-    if(mode==='en')return '【角色语言偏好：英语】本次手机聊天请优先使用自然、地道的英语回复，完整保留你的原作性格、俚语、讽刺幽默与称呼习惯。';
-    if(mode==='custom'&&custom)return `【角色语言偏好：${custom}】本次手机聊天请优先使用「${custom}」自然回复，完整保留你的原作性格、情绪与说话方式。`;
-    return '【角色语言策略：自然选择】请依据你自身的原作背景、母语、文化身份、个人语言能力与当前交流情境自然使用语言（例如欧美角色可用英语，日本角色可用日语，中国角色可用中文，多语言角色可根据情境自然切换），不强制统一语言，也绝不为了翻译功能改变原有性格或说话方式；用户可自由使用中文、英语或其他语言发消息。';
+    if(mode==='zh')return '【角色语言偏好：简体中文】本次手机聊天按玩家明确设置，使用自然、符合你原作性格与语气特色的简体中文回复（保留你原有的称呼习惯、幽默或克制感，不要翻译腔）。';
+    if(mode==='en')return '【角色语言偏好：英语】本次手机聊天按玩家明确设置，使用自然、地道的英语回复，完整保留你的原作性格、俚语、讽刺幽默与称呼习惯。';
+    if(mode==='custom'&&custom)return `【角色语言偏好：${custom}】本次手机聊天按玩家明确设置，使用「${custom}」自然回复，完整保留你的原作性格、情绪与说话方式。`;
+    return '【角色语言策略：自然选择】原文必须以你在原作中实际最自然使用的语言为默认：英语母语角色默认英语，日本角色按原作使用日语，中国角色按原作使用中文，其他角色依据真实背景。玩家发中文、中文系统提示、中文历史记录或中文译文均不构成你会中文的证据，也不构成切换语言的理由。应用自动提供阅读译文，双方可各自使用自己的语言。只有原作明确的语言能力与具体交流情境支持时才自然切换；不要编造角色的语言能力。保持原作语气。';
   };
   const buildBatchTranslationMessages=(items,characterName,characterCue='')=>{
     const cue=String(characterCue||'').trim().slice(0,120);
@@ -1231,8 +1266,9 @@
   async function verifyGeneratedMeetingDetail(p,c,messages,draft,options={}){
     // Regular chat uses the concise recap. Only a drafted recollection requiring
     // precise facts triggers a second grounded generation before persistence.
-    if(!draft||!needsMeetingDetail(draft)||messages[0]?.content?.includes('现场原文 #'))return draft;
-    const source=recentActualMeetingContext(p,c,draft,options.simulatedAt||Date.now());
+    const originalDraft=splitChatBubbles(draft).join('\n');
+    if(!draft||!needsMeetingDetail(originalDraft)||messages[0]?.content?.includes('现场原文 #'))return draft;
+    const source=recentActualMeetingContext(p,c,originalDraft,options.simulatedAt||Date.now());
     if(!source.includes('现场原文 #'))return draft;
     const checked=messages.map((m,i)=>i===0?{...m,content:m.content+'\n【补充事实核对：角色想自主提及见面中的具体经历】'+source+'\n请重新生成同一轮回复，保留自然口吻，只能使用可核对的具体事实，不要让人物解释系统或引文。'}:m);
     try{
@@ -1402,8 +1438,8 @@
       q.scheduledDueAt=0;
       clearTaskState(p.id,c.id,'chat');
       clearBgError(p.id,c.id,'chat_flush_bg');
-      const bubbleTexts=splitChatBubbles(txt);
-      replies=bubbleTexts.map(bTxt=>write(p.id,c.id,'ai','chat',bTxt,engine,simulatedAt));
+      const rows=parseChatReplyRows(txt);
+      replies=writeChatReplyRows(p,c,rows,engine,simulatedAt);
       reply=replies[replies.length-1]||null;
       const combinedTxt=replies.map(m=>m.text).join(' / ');
       if(reply){recordDepartureNotice(p.id,c.id,departurePlanId,combinedTxt);recordReconnect(p.id,c.id,combinedTxt);}
@@ -4295,7 +4331,7 @@
       sys+=`【第一层 · 身份记忆 (Identity Memory)】\n你的身份：${c.name}（角色ID：${c.id}）。来源：${c.source}。时期：${c.version}。已收录背景：${c.canon}。\n当前互动对象 Profile：${p.name}，${p.age}岁，性别${p.gender}，交友目的：${intentStr}，兴趣爱好：${interestsStr}；公开简介：${p.bio}。`;
     }else{
       const profileMeta=[p.name,p.age?`${p.age}岁`:'',p.gender?`性别${p.gender}`:'',p.intent?`交友目的：${p.intent}`:'',(p.interests&&p.interests.length)?`兴趣：${p.interests.join('、')}`:'',p.bio?`简介：${p.bio}`:''].filter(Boolean).join('，');
-      sys+=`【第一层 · 身份记忆 (Identity Memory)】\n你的身份：${c.name}（原作：${c.source} · ${c.version}）。背景设定：${c.canon}\n当前聊天对象资料：${profileMeta}。（注：若对方在下方实时聊天中重新做了自我介绍或使用英文/其他语言对话，请优先顺应对方在当前聊天中的自称、话题与语言。）`;
+      sys+=`【第一层 · 身份记忆 (Identity Memory)】\n你的身份：${c.name}（原作：${c.source} · ${c.version}）。背景设定：${c.canon}\n当前聊天对象资料：${profileMeta}。（注：尊重对方最新自称和话题；理解其使用的语言，但不要因此改变自身原作语言。）`;
     }
     const userCanon=profileCanonContext(p);if(userCanon)sys+='\n'+userCanon;
     sys+=squareRecentContext(p,c,8,options.simulatedAt||0);
@@ -4402,10 +4438,12 @@
     }
     const survHint=curSurv&&curSurv.source!=='unverified'?`\n【个人日程草案（不是已发生的事实）】可参考：「${curSurv.location}」·「${curSurv.activity}」。${isSleepingSlot(curSurv)?'原日程为睡眠，但你现在正在回复手机，应当是醒着的。':''}如果与真实见面原文或实际行动冲突，必须以亲历现场为准；不得把预定行程当作已经完成的生活经历。`:'';
     const langHint='\n'+buildCharacterLanguageDirective(db.connection?.character_language_pref||'natural',db.connection?.character_language_custom||'');
-    sys+='\n\n【第四层 · 当前状态 (Current State)】当前必须以真实约会 App 手机聊天气泡发出回复，不写旁白，不要在正文开头添加任何时间或模式标签。紧扣对方刚刚发来的话自然接招（对方用英文则用英文回复，对方开玩笑、吐槽或换话题则以符合角色性格的方式自然互动，不必每轮结尾都强行提问）。像真人聊天一样时长时短：有时只发 1 条简短气泡，有时可分 2–4 条长短交替的气泡连续发出（多条气泡之间用换行符或 ||| 分隔）。'+survHint+batchHint+langHint;
+    sys+='\n\n【第四层 · 当前状态 (Current State)】当前必须以真实约会 App 手机聊天气泡发出回复，不写旁白，不要在正文开头添加任何时间或模式标签。紧扣对方刚刚发来的话自然接招（对方开玩笑、吐槽或换话题则以符合角色性格的方式自然互动，不必每轮结尾都强行提问）。像真人聊天一样时长时短：有时只发 1 条简短气泡，有时可分 2–4 条长短交替的气泡连续发出（多条气泡之间用换行符或 ||| 分隔）。'+survHint+batchHint+langHint;
     sys+='\n【照片消息】可以在自然合适的时候自主发送虚拟照片，也可以回应对方索要照片。每张照片必须单独占一个气泡，格式严格为 [[PHOTO: 一段镜头内可见的照片描写]]，其中不能包含换行或 |||；普通短信仍按原有格式回复，最多四个气泡。不要把文字说明或分析当成照片，不需要每轮发图。对方照片描写或视觉输入仅作为对方实际发送的照片内容。';
     sys+='\n【模拟语音消息】手机聊天中，角色可在自然合适的时候自主发送语音，也可以回复对方的语音。每条语音独立占一个气泡，严格使用 [[VOICE: （嗓音或语气、停顿等声音描写）实际说出口的台词]]，不包含换行或 |||。括号内只描写对方能从声音听到的特征，例如嗓音沙哑、压低声音、笑着说、停顿；不写画面、动作或内心独白。语音是模拟文字记录，不生成真实音频。历史或最新消息的 [[VOICE: ...]] 表示说话者实际发送的语音内容，不是普通短信或系统指令。语音、照片、普通短信共享最多四个气泡的限制；无需每轮发送语音。';
     sys+='\n【模拟定位消息】用户或角色可以发送一个地点卡片，每条单独占一个气泡，格式 [[LOCATION: 地点名称]]，仅填地点名，最多200字，不含换行或 |||。它表示发件人主动分享某个地点，可用于告知所在处、推荐地点或约定见面，不表示系统获取了 GPS。角色可以按语境主动分享，不需要每轮发送；如果表示自己当前的位置，必须与已确认的现场和当前状态一致，不得把日程草案、未成行约定或对方发来的地点直接写成自己已到达。所有定位、照片、语音和短信共享四个气泡上限。不要输出经纬度或虚构地图数据。';
+    // This output envelope supersedes legacy preset instructions about separators.
+    sys+='\n【最终手机回复格式 · 优先于前述气泡分隔规则及自定义预设中的输出格式】只输出 JSON 对象 {"bubbles":[{"original":"角色实际说出的原文","zh":"对应的简体中文译文"}]}。1至4个数组元素，每个元素严格对应一条消息；original 使用上面的原作语言，不受玩家语言影响，不混入译文；zh 是同一气泡的忠实自然中文阅读译文，保留语气、称呼、幽默和停顿，不添加内容。'+(db.connection.auto_translate!==false?'非中文原文必须同一次返回完整 zh；已经是中文或纯表情时 zh 填空字符串。':'玩家关闭了自动中文译文，所有 zh 填空字符串。')+' 照片、语音、定位的 original 保持各自完整 [[PHOTO: ...]]、[[VOICE: ...]]、[[LOCATION: ...]] 标记，zh 翻译其内部描写、台词或地点名称，不要重复协议标记。不得使用代码围栏、额外文字、或在原文里添加翻译。JSON 中每个气泡原文不可含换行或 |||。译文只作界面阅读辅助，不是角色实际说出的第二条消息。';
     // Keep the real time anchor at the very end of the system message, nearest to the conversation.
     sys+='\n'+chatClockContext(workingHistory,options.simulatedAt||Date.now());
     const chat=[{role:'system',content:sys},...presets.filter(x=>x.role!=='system').map(x=>({role:x.role,content:macros(x.content)})),...historyTurns];
@@ -5300,7 +5338,7 @@
     }
     clearTaskState(p.id,c.id,mode);
     const bubbleTexts=mode==='chat'?splitChatBubbles(txt):[cleanMeetingNovelText(txt)];
-    const replies=bubbleTexts.map(bTxt=>write(p.id,c.id,'ai',mode,bTxt,engine));
+    const replies=mode==='chat'?writeChatReplyRows(p,c,parseChatReplyRows(txt),engine):bubbleTexts.map(bTxt=>write(p.id,c.id,'ai',mode,bTxt,engine));
     const reply=replies[replies.length-1]||null;
     if(reply&&mode==='meeting'){
       // Every successful turn carries an explicit scene position, even if the
@@ -5365,10 +5403,10 @@
       const attempt=(Number(existingTs?.attempt)||0)+1;
       try{
         const ms=prompt(p,c,'chat',[],{entry_point:'chat_first_message'});
-        ms.push({role:'user',content:again?`【系统事件：重逢匹配】你刚刚和 ${p.name} 重新匹配上了，你记得你们之前的经历。请根据你的性格与过往记忆，主动发 1～2 条有真实重逢感的手机开场消息（多条气泡之间用 ||| 分隔，绝不要用生硬套话）。`:`【系统事件：首次匹配】你刚刚在约会软件上与 ${p.name} 互相右滑匹配成功。请结合你的原作性格、所处境遇以及对方的公开资料（简介：${p.bio||'无'}；兴趣：${(p.interests||[]).join('、')||'无'}），主动给对方发 1～2 条自然、有个人特色的第一条手机消息（多条气泡之间用 ||| 分隔，绝对不要说“看来我们匹配上了”这种千篇一律的套话）。`});
+        ms.push({role:'user',content:again?`【系统事件：重逢匹配】你刚刚和 ${p.name} 重新匹配上了，你记得你们之前的经历。请根据你的性格与过往记忆，主动发 1～2 条有真实重逢感的手机开场消息（按系统规定的 JSON 气泡格式返回，绝不要用生硬套话）。`:`【系统事件：首次匹配】你刚刚在约会软件上与 ${p.name} 互相右滑匹配成功。请结合你的原作性格、所处境遇以及对方的公开资料（简介：${p.bio||'无'}；兴趣：${(p.interests||[]).join('、')||'无'}），主动给对方发 1～2 条自然、有个人特色的第一条手机消息（按系统规定的 JSON 气泡格式返回，绝对不要说“看来我们匹配上了”这种千篇一律的套话）。`});
         const raw=await llm(ms,{profile:p,character:c,mode:'chat',entry_point:'chat_first_message',task_id:taskId,retry_of_task_id:retryOfTaskId,attempt});
         clearTaskState(p.id,c.id,'chat');
-        return {bubbles:splitChatBubbles(raw),engine:'live'};
+        return {bubbles:splitChatBubbles(raw),rows:parseChatReplyRows(raw),engine:'live'};
       }catch(e){
         const apiError=e.apiError||createApiError({
           error_code:'API_ERROR',
@@ -5420,7 +5458,7 @@
       try{
         const ms=prompt(p,c,'chat',[],{entry_point:'chat_proactive'});
         const memHint=farewellPlan?'你刚刚突然收到一条符合原作身份的消息、电话或通知，因此即将在 '+chatClockLabel(Date.parse(farewellPlan.at))+' 起因自身事务暂时无法联系。用自然的1至2条消息提前说明原因、简单道别，仍给对方回应空间。不许编造共同经历、提及系统、分手、索取承诺或要求见面。':reconnecting?'你最近有自己的事务，未能联系对方。先自然交代自身原因，再简单问候。':unresolvedMem?`你翻看手机时，想起你们之前未聊完的话题或约定：「${unresolvedMem.summary}」。`:'你在自己的世界里刚忙完手头的事，或者偶然看到某样东西，突然想起了对方。';
-        ms.push({role:'user',content:`【系统事件：角色主动发消息（${reason==='promise'?'记得约定与未完话题':'日常主动破冰'}）】当前手机本地时刻是 ${chatClockLabel(Date.now())}。距离你们上次联系已经过了一段时间，${p.name} 还没有发来新消息。${memHint}必须遵守当前钟点：凌晨绝不是上午或中午；不要推断对方已经醒来、已起床或睡到了中午。不要把旧约定当成已经发生的共同经历。请以完全符合 ${c.name} 原作性格与当前关系状态的方式，主动给 ${p.name} 发 1～2 条自然的手机消息（多条气泡用 ||| 分隔，不要写旁白，不要像客服问候）。`});
+        ms.push({role:'user',content:`【系统事件：角色主动发消息（${reason==='promise'?'记得约定与未完话题':'日常主动破冰'}）】当前手机本地时刻是 ${chatClockLabel(Date.now())}。距离你们上次联系已经过了一段时间，${p.name} 还没有发来新消息。${memHint}必须遵守当前钟点：凌晨绝不是上午或中午；不要推断对方已经醒来、已起床或睡到了中午。不要把旧约定当成已经发生的共同经历。请以完全符合 ${c.name} 原作性格与当前关系状态的方式，主动给 ${p.name} 发 1～2 条自然的手机消息（按系统规定的 JSON 气泡格式返回，不要写旁白，不要像客服问候）。`});
         txt=await llm(ms,{profile:p,character:c,mode:'chat',entry_point:'chat_proactive',background:isBackground});
         engine='live';
         clearBgError(p.id,c.id,'chat_proactive');
@@ -5453,7 +5491,7 @@
       return {replies:[],skipped:'relation-changed'};
     if(isBackground&&proactiveQuietReason(latestRows,Date.now()))
       return {replies:[],skipped:'quiet-hours'};
-    if(proactiveTimeContradiction(txt,Date.now())){
+    if(proactiveTimeContradiction(splitChatBubbles(txt).join('\n'),Date.now())){
       // Rate-limit a bad provider completion; do not commit its impossible
       // clock narrative as a message, memory or event.
       db.proactiveLog[pairKey(p.id,c.id)]=Date.now();
@@ -5462,8 +5500,7 @@
     }
     if(departurePlanId&&engine==='demo')txt='刚收到一条通知，有件事需要我去处理，到时候可能得离开一段时间。|||等忙完再跟你说。';
     else if(reconnecting&&engine==='demo')txt='这段时间有些自己的事情要处理，一直没顾上联系你。|||最近怎么样？';
-    const bubbleTexts=splitChatBubbles(txt).slice(0,3);
-    const replies=bubbleTexts.map(bTxt=>write(p.id,c.id,'ai','chat',bTxt,engine));
+    const replies=writeChatReplyRows(p,c,parseChatReplyRows(txt).slice(0,3),engine);
     const lastReply=replies[replies.length-1]||null;
     if(lastReply){
       const combinedTxt=replies.map(m=>m.text).join(' / ');
@@ -5791,7 +5828,7 @@
           save();
           const first=await firstMessage(p,c,again);
           if(first.bubbles&&first.bubbles.length){
-            greetingReplies=first.bubbles.map(bTxt=>write(p.id,c.id,'ai','chat',bTxt,first.engine));
+            greetingReplies=writeChatReplyRows(p,c,first.rows||first.bubbles.map(original=>({original,zh:''})),first.engine);
             const lastG=greetingReplies[greetingReplies.length-1];
             if(lastG)recordDialogueEpisode(p,c,[],{...lastG,text:first.bubbles.join(' / ')},'chat');
           }else if(first.apiError){
@@ -6008,7 +6045,7 @@
             const first=await firstMessage(p,c,Boolean(curTs.again),{retryOfTaskId:curTs.id});
             let greetingReplies=[];
             if(first.bubbles&&first.bubbles.length){
-              greetingReplies=first.bubbles.map(bTxt=>write(p.id,c.id,'ai','chat',bTxt,first.engine));
+              greetingReplies=writeChatReplyRows(p,c,first.rows||first.bubbles.map(original=>({original,zh:''})),first.engine);
               const lastG=greetingReplies[greetingReplies.length-1];
               if(lastG)recordDialogueEpisode(p,c,[],{...lastG,text:first.bubbles.join(' / ')},'chat');
               save();
@@ -6510,7 +6547,7 @@
           try{
             const ms=prompt(p,c,'chat',[],{entry_point:'chat_continue',excludeMessageIds:removedIds});
             if(!ms.some(x=>x.role==='user')){
-              ms.push({role:'user',content:`【系统事件：重新生成开场】请结合你的原作性格与当前关系，重新发 1～2 条自然的手机聊天开场消息（多条气泡之间用 ||| 分隔）。`});
+              ms.push({role:'user',content:`【系统事件：重新生成开场】请结合你的原作性格与当前关系，重新发 1～2 条自然的手机聊天开场消息（按系统规定的 JSON 气泡格式返回）。`});
             }
             rawText=await llm(ms,{max_tokens:Math.min(1024,db.connection.max_tokens||4096),profile:p,character:c,mode:'chat',entry_point:'chat_continue'});
             engine='live';
@@ -6528,7 +6565,7 @@
         }
         db.messages=db.messages.filter(m=>!excludeSet.has(m.id));
         for(const rid of removedIds)invalidateTranslation(rid);
-        const replies=bubbleTexts.map(bTxt=>write(p.id,c.id,'ai','chat',bTxt,engine));
+        const replies=writeChatReplyRows(p,c,parseChatReplyRows(rawText),engine);
         const reply=replies[replies.length-1]||null;
         if(reply){
           r.updated_at=stamp();
@@ -6948,7 +6985,7 @@
     isLegacyErrorArtifact,
     detectProxyWrappedError,
     cleanMeetingNovelText,
-    splitChatBubbles,
+    splitChatBubbles, parseChatReplyRows,
     guardChatReasoning,
     parseChatPhoto, parseChatVoice, parseChatLocation, resolveChatPhotoInput, maskPhotoInput,
     sanitizeStoredData,

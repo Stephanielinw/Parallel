@@ -120,7 +120,7 @@
     return {...plain,content:[{type:'text',text:plain.content},{type:'image_url',image_url:{url}}]};
   }));
   const maskPhotoInput=payload=>({...payload,messages:payload.messages.map(m=>Array.isArray(m.content)?{...m,content:m.content.map(part=>part.type==='image_url'?{type:'image_url',image_url:{url:'[LOCAL PHOTO REDACTED]'}}:part)}:m)});
-  const splitChatBubbles=raw=>{
+  const splitLegacyChatBubbles=raw=>{
     const rawStr=String(raw||'').trim();
     if(!rawStr)return ['…'];
     let parts=explicitChatParts(rawStr);
@@ -144,6 +144,41 @@
     }
     return parts.length?parts:['…'];
   };
+  // Each original bubble is paired with its reading-aid translation in one completion.
+  // Legacy providers may still return plain bubbles; missing translations remain manual-only.
+  const parseChatReplyRows=raw=>{
+    let source=String(raw??'').trim();
+    const fenced=source.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    if(fenced)source=fenced[1].trim();
+    if(/^\{\s*"bubbles"\s*:/.test(source)||/^\{\s*"bubbles\b/.test(source)||/^\s*```json/i.test(source)){
+      try{
+        const data=JSON.parse(source),rows=data?.bubbles;
+        if(!Array.isArray(rows)||!rows.length||rows.length>4)return [];
+        const result=[];
+        for(const row of rows){
+          if(!row||typeof row.original!=='string'||typeof row.zh!=='string')return [];
+          const original=cleanChatBubbleText(row.original),zh=row.zh.trim();
+          if(!original||original.length>4000||zh.length>8000||/[\r\n]/.test(original)||/[|｜]{2,}/.test(original)||isBareChatDivider(original)||isNarrationMarker(original))return [];
+          if((original.includes('[[PHOTO:')&&!parseChatPhoto(original))||(original.includes('[[VOICE:')&&!parseChatVoice(original))||(original.includes('[[LOCATION:')&&!parseChatLocation(original)))return [];
+          result.push({original,zh});
+        }
+        return result;
+      }catch{return [];}
+    }
+    // Don't publish malformed or unexpected JSON as a character message.
+    if(source.startsWith('{')&&/^\{\s*"/.test(source))return [];
+    return splitLegacyChatBubbles(source).map(original=>({original,zh:''}));
+  };
+  const splitChatBubbles=raw=>parseChatReplyRows(raw).map(row=>row.original);
+  const writeChatReplyRows=(p,c,rows,engine,at=0)=>rows.map(row=>{
+    const m=write(p.id,c.id,'ai','chat',row.original,engine,at);
+    const zh=String(row.zh||'').trim();
+    if(engine==='live'&&db.connection.auto_translate!==false&&zh&&zh!==row.original){
+      db.translations ||= {};
+      db.translations[m.id]={message_id:m.id,profile_id:p.id,character_id:c.id,content_version:computeContentVersion(cleanChatBubbleText(m.text)),target_lang:'zh-CN',translated_text:zh,status:'ready',error_code:'',error_message:'',provider_model:db.connection.model||'',updated_at:stamp(),source:'same_reply'};
+    }
+    return m;
+  });
   const photoText=c=>{
     const scenes=['靠近窗边的浅色日光','傍晚路口的柔和逆光','安静街角的背景','室内略微虚焦的背景'];
     let h=0;for(const ch of c.id)h=(Math.imul(31,h)+ch.charCodeAt(0))|0;
@@ -269,10 +304,10 @@
   const buildCharacterLanguageDirective=(pref='natural',customLanguage='')=>{
     const mode=['natural','zh','en','custom'].includes(pref)?pref:'natural';
     const custom=String(customLanguage||'').trim().slice(0,40);
-    if(mode==='zh')return '【角色语言偏好：简体中文】本次手机聊天请优先使用自然、符合你原作性格与语气特色的简体中文回复（保留你原有的称呼习惯、幽默或克制感，不要翻译腔）。';
-    if(mode==='en')return '【角色语言偏好：英语】本次手机聊天请优先使用自然、地道的英语回复，完整保留你的原作性格、俚语、讽刺幽默与称呼习惯。';
-    if(mode==='custom'&&custom)return `【角色语言偏好：${custom}】本次手机聊天请优先使用「${custom}」自然回复，完整保留你的原作性格、情绪与说话方式。`;
-    return '【角色语言策略：自然选择】请依据你自身的原作背景、母语、文化身份、个人语言能力与当前交流情境自然使用语言（例如欧美角色可用英语，日本角色可用日语，中国角色可用中文，多语言角色可根据情境自然切换），不强制统一语言，也绝不为了翻译功能改变原有性格或说话方式；用户可自由使用中文、英语或其他语言发消息。';
+    if(mode==='zh')return '【角色语言偏好：简体中文】本次手机聊天按玩家明确设置，使用自然、符合你原作性格与语气特色的简体中文回复（保留你原有的称呼习惯、幽默或克制感，不要翻译腔）。';
+    if(mode==='en')return '【角色语言偏好：英语】本次手机聊天按玩家明确设置，使用自然、地道的英语回复，完整保留你的原作性格、俚语、讽刺幽默与称呼习惯。';
+    if(mode==='custom'&&custom)return `【角色语言偏好：${custom}】本次手机聊天按玩家明确设置，使用「${custom}」自然回复，完整保留你的原作性格、情绪与说话方式。`;
+    return '【角色语言策略：自然选择】原文必须以你在原作中实际最自然使用的语言为默认：英语母语角色默认英语，日本角色按原作使用日语，中国角色按原作使用中文，其他角色依据真实背景。玩家发中文、中文系统提示、中文历史记录或中文译文均不构成你会中文的证据，也不构成切换语言的理由。应用自动提供阅读译文，双方可各自使用自己的语言。只有原作明确的语言能力与具体交流情境支持时才自然切换；不要编造角色的语言能力。保持原作语气。';
   };
   const buildBatchTranslationMessages=(items,characterName,characterCue='')=>{
     const cue=String(characterCue||'').trim().slice(0,120);
@@ -463,8 +498,9 @@
   async function verifyGeneratedMeetingDetail(p,c,messages,draft,options={}){
     // Regular chat uses the concise recap. Only a drafted recollection requiring
     // precise facts triggers a second grounded generation before persistence.
-    if(!draft||!needsMeetingDetail(draft)||messages[0]?.content?.includes('现场原文 #'))return draft;
-    const source=recentActualMeetingContext(p,c,draft,options.simulatedAt||Date.now());
+    const originalDraft=splitChatBubbles(draft).join('\n');
+    if(!draft||!needsMeetingDetail(originalDraft)||messages[0]?.content?.includes('现场原文 #'))return draft;
+    const source=recentActualMeetingContext(p,c,originalDraft,options.simulatedAt||Date.now());
     if(!source.includes('现场原文 #'))return draft;
     const checked=messages.map((m,i)=>i===0?{...m,content:m.content+'\n【补充事实核对：角色想自主提及见面中的具体经历】'+source+'\n请重新生成同一轮回复，保留自然口吻，只能使用可核对的具体事实，不要让人物解释系统或引文。'}:m);
     try{
@@ -634,8 +670,8 @@
       q.scheduledDueAt=0;
       clearTaskState(p.id,c.id,'chat');
       clearBgError(p.id,c.id,'chat_flush_bg');
-      const bubbleTexts=splitChatBubbles(txt);
-      replies=bubbleTexts.map(bTxt=>write(p.id,c.id,'ai','chat',bTxt,engine,simulatedAt));
+      const rows=parseChatReplyRows(txt);
+      replies=writeChatReplyRows(p,c,rows,engine,simulatedAt);
       reply=replies[replies.length-1]||null;
       const combinedTxt=replies.map(m=>m.text).join(' / ');
       if(reply){recordDepartureNotice(p.id,c.id,departurePlanId,combinedTxt);recordReconnect(p.id,c.id,combinedTxt);}

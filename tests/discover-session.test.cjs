@@ -46,7 +46,7 @@ function between(s,a,b){return s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a)))}
   const secondSwipe=doSwipe('right');await Promise.resolve();await Promise.resolve();
   assert.equal(state.deckIndex,2,'second swipe also advanced while first API unresolved');
   releaseSwipe();await Promise.all([pendingSwipe,secondSwipe]);controls.swipeDefer=null;
-  const parser=between(offline,'  const PROTOCOL_LEADING_TAG_RE=','  const sanitizeStoredData=')+'\n'+between(offline,'  const splitChatBubbles=','  const photoText=')+'\nreturn {splitChatBubbles,isChatArtifact};';
+  const parser=between(offline,'  const PROTOCOL_LEADING_TAG_RE=','  const sanitizeStoredData=')+'\n'+between(offline,'  const parseChatPhoto=','  const photoDescriptionText=')+'\n'+between(offline,'  const splitLegacyChatBubbles=','  const photoText=')+'\nreturn {splitChatBubbles,isChatArtifact};';
   const {splitChatBubbles:split,isChatArtifact}=new Function('const isLegacyErrorArtifact=()=>false;'+parser)();
   for(const raw of ['旁白','旁白：','【旁白】','[旁白]','Narrator:','Narration','*旁白*','[短信] 旁白'])assert.deepEqual(split(raw),[],raw);
   assert.deepEqual(split('旁白|||Hi, Bryan!'),['Hi, Bryan!']);assert.deepEqual(split('我喜欢这部电影的旁白。'),['我喜欢这部电影的旁白。']);
