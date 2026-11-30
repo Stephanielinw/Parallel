@@ -250,7 +250,7 @@ function scheduleSquareSync(){if(!globalThis.ParallelOffline||!state.activeId||s
 const sqTime=t=>{const d=new Date(t);return Number.isNaN(d.getTime())?'':d.toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});};
 function sqAvatar(a){if(!a)return '<span class="mini-avatar">?</span>';return '<button type="button" class="sq-avatar-btn" data-action="open-square-home" data-id="'+esc(a.id)+'" title="'+esc(a.name)+' 的主页">'+avatar(a)+'</button>';}
 
-const squarePhotoDrafts=new Map(),squarePhotoCache=new Map();
+const squarePhotoDrafts=new Map(),squarePhotoCache=new Map(),squareTextDrafts=new Map();
 const sqDraftPhotos=()=>squarePhotoDrafts.get(state.activeId)||[];
 const sqPhotoKey=(pid,post,index)=>JSON.stringify([pid,post,index]);
 function sqPhotoGrid(p){
@@ -280,19 +280,20 @@ function addSquareDraftPhoto(pid,item){
   const items=sqDraftPhotos();if(items.length>=4){toast('每条动态最多四张照片');return false;}
   squarePhotoDrafts.set(pid,[...items,item]);renderSqPhotoDraft();return true;
 }
+function sqPhotoModal(html,buttons){modal(html,buttons);const x=document.querySelector('#modal-overlay .modal-close');if(x)x.dataset.action='square-compose-open';}
 function openSquarePhotoChooser(){
   const pid=state.activeId;if(sqDraftPhotos().length>=4)return toast('每条动态最多四张照片');
-  modal('<div class="kicker">SQUARE PHOTOS</div><h2>添加照片</h2><p class="caption">真实照片存放在本地；虚拟照片使用坏狗占位图，点击可查看描写。</p><div class="inline-row"><button type="button" class="btn soft" id="sq-gallery-pick">'+I('photo')+' 图库</button><button type="button" class="btn soft" id="sq-virtual-pick">'+I('camera')+' 虚拟拍照</button></div><input id="sq-gallery-input" type="file" accept="image/*" hidden>','<button class="btn ghost" data-action="close-modal">取消</button>');
+  sqPhotoModal('<div class="kicker">SQUARE PHOTOS</div><h2>添加照片</h2><p class="caption">真实照片存放在本地；虚拟照片使用坏狗占位图，点击可查看描写。</p><div class="inline-row"><button type="button" class="btn soft" id="sq-gallery-pick">'+I('photo')+' 图库</button><button type="button" class="btn soft" id="sq-virtual-pick">'+I('camera')+' 虚拟拍照</button></div><input id="sq-gallery-input" type="file" accept="image/*" hidden>','<button class="btn ghost" data-action="square-compose-open">返回发帖</button>');
   $('sq-virtual-pick').onclick=()=>{
-    modal('<div class="kicker">A PHOTO, IN WORDS</div><h2>虚拟拍照</h2><div class="sq-photo-grid single"><img src="'+esc(chatPhotoAsset('user'))+'" alt="坏狗照片占位图"></div><textarea id="sq-photo-description" rows="4" maxlength="2000" placeholder="你的镜头拍到了什么？"></textarea>','<button class="btn ghost" data-action="close-modal">取消</button><button class="btn primary" id="sq-add-virtual">添加</button>');
-    $('sq-add-virtual').onclick=()=>{const description=$('sq-photo-description')?.value.trim();if(!description)return toast('请填写照片内容');if(addSquareDraftPhoto(pid,{kind:'virtual',description}))closeModal();};
+    sqPhotoModal('<div class="kicker">A PHOTO, IN WORDS</div><h2>虚拟拍照</h2><div class="sq-photo-grid single"><img src="'+esc(chatPhotoAsset('user'))+'" alt="坏狗照片占位图"></div><textarea id="sq-photo-description" rows="4" maxlength="2000" placeholder="你的镜头拍到了什么？"></textarea>','<button class="btn ghost" data-action="square-compose-open">返回发帖</button><button class="btn primary" id="sq-add-virtual">添加</button>');
+    $('sq-add-virtual').onclick=()=>{const description=$('sq-photo-description')?.value.trim();if(!description)return toast('请填写照片内容');if(addSquareDraftPhoto(pid,{kind:'virtual',description}))openSquareComposer();};
   };
   $('sq-gallery-pick').onclick=()=>$('sq-gallery-input')?.click();
   $('sq-gallery-input').onchange=async e=>{
     const file=e.target.files?.[0];if(!file)return;const seq=modalRequestSeq;
     try{const item=await compressGalleryFile(file);if(state.activeId!==pid||seq!==modalRequestSeq)return;
-      modal('<div class="kicker">GALLERY PHOTO</div><h2>真实照片</h2><div class="sq-photo-grid single"><img src="'+esc(item.data)+'" alt="真实照片预览"></div><p class="caption">可补充照片内容，让文字模型知道照片里有什么（不会额外调用视觉 API）。</p><textarea id="sq-photo-description" rows="3" maxlength="2000" placeholder="照片内容说明（选填）"></textarea>','<button class="btn ghost" data-action="close-modal">取消</button><button class="btn primary" id="sq-add-gallery">添加</button>');
-      $('sq-add-gallery').onclick=()=>{if(addSquareDraftPhoto(pid,{...item,description:$('sq-photo-description')?.value.trim()||''}))closeModal();};
+      sqPhotoModal('<div class="kicker">GALLERY PHOTO</div><h2>真实照片</h2><div class="sq-photo-grid single"><img src="'+esc(item.data)+'" alt="真实照片预览"></div><p class="caption">可补充照片内容，让文字模型知道照片里有什么（不会额外调用视觉 API）。</p><textarea id="sq-photo-description" rows="3" maxlength="2000" placeholder="照片内容说明（选填）"></textarea>','<button class="btn ghost" data-action="square-compose-open">返回发帖</button><button class="btn primary" id="sq-add-gallery">添加</button>');
+      $('sq-add-gallery').onclick=()=>{if(addSquareDraftPhoto(pid,{...item,description:$('sq-photo-description')?.value.trim()||''}))openSquareComposer();};
     }catch(e){toast(e.message);}
   };
 }
@@ -308,16 +309,25 @@ async function openSquarePhoto(el){
 
 function sqPostHtml(p){
   const a=p.author||{id:p.author_id,name:'未知角色'},comments=p.comments||[],likes=p.likes||[];
-  return '<article class="sq-post" id="sq-'+esc(p.id)+'"><div class="sq-post-header">'+sqAvatar(a)+'<div class="sq-post-author"><button class="sq-name" data-action="open-square-home" data-id="'+esc(a.id)+'">'+esc(a.name)+'</button><small>'+esc([a.source,a.matched?'已匹配':'',sqTime(p.at)].filter(Boolean).join(' · '))+'</small></div></div><div class="sq-body">'+esc(p.text)+'</div>'+sqPhotoGrid(p)+'<div class="sq-actions"><button type="button" class="btn ghost sq-like '+(p.liked?'is-liked':'')+'" data-action="square-like" data-id="'+esc(p.id)+'" '+(p.liked||a.user?'disabled':'')+'>'+I('heart')+' '+likes.length+'</button><button type="button" class="btn ghost" data-action="square-comment" data-id="'+esc(p.id)+'">'+I('message')+' '+comments.length+' 评论</button></div>'+
-    (likes.length?'<div class="sq-likers">赞：'+likes.slice(0,8).map(x=>'<button class="sq-name" data-action="open-square-home" data-id="'+esc(x.id)+'">'+esc(x.name)+'</button>').join('、')+(likes.length>8?' 等 '+likes.length+' 人':'')+'</div>':'')+
-    (comments.length?'<div class="sq-comments">'+comments.map(c=>'<div class="sq-comment">'+sqAvatar(c.author||{id:c.author_id,name:'未知角色'})+'<div><button class="sq-name" data-action="open-square-home" data-id="'+esc(c.author_id)+'">'+esc(c.author?.name||'未知角色')+'</button>'+(c.reply_author_id?' <span class="caption">回复 '+esc(comments.find(v=>v.id===c.reply_to)?.author?.name||'评论')+'</span>':'')+'<p>'+esc(c.text)+'</p><small>'+esc(sqTime(c.at))+'</small> <button class="sq-reply" data-action="square-comment" data-id="'+esc(p.id)+'" data-comment="'+esc(c.id)+'">回复</button></div></div>').join('')+'</div>':'')+'</article>';
+  const person=(id,name)=>'<button type="button" class="sq-name" data-action="open-square-home" data-id="'+esc(id)+'">'+esc(name||'未知角色')+'</button>';
+  const rows=comments.map(c=>{
+    const parent=comments.find(v=>v.id===c.reply_to);
+    return '<div class="sq-comment">'+person(c.author_id,c.author?.name)+(c.reply_author_id?' <span class="sq-comment-relation">回复</span> '+person(c.reply_author_id,parent?.author?.name||'未知角色'):'')+'<span>：</span><span class="sq-comment-text">'+esc(c.text)+'</span> <button type="button" class="sq-reply" data-action="square-comment" data-id="'+esc(p.id)+'" data-comment="'+esc(c.id)+'" aria-label="回复 '+esc(c.author?.name||'评论')+'">回复</button></div>';
+  }).join('');
+  return '<article class="sq-post" id="sq-'+esc(p.id)+'">'+sqAvatar(a)+'<div class="sq-post-main"><div class="sq-post-author">'+person(a.id,a.name)+'<small>'+esc([a.source,a.matched?'已匹配':''].filter(Boolean).join(' · '))+'</small></div><div class="sq-body">'+esc(p.text)+'</div>'+sqPhotoGrid(p)+'<div class="sq-meta"><small>'+esc(sqTime(p.at))+'</small><div class="sq-actions"><button type="button" class="btn ghost sq-like '+(p.liked?'is-liked':'')+'" data-action="square-like" data-id="'+esc(p.id)+'" aria-label="点赞" '+(p.liked||a.user?'disabled':'')+'>'+I('heart')+' '+likes.length+'</button><button type="button" class="btn ghost" data-action="square-comment" data-id="'+esc(p.id)+'" aria-label="评论">'+I('message')+' '+comments.length+'</button></div></div>'+
+    (likes.length||comments.length?'<div class="sq-interactions">'+(likes.length?'<div class="sq-likers">'+I('heart')+' '+likes.slice(0,8).map(x=>person(x.id,x.name)).join('、')+(likes.length>8?' 等 '+likes.length+' 人':'')+'</div>':'')+(comments.length?'<div class="sq-comments">'+rows+'</div>':'')+'</div>':'')+'</div></article>';
 }
-function sqComposer(){return '<div class="sq-composer"><div class="sq-post-header">'+sqAvatar({...activeProfile(),id:'@player'})+'<div><b>分享你的此刻</b><p class="caption">所有当前世界的角色都能看到公开动态。</p></div></div><textarea id="sq-post-text" maxlength="800" rows="3" placeholder="想说点什么？"></textarea><div id="sq-photo-draft" class="sq-photo-draft">'+sqDraftPhotoHtml()+'</div><div class="sq-compose-footer"><button type="button" class="btn soft" data-action="square-add-photo">'+I('photo')+' 照片</button><button type="button" class="btn primary" data-action="square-post">'+I('plus')+' 发布</button></div></div>';}
+function openSquareComposer(){
+  if(state.tab!=='square'||!activeProfile())return;
+  const pid=state.activeId;
+  modal('<div class="sq-compose-dialog"><h2>发布动态</h2><p class="caption">所有当前世界的角色都能看到公开动态。</p><textarea id="sq-post-text" maxlength="800" rows="5" placeholder="想说点什么？"></textarea><div id="sq-photo-draft" class="sq-photo-draft">'+sqDraftPhotoHtml()+'</div><div class="sq-compose-footer"><button type="button" class="btn soft" data-action="square-add-photo">'+I('photo')+' 添加照片</button></div></div>','<button type="button" class="btn soft" data-action="close-modal">取消</button><button type="button" class="btn primary" data-action="square-post">发布</button>');
+  const input=$('sq-post-text');input.value=squareTextDrafts.get(pid)||'';input.addEventListener('input',()=>{if(state.activeId===pid)squareTextDrafts.set(pid,input.value);});
+}
 function renderSquare(data,draft=''){
   if(state.tab!=='square'||squareUI.pid!==state.activeId)return;
-  $('topbar-actions').innerHTML='<button class="btn soft" data-action="square-notices">'+I('message')+' 广场消息'+(data.unread?' ('+data.unread+')':'')+'</button>'+renderProfileDropdownHtml();
-  $('view').innerHTML='<div class="sq-screen"><div class="sq-heading"><div><div class="kicker">PUBLIC SPACE</div><h2>每个人都有自己的故事。</h2></div><button class="icon-btn" title="刷新" data-action="square-refresh">'+I('refresh')+'</button></div>'+sqComposer()+'<div class="sq-feed">'+(data.posts?.length?data.posts.map(sqPostHtml).join(''):'<div class="sq-empty"><h3>广场刚刚开张</h3><p>你可以先发一条动态。正常使用 AI 功能时，角色会逐渐在这里行动。</p></div>')+'</div>'+(data.has_more?'<button class="btn soft" data-action="square-more">加载更早动态</button>':'')+'</div>';
-  if($('sq-post-text'))$('sq-post-text').value=draft;
+  $('topbar-actions').innerHTML='<button type="button" class="icon-btn sq-compose-open" title="发布动态" aria-label="发布动态" data-action="square-compose-open">'+I('plus')+'</button>'+renderProfileDropdownHtml();
+  const n=Number(data.unread)||0;
+  $('view').innerHTML='<div class="sq-screen"><div class="sq-heading"><button type="button" class="sq-notice-entry'+(n?' has-unread':'')+'" data-action="square-notices">'+I('message')+' <span>'+(n?n+' 条新消息':'互动消息')+'</span></button><button type="button" class="icon-btn sq-refresh" title="刷新" aria-label="刷新广场" data-action="square-refresh">'+I('refresh')+'</button></div><div class="sq-feed">'+(data.posts?.length?data.posts.map(sqPostHtml).join(''):'<div class="sq-empty"><h3>广场刚刚开张</h3><p>点击右上角 + 分享你的第一条动态。</p></div>')+'</div>'+(data.has_more?'<button class="btn soft" data-action="square-more">加载更早动态</button>':'')+'</div>';
   squareUI.data=data;updateSquareUnread(data,squareUI.pid);void hydrateSquarePhotos();
 }
 async function loadSquare(more=false){
@@ -347,10 +357,15 @@ async function openSquareHome(id='@player'){
 async function sqPerform(raw,button){
   if(!activeProfile()||button?.disabled)return;
   const pid=state.activeId,home=squareUI.owner,modalOpen=!!document.querySelector('.sq-home'),draft=$('sq-post-text')?.value||'';
+  const composeSeq=modalRequestSeq;
   if(button)button.disabled=true;
   try{
     const r=await api('/square-action',{...raw,profileId:pid});
-    if(raw.type==='post')squarePhotoDrafts.delete(pid);
+    if(raw.type==='post'){
+      if((squareTextDrafts.get(pid)||'').trim()===raw.text)squareTextDrafts.delete(pid);
+      if(squarePhotoDrafts.get(pid)===raw.photos)squarePhotoDrafts.delete(pid);
+      if(state.activeId===pid&&composeSeq===modalRequestSeq&&document.querySelector('.sq-compose-dialog'))closeModal();
+    }
     if(state.activeId!==pid)return;
     if(state.tab==='square'){squareUI.pid=pid;renderSquare(r,raw.type==='post'?'':draft);}
     if(modalOpen&&home)await openSquareHome(home);
@@ -364,7 +379,7 @@ function openSquareComment(post,comment=''){
 async function openSquareNotices(){
   const pid=state.activeId;const data=await api('/square-read',{profileId:pid});if(state.activeId!==pid)return;
   if(state.tab==='square')renderSquare(data,$('sq-post-text')?.value||'');
-  modal('<div class="kicker">SQUARE NOTIFICATIONS</div><h2>广场消息</h2>'+(data.notifications.length?data.notifications.map(a=>'<div class="sq-notice">'+sqAvatar(a.actor)+'<div><b>'+esc(a.actor?.name||'角色')+'</b> '+(a.type==='like'?'赞了你的动态':a.type==='reply'?'回复了评论':'评论了你的动态')+'<p>'+esc(a.text||a.post_text)+'</p><small>'+esc(sqTime(a.at))+'</small> <button class="sq-reply" data-action="square-jump" data-id="'+esc(a.post_id)+'">查看</button></div></div>').join(''):'<p class="caption">暂时没有广场消息。</p>'),'<button class="btn soft" data-action="close-modal">关闭</button>');
+  modal('<div class="kicker">SQUARE NOTIFICATIONS</div><h2>广场消息</h2>'+(data.notifications.length?data.notifications.map(a=>'<div class="sq-notice">'+sqAvatar(a.actor)+'<div><b>'+esc(a.actor?.name||'角色')+'</b> '+(a.type==='like'?'赞了你的动态':a.type==='reply'?(a.target_id==='@player'?'回复了你的评论':'在你的动态下回复了评论'):'评论了你的动态')+'<p>'+esc(a.text||a.post_text)+'</p><small>'+esc(sqTime(a.at))+'</small> <button class="sq-reply" data-action="square-jump" data-id="'+esc(a.post_id)+'">查看</button></div></div>').join(''):'<p class="caption">暂时没有广场消息。</p>'),'<button class="btn soft" data-action="close-modal">关闭</button>');
 }
 async function squareMatch(id,button){
   const pid=state.activeId;if(button.disabled)return;button.disabled=true;
@@ -3180,6 +3195,7 @@ if(a==='open-square-home')return await openSquareHome(el.dataset.id);
 if(a==='square-refresh')return await loadSquare();
 if(a==='square-more')return await loadSquare(true);
 if(a==='square-notices')return await openSquareNotices();
+if(a==='square-compose-open')return openSquareComposer();
 if(a==='square-add-photo')return openSquarePhotoChooser();
 if(a==='square-remove-photo'){squarePhotoDrafts.set(state.activeId,sqDraftPhotos().filter((_,i)=>i!==Number(el.dataset.index)));return renderSqPhotoDraft();}
 if(a==='square-open-photo')return await openSquarePhoto(el);
@@ -3192,9 +3208,9 @@ if(a==='square-comment-send'){const text=$('sq-comment-text')?.value.trim();if(!
   const pid=state.activeId;try{const r=await api('/square-action',{profileId:pid,type:comment?'reply':'comment',post_id:el.dataset.id,comment_id:comment,text});if(state.activeId!==pid)return;closeModal();if(state.tab==='square'){squareUI.pid=pid;renderSquare(r,$('sq-post-text')?.value||'');}if(owner)await openSquareHome(owner);toast('评论已发送');}finally{if(el.isConnected)el.disabled=false;}return;}
 if(a==='square-match')return await squareMatch(el.dataset.id,el);
 if(a==='square-chat'){closeModal();state.threadId=el.dataset.id;return await navigate('messages');}
-if(a==='square-go-compose'){closeModal();await navigate('square');$('sq-post-text')?.focus();return;}
+if(a==='square-go-compose'){closeModal();await navigate('square');return openSquareComposer();}
 if(a==='square-edit-profile'){closeModal();return await navigate('profile');}
-if(a==='square-jump'){closeModal();await navigate('square');document.getElementById('sq-'+el.dataset.id)?.scrollIntoView({block:'start'});return;}
+if(a==='square-jump'){const id=el.dataset.id,pid=state.activeId;closeModal();await navigate('square');let post=document.getElementById('sq-'+id);while(!post&&state.activeId===pid&&state.tab==='square'&&squareUI.data?.has_more){const count=squareUI.data.posts.length;await loadSquare(true);post=document.getElementById('sq-'+id);if(!squareUI.data||squareUI.data.posts.length<=count)break;}if(post)post.scrollIntoView({block:'start'});else if(state.activeId===pid&&state.tab==='square')toast('这条动态已不可见');return;}
 
 if(a==='toggle-profile-menu'){
   state.profileMenuOpen=!state.profileMenuOpen;
