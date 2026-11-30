@@ -8,7 +8,9 @@ const previews=previewBootstrap(staticDir);
 // Preview bytes are canonical in static/. Copy the verified original into Pages without re-encoding.
 const publicStatic=path.resolve(baseDir,'..','..','public','parallel');
 fs.mkdirSync(publicStatic,{recursive:true});
-fs.copyFileSync(path.join(staticDir,'chat-location.jpg'),path.join(publicStatic,'chat-location.jpg'));
+for(const name of ['chat-location.jpg','chat-photo-user.webp','chat-photo-ai.webp']){
+  fs.copyFileSync(path.join(staticDir,name),path.join(publicStatic,name));
+}
 
 const indexHtml = fs.readFileSync(path.join(staticDir, 'index.html'), 'utf8');
 const styleCss = fs.readFileSync(path.join(staticDir, 'style.css'), 'utf8');
