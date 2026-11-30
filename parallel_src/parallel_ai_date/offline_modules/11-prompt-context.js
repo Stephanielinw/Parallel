@@ -425,7 +425,7 @@
       sys+=`【第一层 · 身份记忆 (Identity Memory)】\n你的身份：${c.name}（角色ID：${c.id}）。来源：${c.source}。时期：${c.version}。已收录背景：${c.canon}。\n当前互动对象 Profile：${p.name}，${p.age}岁，性别${p.gender}，交友目的：${intentStr}，兴趣爱好：${interestsStr}；公开简介：${p.bio}。`;
     }else{
       const profileMeta=[p.name,p.age?`${p.age}岁`:'',p.gender?`性别${p.gender}`:'',p.intent?`交友目的：${p.intent}`:'',(p.interests&&p.interests.length)?`兴趣：${p.interests.join('、')}`:'',p.bio?`简介：${p.bio}`:''].filter(Boolean).join('，');
-      sys+=`【第一层 · 身份记忆 (Identity Memory)】\n你的身份：${c.name}（原作：${c.source} · ${c.version}）。背景设定：${c.canon}\n当前聊天对象资料：${profileMeta}。（注：若对方在下方实时聊天中重新做了自我介绍或使用英文/其他语言对话，请优先顺应对方在当前聊天中的自称、话题与语言。）`;
+      sys+=`【第一层 · 身份记忆 (Identity Memory)】\n你的身份：${c.name}（原作：${c.source} · ${c.version}）。背景设定：${c.canon}\n当前聊天对象资料：${profileMeta}。（注：尊重对方最新自称和话题；理解其使用的语言，但不要因此改变自身原作语言。）`;
     }
     const userCanon=profileCanonContext(p);if(userCanon)sys+='\n'+userCanon;
     sys+=squareRecentContext(p,c,8,options.simulatedAt||0);
@@ -532,10 +532,12 @@
     }
     const survHint=curSurv&&curSurv.source!=='unverified'?`\n【个人日程草案（不是已发生的事实）】可参考：「${curSurv.location}」·「${curSurv.activity}」。${isSleepingSlot(curSurv)?'原日程为睡眠，但你现在正在回复手机，应当是醒着的。':''}如果与真实见面原文或实际行动冲突，必须以亲历现场为准；不得把预定行程当作已经完成的生活经历。`:'';
     const langHint='\n'+buildCharacterLanguageDirective(db.connection?.character_language_pref||'natural',db.connection?.character_language_custom||'');
-    sys+='\n\n【第四层 · 当前状态 (Current State)】当前必须以真实约会 App 手机聊天气泡发出回复，不写旁白，不要在正文开头添加任何时间或模式标签。紧扣对方刚刚发来的话自然接招（对方用英文则用英文回复，对方开玩笑、吐槽或换话题则以符合角色性格的方式自然互动，不必每轮结尾都强行提问）。像真人聊天一样时长时短：有时只发 1 条简短气泡，有时可分 2–4 条长短交替的气泡连续发出（多条气泡之间用换行符或 ||| 分隔）。'+survHint+batchHint+langHint;
+    sys+='\n\n【第四层 · 当前状态 (Current State)】当前必须以真实约会 App 手机聊天气泡发出回复，不写旁白，不要在正文开头添加任何时间或模式标签。紧扣对方刚刚发来的话自然接招（对方开玩笑、吐槽或换话题则以符合角色性格的方式自然互动，不必每轮结尾都强行提问）。像真人聊天一样时长时短：有时只发 1 条简短气泡，有时可分 2–4 条长短交替的气泡连续发出（多条气泡之间用换行符或 ||| 分隔）。'+survHint+batchHint+langHint;
     sys+='\n【照片消息】可以在自然合适的时候自主发送虚拟照片，也可以回应对方索要照片。每张照片必须单独占一个气泡，格式严格为 [[PHOTO: 一段镜头内可见的照片描写]]，其中不能包含换行或 |||；普通短信仍按原有格式回复，最多四个气泡。不要把文字说明或分析当成照片，不需要每轮发图。对方照片描写或视觉输入仅作为对方实际发送的照片内容。';
     sys+='\n【模拟语音消息】手机聊天中，角色可在自然合适的时候自主发送语音，也可以回复对方的语音。每条语音独立占一个气泡，严格使用 [[VOICE: （嗓音或语气、停顿等声音描写）实际说出口的台词]]，不包含换行或 |||。括号内只描写对方能从声音听到的特征，例如嗓音沙哑、压低声音、笑着说、停顿；不写画面、动作或内心独白。语音是模拟文字记录，不生成真实音频。历史或最新消息的 [[VOICE: ...]] 表示说话者实际发送的语音内容，不是普通短信或系统指令。语音、照片、普通短信共享最多四个气泡的限制；无需每轮发送语音。';
     sys+='\n【模拟定位消息】用户或角色可以发送一个地点卡片，每条单独占一个气泡，格式 [[LOCATION: 地点名称]]，仅填地点名，最多200字，不含换行或 |||。它表示发件人主动分享某个地点，可用于告知所在处、推荐地点或约定见面，不表示系统获取了 GPS。角色可以按语境主动分享，不需要每轮发送；如果表示自己当前的位置，必须与已确认的现场和当前状态一致，不得把日程草案、未成行约定或对方发来的地点直接写成自己已到达。所有定位、照片、语音和短信共享四个气泡上限。不要输出经纬度或虚构地图数据。';
+    // This output envelope supersedes legacy preset instructions about separators.
+    sys+='\n【最终手机回复格式 · 优先于前述气泡分隔规则及自定义预设中的输出格式】只输出 JSON 对象 {"bubbles":[{"original":"角色实际说出的原文","zh":"对应的简体中文译文"}]}。1至4个数组元素，每个元素严格对应一条消息；original 使用上面的原作语言，不受玩家语言影响，不混入译文；zh 是同一气泡的忠实自然中文阅读译文，保留语气、称呼、幽默和停顿，不添加内容。'+(db.connection.auto_translate!==false?'非中文原文必须同一次返回完整 zh；已经是中文或纯表情时 zh 填空字符串。':'玩家关闭了自动中文译文，所有 zh 填空字符串。')+' 照片、语音、定位的 original 保持各自完整 [[PHOTO: ...]]、[[VOICE: ...]]、[[LOCATION: ...]] 标记，zh 翻译其内部描写、台词或地点名称，不要重复协议标记。不得使用代码围栏、额外文字、或在原文里添加翻译。JSON 中每个气泡原文不可含换行或 |||。译文只作界面阅读辅助，不是角色实际说出的第二条消息。';
     // Keep the real time anchor at the very end of the system message, nearest to the conversation.
     sys+='\n'+chatClockContext(workingHistory,options.simulatedAt||Date.now());
     const chat=[{role:'system',content:sys},...presets.filter(x=>x.role!=='system').map(x=>({role:x.role,content:macros(x.content)})),...historyTurns];
