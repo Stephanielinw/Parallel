@@ -34,15 +34,16 @@ const initialSurv={byDate:{'2026-11-22':{
     {id:'slot_meeting_shift_'+meetingId+'_591',start:'09:51',end:'23:59',location:'宿舍外廊露台',status:'见面后安排待定',activity:'刚结束见面，尚未确认离开当前地点',scene:'角色仍在露台',source:'meeting_shift',meeting_id:meetingId}
   ]
 }}};
-function makeEngine(failOnce=false){
+function makeEngine(failOnce=false,beforeReply){
   const calls=[],storage=new Map(),win={};let attempted=0;
   const fetchMock=async(url,opts)=>{
     const data=JSON.parse(opts.body),system=data.messages.find(x=>x.role==='system')?.content||'';
     if(!system.includes('你是角色个人日程规划器'))throw Error('Unexpected model call: '+system.slice(0,120));
     calls.push(data);attempted++;
-    let content=JSON.stringify({slots:[
+    if(beforeReply)await beforeReply();
+    let content=JSON.stringify({elapsed:[{start:'10:10',end:'11:00',location:'营地',status:'整理',activity:'整理物资',scene:'Carlos安静整理自己的物资。'},{start:'10:20',end:'10:40',location:'街角',status:'约会',activity:'与 Lin 一起喝咖啡',scene:'两人聊天。'}],slots:[
       {start:'13:05',end:'18:00',location:'U.B.C.S.训练区',status:'返回工作',activity:'结束休息准备训练',scene:'Carlos回到自己的工作与队友之间。'},
-      {start:'18:00',end:'23:59',location:'营地休息区',status:'休息整理',activity:'与同伴吃饭整理装备',scene:'他处理完今天的工作，回住处休整。'}
+      {start:'18:00',end:'23:59',execute:true,location:'营地休息区',status:'休息整理',activity:'与同伴吃饭整理装备',scene:'他处理完今天的工作，回住处休整。'}
     ]});
     if(failOnce&&attempted===1)content='{"slots":['; // HTTP 200 but invalid JSON
     return {ok:true,status:200,json:async()=>({choices:[{message:{role:'assistant',content},finish_reason:'stop'}]})};
@@ -79,6 +80,7 @@ function makeEngine(failOnce=false){
   assert(prompt.includes('13:05'),'recovery uses current wall clock, not old 09:51 time');
   assert.equal(actual.current.location,'U.B.C.S.训练区');
   assert.equal(actual.current.is_planned,true,'forecast clearly labeled rather than confirmed movement');
+  const simulated=actual.unlockedSlots.filter(s=>s.source==='life_simulation');assert.equal(simulated.length,1);assert.equal(simulated[0].activity,'整理物资');assert.equal(simulated[0].is_simulated,true);
   assert(actual.unlockedSlots.some(x=>x.source==='meeting'&&x.location==='宿舍外廊露台'),'historic meeting still present');
   const orig=JSON.parse(a.engine.exportData()).data;
   assert.equal(orig.messages.length,messages.length);
@@ -95,7 +97,13 @@ function makeEngine(failOnce=false){
   now=Date.parse('2026-11-22T13:26:00-08:00');
   await a.engine.request('/surveillance',pair);
   assert.equal(a.calls.length,2,'new SMS after cooldown updates remaining itinerary');
+  assert.equal(JSON.parse(a.engine.exportData()).data.surveillance[key].byDate['2026-11-22'].slots.filter(s=>s.source==='life_simulation').length,1,'same elapsed window not regenerated');
   assert(JSON.stringify(a.calls[1].messages).includes('晚上如果要加班'),'new chat included in replan');
+  now=Date.parse('2026-11-22T18:10:00-08:00');
+  const executed=await a.engine.request('/surveillance',pair);
+  assert.equal(executed.current.source,'life_simulation');assert.equal(executed.current.is_simulated,true);assert.equal(a.calls.length,2,'executing accepted plan does not call the model again');
+  await a.engine.request('/settings',{life_daily_limit:2});
+  await a.engine.request('/surveillance',{...pair,refresh:true});assert.equal(a.calls.length,2,'explicit refresh still respects shared budget');
   // A provider failure should not be mistaken for a completed replan, nor
   // should repeated modal opens immediately burn tokens.
   now=Date.parse('2026-11-22T13:05:00-08:00');
@@ -113,6 +121,12 @@ function makeEngine(failOnce=false){
   assert.equal(recovered.current.is_planned,true);
   assert.equal(recovered.current.location,'U.B.C.S.训练区');
   assert(!recovered.bgError,'successful replan clears its background error');
+  now=Date.parse('2026-11-22T23:50:00-08:00');
+  const delayed=makeEngine(false,()=>{now=Date.parse('2026-11-23T00:05:00-08:00');});
+  await delayed.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
+  await delayed.engine.request('/surveillance',pair);
+  const old=JSON.parse(delayed.engine.exportData()).data.surveillance[key].byDate['2026-11-22'];
+  assert(!old.slots.some(s=>String(s.id).startsWith('slot_replanned_')),'a result from yesterday must not rewrite yesterday after rollover');
   assert(ui.includes('当前动态')&&ui.includes('今日足迹')&&!ui.includes('尚未现场确认')&&!ui.includes('当前地点未确认 · 请先在聊天中约定'),'daily surveillance uses clean presentation');
   assert(ui.includes('!cur.is_planned&&!cur.is_unconfirmed'),'unconfirmed location still cannot offer a direct meeting action');
   console.log('Post-meeting surveillance: old stuck save recovers, scene+SMS grounding, cooldown/retry, independent schedule, safe archive and simplified daily display passed.');

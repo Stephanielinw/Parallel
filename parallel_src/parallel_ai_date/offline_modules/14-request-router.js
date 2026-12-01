@@ -188,6 +188,8 @@
         if('demo_enabled' in data)s.demo_enabled=Boolean(data.demo_enabled);
         if('proactive_mode' in data&&['off','daily','active'].includes(data.proactive_mode))s.proactive_mode=data.proactive_mode;
         if('auto_translate' in data)s.auto_translate=Boolean(data.auto_translate);
+        if('life_daily_limit' in data){if(![1,2,4,8,16].includes(data.life_daily_limit))bodyErr('独立生活额度必须为 1、2、4、8 或 16');s.life_daily_limit=data.life_daily_limit;}
+        if('life_auto_enabled' in data)s.life_auto_enabled=data.life_auto_enabled===true;
         if('character_language_pref' in data&&['natural','zh','en','custom'].includes(data.character_language_pref))s.character_language_pref=data.character_language_pref;
         if('character_language_custom' in data)s.character_language_custom=String(data.character_language_custom||'').trim().slice(0,40);
         if('base_url' in data){const v=String(data.base_url||'').trim();if(v&&!/^https?:\/\//.test(v))bodyErr('API Base URL 格式不正确');if(/^http:\/\//.test(v)&&!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(?:\/|$)/.test(v))bodyErr('远程 API 必须使用 HTTPS');s.base_url=v.replace(/\/+$/,'')}
@@ -551,11 +553,22 @@
         }
         bodyErr('未知任务操作：'+act);
       }
+      case '/surveillance-life-tick':{
+        const p=getP(data.profileId);if(data.allow!==true||pub().mode!=='live')return {changed:false};
+        const now=Date.now();let changed=false;
+        const eligible=Object.values(db.relations).filter(r=>r.profile_id===p.id&&r.status==='matched'&&r.mode==='chat'&&!characterFrozen(p.id,r.character_id)&&!currentVoiceCall(p.id,r.character_id));
+        for(const r of eligible){const c=byId.get(r.character_id),rec=c&&db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[localDateStr(now)];if(rec&&advanceSurveillanceLife(p,c,rec,now))changed=true;}
+        if(changed)save();
+        if(db.connection.life_auto_enabled!==true||lifeRequestCount(now)>=lifeRequestLimit())return {changed};
+        const candidate=eligible.find(r=>{const q=queueInfo(p.id,r.character_id);if(q.count||q.status==='inflight'||q.paused)return false;const rec=db.surveillance?.[pairKey(p.id,r.character_id)]?.byDate?.[localDateStr(now)];return !rec||rec.engine!=='live'&&!(rec.life_attempts||[]).length;});
+        if(candidate){const c=byId.get(candidate.character_id);if(c){await ensureLiveSurveillance(p,c,false,localDateStr(now));changed=true;}}
+        return {changed};
+      }
       case '/surveillance':{
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
-        await ensureLiveSurveillance(p,c,Boolean(data.refresh),reqDate);
+        if(data.readOnly!==true)await ensureLiveSurveillance(p,c,Boolean(data.refresh),reqDate);
         save();
         return buildSurveillancePayload(p,c,reqDate);
       }

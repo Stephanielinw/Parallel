@@ -42,12 +42,14 @@ const browserRoutes=new Set([...read('parallel_src/parallel_ai_date/offline_modu
 const pythonRoutes=new Set([...read('parallel_src/parallel_ai_date/server.py').matchAll(routeRegexPY)].map(x=>x[1]));
 // M13: intentional browser/portable-only capability, like photo storage and episode archive.
 // The shared UI must explicitly gate the legacy Python shell; this is not a parity bypass.
-const browserOnly=['character-freeze','character-freeze-tick','character-remote','character-remote-tick','chat-photo-read','chat-photos','discover-progress','discover-session','episode-archive-tick','square','square-action','square-home','square-photo-read','square-read','sticker-pack','stickers','voice-call-end','voice-call-speak','voice-call-start','world-anomalies','world-anomaly'];
+const browserOnly=['character-freeze','character-freeze-tick','character-remote','character-remote-tick','chat-photo-read','chat-photos','discover-progress','discover-session','episode-archive-tick','square','square-action','square-home','square-photo-read','square-read','sticker-pack','stickers','surveillance-life-tick','voice-call-end','voice-call-speak','voice-call-start','world-anomalies','world-anomaly'];
 assert.deepEqual([...browserRoutes].filter(x=>!pythonRoutes.has(x)).sort(),browserOnly,'unexpected browser-only route: investigate feature drift');
 assert.deepEqual([...pythonRoutes].filter(x=>!browserRoutes.has(x)).sort(),[],'unexpected Python-only route: investigate fork');
 assert(staticApp.includes("if(!globalThis.ParallelOffline)return toast('当前版本暂不支持模拟电话，请使用网页版')"),'Legacy Python must not call browser-only voice call routes');
 assert(staticApp.includes("if(!globalThis.ParallelOffline||state.chatMode!=='chat'||!state.threadId)return toast('请在网页版手机聊天模式发送表情包')"),'Legacy Python must not call browser-only sticker routes');
 assert(staticApp.includes("if(!globalThis.ParallelOffline||!activeProfile())return toast('请先创建 Profile')"),'Legacy Python must not call browser-only world routes');
+assert(staticApp.includes('!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy'),'Legacy Python must not call browser-only life tick');
+assert(staticApp.includes('isToday&&globalThis.ParallelOffline?`<details class="surv-life-settings">'),'Legacy Python must not show browser-only life controls');
 // Square requires the browser ledger and the same-request text sidecar. The legacy Python runtime explicitly hides its tab.
 assert(staticApp.includes("globalThis.ParallelOffline?[{id:'square'"),'Python must not expose unsupported Square navigation');
 assert(staticApp.includes("if(!globalThis.ParallelOffline)return toast('广场主页目前在网页版和单 HTML 版可用')"),'Python must not call Square home routes');

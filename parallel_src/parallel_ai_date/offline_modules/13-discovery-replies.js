@@ -278,7 +278,7 @@
       if(opening&&!['accept','decline'].includes(response.action)||!opening&&!['speak','hangup'].includes(response.action))throw Error('通话状态与模型返回不一致');
       if(opening&&response.action==='decline')return {call:finishVoiceCall(session,'declined','对方未接听')};
       const rec=card.call_record;
-      if(opening){rec.connected_at=stamp();rec.status='connected';}
+      if(opening){rec.connected_at=stamp();rec.status='connected';interruptSurveillanceLifeForCall(p,c,Date.parse(rec.connected_at));}
       if(response.location&&!isPendingMeetingPlace(response.location)&&!incompatibleCharacterSlot(c,{location:response.location}))rec.location=response.location;
       rec.activity=response.activity;rec.scene=response.scene;
       // A connected call is actual phone activity, but never a face-to-face visit.

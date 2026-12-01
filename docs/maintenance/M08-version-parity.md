@@ -64,3 +64,7 @@ M08 的目标是让**分叉可见、共享源码不再漂移、当前已知的�
 ## 表情包扩展（2026-11-30）
 
 `stickers` 与 `sticker-pack` 是明确的浏览器 / 单 HTML 专属接口。旧 Python UI 在入口处拦截，不假装支持同一套存储。M08 继续精确检查全部路由差异，不关闭检查；内置七张贴纸及封面纳入统一的 portable bootstrap，并检查 canonical / public / dist PNG 字节一致性。M09 将这些 PNG 纳入发布清单及缓存版本计算。自定义系列按 Profile 保存在浏览器备份中。
+
+### ALIGN-08 browser/portable life scheduling
+
+`/surveillance-life-tick` is intentionally browser/portable-only: it relies on the existing local per-role surveillance ledger, durable budget receipts, freeze epochs and frontend foreground lifecycle. The shared app checks `ParallelOffline` before invoking it or displaying life settings. Legacy Python retains its existing surveillance behavior; no SQLite data is migrated. This exception is covered by M08 route parity and the independent life regression.

@@ -1872,6 +1872,12 @@ async function tickCharacterFreezes(){
   }catch{}finally{freezeTickBusy=false;}
 }
 setInterval(()=>{void tickCharacterFreezes();},5000);
+let lifeTickBusy=false;
+async function tickSurveillanceLife(){
+  if(lifeTickBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy||state.flushBusy||state.proactiveBusy||state.revealingBubbles||recoveryBusy)return;
+  lifeTickBusy=true;const pid=state.activeId;try{await api('/surveillance-life-tick',{profileId:pid,allow:true});const date=$('surv-date-input');if(state.activeId===pid&&date?.value===localDateStr()&&document.activeElement!==date)await openSurveillanceModal(false,date.value,true);}catch{}finally{lifeTickBusy=false;}
+}
+setInterval(()=>{void tickSurveillanceLife();},60000);
 function openCharacterHubModal(editingNick=false){
   const thread=state.threads.find(x=>x.character.id===state.threadId);
   if(!thread)return;
@@ -1951,14 +1957,15 @@ async function saveCharacterNickname(nickValue){
     toast(clean?`已将备注修改为「${clean}」`:`已恢复显示原名「${thread.character.name}」`);
   }catch(e){toast('修改备注失败：'+e.message)}
 }
-async function openSurveillanceModal(forceRefresh=false,selectedDate=''){
+async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly=false){
   const thread=state.threads.find(x=>x.character.id===state.threadId);
   if(!thread||!state.activeId)return;
   const c=thread.character;
   const dName=displayName(c);
   const pid=state.activeId,scope=beginPairModalRequest(pid,c.id);
   try{
-    const data=await api('/surveillance',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh)});
+    const settingsOpen=readOnly&&document.querySelector('.surv-life-settings')?.open,scrollTop=readOnly?document.querySelector('#modal-root .modal')?.scrollTop||0:0;
+    const data=await api('/surveillance',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh),readOnly:Boolean(readOnly)});
     if(!ownsPairModalRequest(scope))return;
     if(data.isToday!==false)state.surveillanceMap[typingPair(pid,c.id)]=data;
     if(forceRefresh&&data.apiError){
@@ -1983,9 +1990,10 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate=''){
             <input type="date" id="surv-date-input" class="modal-date-input" value="${esc(curDateVal)}" max="${esc(todayStr)}" aria-label="选择监控日期">
           </div>
           ${!isToday?`<button type="button" class="btn soft tiny-btn" data-action="select-surv-date" data-date="${esc(todayStr)}">回到今日</button>`:''}
-          ${state.settings?.mode==='live'?`<button type="button" class="btn soft tiny-btn" data-action="refresh-surveillance" data-date="${esc(curDateVal)}">${I('refresh')} 同步</button>`:''}
+          ${state.settings?.mode==='live'&&isToday?`<button type="button" class="btn soft tiny-btn" data-action="refresh-surveillance" data-date="${esc(curDateVal)}">${I('refresh')} ${globalThis.ParallelOffline?'重新规划（消耗额度）':'同步'}</button>`:''}
         </div>
       </div>
+      ${isToday&&globalThis.ParallelOffline?`<details class="surv-life-settings"><summary>独立生活设置 · 最近24小时 ${Number(data.lifeUsed||0)}/${Number(data.lifeDailyLimit||4)} 次</summary><p class="caption">开启后，网页在前台时自动为匹配角色安排生活；查看既有记录不重复请求，失败仍占额度。</p><div class="row">${[1,2,4,8,16].map(n=>`<button type="button" class="btn soft tiny-btn" data-action="surv-life-limit" data-limit="${n}" ${n===data.lifeDailyLimit?'disabled':''}>${n}</button>`).join('')}<button type="button" class="btn soft tiny-btn" data-action="surv-life-auto" data-enabled="${data.lifeAuto?'false':'true'}">${data.lifeAuto?'暂停自动安排':'开启自动安排'}</button></div></details>`:''}
       ${data.bgError?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>上次自动生成监控未成功（${esc(data.bgError.error_code)}：${esc(data.bgError.title)}），当前展示已保留的有效日程。</span></div>`:''}
       ${isToday?`<div class="surv-live-card">
         <div class="surv-live-head">
@@ -2006,7 +2014,7 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate=''){
           <div class="surv-slot-top">
             <span class="surv-slot-time">${esc(s.start)}</span>
             <span class="surv-slot-loc">${I('map')}<span>${esc(s.location)}</span></span>
-            ${s.source==='meeting'?'<span class="surv-slot-tag">见面</span>':''}
+            ${s.source==='meeting'?'<span class="surv-slot-tag">见面</span>':s.is_simulated?'<span class="surv-slot-tag">独立生活</span>':s.is_planned?'<span class="surv-slot-tag">计划</span>':''}
           </div>
           <div class="surv-slot-act">${esc(s.activity)}</div>
           ${((!isToday||s.source==='meeting')&&s.scene)?`<div class="surv-slot-scene">${esc(s.scene)}</div>`:''}
@@ -2015,8 +2023,8 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate=''){
       `;
     modal(html,`<button class="btn soft" data-action="open-char-hub">返回角色空间</button><button class="btn primary" data-action="close-modal">关闭监控</button>`);
     const mEl=document.querySelector('#modal-root .modal');
-    if(mEl)mEl.classList.add('modal-wide');
-  }catch(e){if(ownsPairModalRequest(scope))toast('读取实时监控失败：'+e.message)}
+    if(mEl){mEl.classList.add('modal-wide');if(readOnly){mEl.scrollTop=scrollTop;const settings=mEl.querySelector('.surv-life-settings');if(settings)settings.open=Boolean(settingsOpen);}}
+  }catch(e){if(!readOnly&&ownsPairModalRequest(scope))toast('读取实时监控失败：'+e.message)}
 }
 async function openDiaryModal(selectedDate='',forceRefresh=false){
   const thread=state.threads.find(x=>x.character.id===state.threadId);
@@ -3785,6 +3793,7 @@ if(a==='open-date-picker'){
 }
 if(a==='open-surveillance')return openSurveillanceModal(false,'');
 if(a==='refresh-surveillance')return openSurveillanceModal(true,el.dataset.date||'');
+    if(a==='surv-life-limit'||a==='surv-life-auto'){try{const result=await api('/settings',a==='surv-life-limit'?{life_daily_limit:Number(el.dataset.limit)}:{life_auto_enabled:el.dataset.enabled==='true'});state.settings=result.settings;return openSurveillanceModal(false);}catch(e){toast(e.message);return;}}
 if(a==='select-surv-date')return openSurveillanceModal(false,el.dataset.date||'');
 if(a==='open-diary')return openDiaryModal('',false);
 if(a==='refresh-diary')return openDiaryModal(el.dataset.date||'',true);
