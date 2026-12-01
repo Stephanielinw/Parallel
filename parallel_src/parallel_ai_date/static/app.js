@@ -1875,7 +1875,7 @@ setInterval(()=>{void tickCharacterFreezes();},5000);
 let lifeTickBusy=false;
 async function tickSurveillanceLife(){
   if(lifeTickBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy||state.flushBusy||state.proactiveBusy||state.revealingBubbles||recoveryBusy)return;
-  lifeTickBusy=true;try{await api('/surveillance-life-tick',{profileId:state.activeId,allow:true});}catch{}finally{lifeTickBusy=false;}
+  lifeTickBusy=true;const pid=state.activeId;try{await api('/surveillance-life-tick',{profileId:pid,allow:true});const date=$('surv-date-input');if(state.activeId===pid&&date?.value===localDateStr()&&document.activeElement!==date)await openSurveillanceModal(false,date.value,true);}catch{}finally{lifeTickBusy=false;}
 }
 setInterval(()=>{void tickSurveillanceLife();},60000);
 function openCharacterHubModal(editingNick=false){
@@ -1957,14 +1957,15 @@ async function saveCharacterNickname(nickValue){
     toast(clean?`已将备注修改为「${clean}」`:`已恢复显示原名「${thread.character.name}」`);
   }catch(e){toast('修改备注失败：'+e.message)}
 }
-async function openSurveillanceModal(forceRefresh=false,selectedDate=''){
+async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly=false){
   const thread=state.threads.find(x=>x.character.id===state.threadId);
   if(!thread||!state.activeId)return;
   const c=thread.character;
   const dName=displayName(c);
   const pid=state.activeId,scope=beginPairModalRequest(pid,c.id);
   try{
-    const data=await api('/surveillance',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh)});
+    const settingsOpen=readOnly&&document.querySelector('.surv-life-settings')?.open,scrollTop=readOnly?document.querySelector('#modal-root .modal')?.scrollTop||0:0;
+    const data=await api('/surveillance',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh),readOnly:Boolean(readOnly)});
     if(!ownsPairModalRequest(scope))return;
     if(data.isToday!==false)state.surveillanceMap[typingPair(pid,c.id)]=data;
     if(forceRefresh&&data.apiError){
@@ -2022,8 +2023,8 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate=''){
       `;
     modal(html,`<button class="btn soft" data-action="open-char-hub">返回角色空间</button><button class="btn primary" data-action="close-modal">关闭监控</button>`);
     const mEl=document.querySelector('#modal-root .modal');
-    if(mEl)mEl.classList.add('modal-wide');
-  }catch(e){if(ownsPairModalRequest(scope))toast('读取实时监控失败：'+e.message)}
+    if(mEl){mEl.classList.add('modal-wide');if(readOnly){mEl.scrollTop=scrollTop;const settings=mEl.querySelector('.surv-life-settings');if(settings)settings.open=Boolean(settingsOpen);}}
+  }catch(e){if(!readOnly&&ownsPairModalRequest(scope))toast('读取实时监控失败：'+e.message)}
 }
 async function openDiaryModal(selectedDate='',forceRefresh=false){
   const thread=state.threads.find(x=>x.character.id===state.threadId);

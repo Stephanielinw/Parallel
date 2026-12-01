@@ -322,13 +322,28 @@
       const callConflict=messagesOf(p.id,c.id).some(m=>{const call=m.call_record;if(!call?.connected_at)return false;const a=Date.parse(call.connected_at),b=Date.parse(call.ended_at||'')||at;return a<b&&a<at&&localDateStr(a)<=rec.date&&localDateStr(b)>=rec.date&&start<(localDateStr(b)>rec.date?1439:hhmmToMin(fmtHHMM(b)))&&end>(localDateStr(a)<rec.date?0:hhmmToMin(fmtHHMM(a)));});
       const next={...slot};delete next.simulation_plan_at;delete next.simulation_epoch;changed=true;
       if(start<floor||end<=start||slot.simulation_epoch!==freezeEpoch(p.id,c.id)||occupied||callConflict||!personalSimulationRow(p,c,slot))return next;
+      delete next.meeting_id;
       const executed={...next,source:'life_simulation',is_planned:false,is_unconfirmed:false,is_simulated:true,simulation_at:stamp(),simulation_receipt:'plan_'+slot.id};
       accepted.push(executed);return executed;
     });
     if(changed)rec.updated_at=stamp();return changed;
   }
+  // Replanning may change the future, but must preserve every elapsed part.
+  function elapsedLifeRows(rows,minute){
+    return rows.flatMap(s=>s.source!=='life_simulation'?[s]:hhmmToMin(s.start)<minute?[hhmmToMin(s.end)>minute?{...s,end:minToHHMM(minute)}:s]:[]);
+  }
+  function interruptSurveillanceLifeForCall(p,c,at=Date.now()){
+    const rec=db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[localDateStr(at)];
+    if(!rec)return;
+    const minute=hhmmToMin(fmtHHMM(at));
+    rec.slots=rec.slots.flatMap(s=>{
+      if(s.source!=='life_simulation'||hhmmToMin(s.start)>minute||hhmmToMin(s.end)<=minute)return [s];
+      return hhmmToMin(s.start)<minute?[{...s,end:minToHHMM(minute),simulation_interrupted:true}]:[];
+    });
+    rec.updated_at=stamp();
+  }
   async function replanRemainingDayAfterMeeting(p,c,meetingRecord,fromMs=Date.parse(meetingRecord?.ended_at||'')){
-    if(characterFrozen(p.id,c.id))return null;
+    if(characterFrozen(p.id,c.id)||currentVoiceCall(p.id,c.id))return null;
     if(pub().mode!=='live'||!Number.isFinite(fromMs)||!meetingRecord?.id||!meetingRecord.entries?.some(m=>m.sender==='user'))return null;
     const originalFinish=Date.parse(meetingRecord.ended_at||'');
     if(!Number.isFinite(originalFinish))return null;
@@ -343,7 +358,7 @@
       if(rec.post_meeting_id!==meetingRecord.id||!rec.post_meeting_anchor){
         rec=anchorRemainingDayAfterMeeting(p,c,meetingRecord,originalFinish)||rec;
       }
-      const meetingId=rec.post_meeting_id,meetingAnchor=rec.post_meeting_anchor;
+      const meetingId=rec.post_meeting_id,meetingAnchor=rec.post_meeting_anchor,epoch=freezeEpoch(p.id,c.id),remoteRevision=relation(p.id,c.id)?.remote?.revision||0;
       const minute=hhmmToMin(fmtHHMM(anchor)),last=1439;
       if(minute>=last-2)return rec;
       const isDelayed=anchor-originalFinish>=10*60000;
@@ -369,6 +384,7 @@
           String(m.text||'').replace(/\s+/g,' ').slice(0,260)).join('\n');
       const digest=String(meetingRecord.ai_summary||meetingRecord.summary||'').slice(0,600);
       if(!await reserveLifeRequest(rec))return rec;
+      if(characterFrozen(p.id,c.id)||currentVoiceCall(p.id,c.id)||freezeEpoch(p.id,c.id)!==epoch||relation(p.id,c.id)?.mode==='meeting'||rec.post_meeting_id!==meetingId)return rec;
       rec.post_meeting_attempted_at=stamp();
       try{
         const rules='你是角色个人日程规划器。按照已经发生的面对面见面、之后的手机聊天，以及角色独立的工作与生活，重排今天剩下尚未发生的日程。'+
@@ -391,7 +407,7 @@
         if(!rows.length)throw Error('见面后日程生成未提供有效时间段');
         // Ignore obsolete replies if a new meeting began while the model was busy.
         const fresh=getOrInitSurveillance(p,c,localDateStr(anchor));
-        if(fresh!==rec||characterFrozen(p.id,c.id)||relation(p.id,c.id)?.mode==='meeting'||localDateStr(anchor)!==localDateStr()||
+        if(fresh!==rec||characterFrozen(p.id,c.id)||currentVoiceCall(p.id,c.id)||freezeEpoch(p.id,c.id)!==epoch||(relation(p.id,c.id)?.remote?.revision||0)!==remoteRevision||relation(p.id,c.id)?.mode==='meeting'||localDateStr(anchor)!==localDateStr()||
           rec.post_meeting_id!==meetingId||rec.post_meeting_anchor!==meetingAnchor)return rec;
         let cursor=settleEnd;
         const planned=[];
@@ -424,7 +440,7 @@
         }];
         // Keep actual chat-derived locations authoritative even if the future
         // planner generated an incompatible location for the same minute.
-        const confirmed=rec.slots.filter(x=>['chat_update','meeting','life_simulation'].includes(x.source));
+        const confirmed=elapsedLifeRows(rec.slots.filter(x=>['chat_update','meeting','life_simulation'].includes(x.source)),minute);
         const elapsed=canCatchUp?acceptSimulatedElapsed(p,c,rec,result.elapsed,elapsedFrom,minute,'meeting_'+meetingId):[];
         rec.slots=overlayActualSlots(overlayActualSlots(rec.slots,[...elapsed,...settle,...planned]),confirmed);
         if(canCatchUp)rec.post_meeting_simulated_at=stamp();
@@ -629,7 +645,7 @@
     if(pub().mode!=='live'||dStr!==today)return rec;
     if(advanceSurveillanceLife(p,c,rec))save();
     // Live meeting truth wins; re-generating a fake day while together is counterproductive.
-    if(dStr===today&&relation(p.id,c.id)?.mode==='meeting')return rec;
+    if(dStr===today&&(relation(p.id,c.id)?.mode==='meeting'||currentVoiceCall(p.id,c.id)))return rec;
     if(dStr===today&&rec.post_meeting_anchor&&rec.post_meeting_id){
       // Earlier versions saved a full-day "just ended meeting" placeholder even
       // when the replan model failed. Upgrade those saves without touching scenes.
@@ -654,7 +670,7 @@
     if(rec.engine==='live'&&!forceRefresh)return rec;
     if(!await reserveLifeRequest(rec))return rec;
     // Capture the current scene/ledger authority before a potentially slow model request.
-    const authority=()=>JSON.stringify([rec.live_override||null,rec.post_meeting_id||'',rec.post_meeting_anchor||'',relation(p.id,c.id)?.mode||'',relation(p.id,c.id)?.active_meeting_id||'',remoteContext(relation(p.id,c.id),Date.now())||'']);
+    const authority=()=>JSON.stringify([freezeEpoch(p.id,c.id),currentVoiceCall(p.id,c.id)?.id||'',rec.live_override||null,rec.post_meeting_id||'',rec.post_meeting_anchor||'',relation(p.id,c.id)?.mode||'',relation(p.id,c.id)?.active_meeting_id||'',remoteContext(relation(p.id,c.id),Date.now())||'']);
     const requestedAuthority=authority(),requestedAt=Date.now(),wasLive=rec.engine==='live';
     const catchUp=dStr===today&&!rec.life_simulated_at,catchFrom=simulationFloor(p,c,requestedAt),catchTo=hhmmToMin(fmtHHMM(requestedAt));
     try{
@@ -676,7 +692,7 @@
       if(Array.isArray(parsed?.slots)&&parsed.slots.length>=5){
         const cutoff=dStr===today?hhmmToMin(fmtHHMM(requestedAt)):1439;
         const elapsed=wasLive?rec.slots.flatMap(s=>hhmmToMin(s.start)<cutoff?[hhmmToMin(s.end)>cutoff?{...s,end:minToHHMM(cutoff)}:s]:[]):[];
-        const preserved=rec.slots.filter(s=>['meeting','chat_update','meeting_shift','life_simulation'].includes(s.source));
+        const preserved=elapsedLifeRows(rec.slots.filter(s=>['meeting','chat_update','meeting_shift','life_simulation'].includes(s.source)),cutoff);
         const aiSlots=parsed.slots.slice(0,12).map((s,i)=>markLifePlan(p,c,{
           id:`slot_ai_${i+1}`,
           start:/^\d{2}:\d{2}$/.test(String(s.start||''))?String(s.start):'08:00',

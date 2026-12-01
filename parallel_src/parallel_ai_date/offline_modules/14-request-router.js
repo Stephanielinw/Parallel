@@ -568,7 +568,7 @@
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
-        await ensureLiveSurveillance(p,c,Boolean(data.refresh),reqDate);
+        if(data.readOnly!==true)await ensureLiveSurveillance(p,c,Boolean(data.refresh),reqDate);
         save();
         return buildSurveillancePayload(p,c,reqDate);
       }
