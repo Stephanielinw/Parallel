@@ -24,6 +24,8 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  responses.push({bubbles:[{original:'I can still text you.',zh:'我仍然可以和你发消息。'}]});
  result=await e.request('/chat-flush',{...payload,force:true});assert(result.replies.some(x=>x.text==='I can still text you.'),JSON.stringify(result));assert.equal(calls.length,2);
  const backup=e.exportData();e=engine();e.importData(backup);assert.equal(remote().enabled,true);assert.equal((await tick()).sent.length,0);
+ // Portable backups deliberately exclude credentials; reconnect the synthetic provider after import.
+ await e.request('/settings',{base_url:'https://example.com/v1',api_key:'fake-key',model:'mock',auto_translate:true});
  await e.request('/character-freeze',{...payload,frozen:true});assert.equal(remote().enabled,true);await e.request('/character-freeze',{...payload,frozen:false});assert.equal(remote().enabled,true);
  await e.request('/character-remote',{...payload,enabled:false});
  responses.push({reason:'外派工作已结束',original:'I am back in town.',zh:'我回城了。'});
