@@ -76,6 +76,8 @@ const response=(action,original,zh='')=>({action,original,zh,location:'公寓',a
  const restored=await e.request('/thread?profileId='+pid+'&characterId='+encodeURIComponent(cid));
  assert.equal(restored.messages.find(m=>m.call_record?.id===id).call_record.entries[2].original,'(laughs) Dinner tomorrow?');
  assert.equal(restored.surveillance.current.isCallLive,undefined);
+ // Backup deliberately excludes API credentials; reconfigure the mock after restore.
+ await e.request('/settings',{base_url:'https://example.com/v1',api_key:'fake-key',model:'mock',auto_translate:true});
  const videoId='video_test_one',videoResponse=(action,original,zh,visual)=>({...response(action,original,zh),visual});
  responses.push(videoResponse('accept','(softly) Hey.','（轻声）嘿。','他坐在沙发上，朝镜头微笑。'));
  const video=await e.request('/voice-call-start',{...payload,callId:videoId,kind:'video'});
