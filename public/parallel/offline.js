@@ -1043,16 +1043,53 @@
       return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
     }catch{return ''}
   };
-  const computePersonaDelay=(c,msgText='')=>{
-    const txt=String(msgText||'');
-    if(/到了|在门口|出来|急|快回|见一面|你在哪|抬头|等你/.test(txt)){
-      return {delayMinutes:3,reason:'感知到你可能有急事或已在附近，很快拿起手机'};
-    }
-    let h=0;const seed=(c?.id||'')+new Date().toISOString().slice(0,13);
-    for(const ch of seed)h=(Math.imul(31,h)+ch.charCodeAt(0))|0;
-    const base=12+((h>>>0)%24); // 12 to 35 minutes
-    return {delayMinutes:base,reason:`日常模式 · ${c?.name||'对方'}正在忙手头的事，预计 ${fmtHHMM(Date.now()+base*60000)} 左右看手机并统一回复`};
+  // Pure local pacing. Only committed independent-life rows can impose an activity wait.
+  const paceActivityKind=text=>{
+    if(/睡觉|睡眠|熟睡|\bsleep\b|\basleep\b/i.test(text))return 'sleep';
+    if(/开会|会议|上课|手术|驾驶|开车|\bmeeting\b|\bclass\b|\bdriv(?:e|ing)\b|\btravel\b|途中/i.test(text))return 'occupied';
+    if(/工作|学习|办公|\bwork\b|\bstudy\b|\bpractice\b/i.test(text))return 'work';
+    if(/吃饭|购物|散步|\b(?:eat|walk|shop)\b/i.test(text))return 'errand';
+    if(/休息|空闲|阅读|咖啡|闲聊|\b(?:rest|read|drink|social)\b/i.test(text))return 'idle';
+    return 'unknown';
   };
+  function currentPaceActivity(pid,cid,at=Date.now()){
+    const day=localDateStr(at),minute=hhmmToMin(fmtHHMM(at));
+    const rows=db.surveillance?.[pairKey(pid,cid)]?.byDate?.[day]?.slots||[];
+    const slot=rows.filter(s=>s&&s.source==='life_simulation'&&s.is_simulated===true&&!s.is_planned&&!s.is_unconfirmed&&s.simulation_receipt&&
+      Number.isFinite(Date.parse(s.simulation_at))&&Date.parse(s.simulation_at)<=at&&
+      /^\d{2}:\d{2}$/.test(s.start||'')&&/^\d{2}:\d{2}$/.test(s.end||'')&&hhmmToMin(s.start)<=minute&&minute<hhmmToMin(s.end)).at(-1);
+    if(!slot)return {kind:'unknown',key:'unknown',until:0};
+    const kind=paceActivityKind([slot.status,slot.activity].join(' ')),d=new Date(at);
+    const end=hhmmToMin(slot.end);d.setHours(Math.floor(end/60),end%60,0,0);
+    return {kind,key:kind+':'+slot.id+':'+slot.end,until:d.getTime()};
+  }
+  const paceRange=(seed,min,max)=>{let h=0;for(const ch of seed)h=(Math.imul(31,h)+ch.charCodeAt(0))|0;return min+((h>>>0)%(max-min+1));};
+  const computePersonaDelay=(c,msgText='',p=null,at=Date.now(),activity=p?currentPaceActivity(p.id,c.id,at):{kind:'unknown',key:'unknown',until:0})=>{
+    const txt=String(msgText||''),urgent=/急事|紧急|快回|在门口|我到了|等你|urgent|emergency/i.test(txt);
+    const rows=p?messagesOf(p.id,c.id).filter(m=>m.mode==='chat'&&!m.recalled&&m.engine!=='recalled'&&!m.call_record&&Date.parse(m.created_at)<=at):[];
+    const lastUser=rows.filter(m=>m.sender==='user').at(-1),lastReply=rows.filter(m=>m.sender==='ai').at(-1);
+    const seed=(c?.id||'')+'|'+(lastUser?.id||txt+'|'+new Date(at).toISOString().slice(0,13))+'|'+activity.key;
+    let mins;
+    if(activity.kind==='sleep'||activity.kind==='occupied')mins=Math.max(1,Math.ceil((activity.until-at)/60000)+1);
+    else if(urgent)mins=paceRange(seed,1,3);
+    else if(activity.kind==='work')mins=paceRange(seed,20,90);
+    else if(activity.kind==='errand')mins=paceRange(seed,5,30);
+    else if(lastUser&&lastReply&&Date.parse(lastUser.created_at)>=Date.parse(lastReply.created_at)&&Date.parse(lastUser.created_at)-Date.parse(lastReply.created_at)<=180000)mins=paceRange(seed,1,3);
+    else if(activity.kind==='idle')mins=paceRange(seed,1,20);
+    else mins=paceRange(seed,5,35);
+    const label={idle:'空闲',work:'工作或学习',errand:'日常事务',sleep:'睡眠',occupied:'暂时不便看手机',unknown:'日常联系'}[activity.kind];
+    return {delayMinutes:mins,key:activity.key,reason:'日常模式 · '+label+' · 预计 '+fmtHHMM(at+mins*60000)+' 左右回复'};
+  };
+  function refreshQueuePace(p,c,q,at=Date.now()){
+    if(!q?.pending?.length||q.status==='inflight'||q.paused||q.blocked||q.userPaused||relation(p.id,c.id)?.hot_chat||q.paceMode==='hot')return false;
+    const activity=currentPaceActivity(p.id,c.id,at);
+    // Preserve legacy deadlines if there is no new trusted state; avoid rerolling on every timer.
+    if(q.paceActivityKey===activity.key||q.paceActivityKey===undefined&&activity.key==='unknown')return false;
+    const last=db.messages.find(m=>m.id===q.pending.at(-1)),sched=computePersonaDelay(c,last?.text||'',p,at,activity);
+    q.paceActivityKey=sched.key;q.delayMinutes=sched.delayMinutes;q.dueAt=at+sched.delayMinutes*60000;
+    q.targetTimeLabel=fmtHHMM(q.dueAt);q.scheduleReason=sched.reason;return true;
+  }
+  const proactiveActivityAllows=(p,c,at=Date.now())=>!['work','occupied','sleep'].includes(currentPaceActivity(p.id,c.id,at).kind);
   const TASK_LABELS={
     chat:'手机聊天回复',
     chat_flush:'手机聊天回复',
@@ -1338,7 +1375,8 @@
     }else{
       q.paceMode='daily';
       if(wasEmpty||!q.dueAt||q.dueAt<=now){
-        const sched=computePersonaDelay(c,msgText);
+        const profile=db.profiles.find(p=>p.id===pid),sched=computePersonaDelay(c,msgText,profile,now);
+        q.paceActivityKey=sched.key;
         q.delayMinutes=sched.delayMinutes;
         q.dueAt=now+sched.delayMinutes*60000;
         q.targetTimeLabel=fmtHHMM(q.dueAt);
@@ -1379,6 +1417,7 @@
     if((q.userPaused||ts?.userPaused)&&!retryOpts.manualResume){
       return {reply:null,replies:[],queued:true,paused:true,queue:queueInfo(p.id,c.id),taskState:ts};
     }
+    if(!force&&refreshQueuePace(p,c,q))save();
     if(!force&&(q.paused||ts?.status==='paused'||q.blocked||Date.now()<q.dueAt)){
       return {reply:null,replies:[],queued:true,paused:Boolean(q.paused||ts?.status==='paused'),queue:queueInfo(p.id,c.id),taskState:ts};
     }
@@ -1588,6 +1627,7 @@
         if(!c||r?.frozen_at||r?.status!=='matched'||r.mode!=='chat'||!q?.pending?.length||q.status==='inflight'||ts?.status==='inflight'||q.userPaused||ts?.userPaused)continue;
         const failed=Boolean(q.paused||q.blocked||ts?.status==='paused');
         const recoverable=Boolean(ts?.interrupted||ts?.last_error);
+        if(!failed&&refreshQueuePace(p,c,q,openedAt))save();
         const due=Number(q.dueAt||q.scheduledDueAt||ts?.scheduled_due_at||0);
         if(failed&&!recoverable)continue;
         if(manual&&!failed)continue;
@@ -1605,9 +1645,11 @@
     for(const [k,q] of Object.entries(db.queue)){
       if(!k.startsWith(p.id+'|'))continue;
       const cid=k.slice(p.id.length+1),ts=getTaskState(p.id,cid,'chat');
-      if(!q||!q.pending?.length||q.status==='inflight'||q.paused||q.userPaused||ts?.userPaused||ts?.status==='paused'||ts?.status==='inflight'||q.blocked||!q.dueAt||q.dueAt>now)continue;
+      if(!q||!q.pending?.length||q.status==='inflight'||q.paused||q.userPaused||ts?.userPaused||ts?.status==='paused'||ts?.status==='inflight'||q.blocked||!q.dueAt)continue;
       const c=byId.get(cid),r=relation(p.id,cid);
       if(!c||!r||r.frozen_at||r.status!=='matched'||r.mode!=='chat')continue;
+      if(refreshQueuePace(p,c,q,now))save();
+      if(q.dueAt>now)continue;
       jobs.push({p,c,force:false});
     }
     return runQueueBatch(jobs,p.id,activeCid,null,1);
@@ -5930,6 +5972,7 @@
   async function produceProactiveMessage(p,c,reason='idle',unresolvedMem=null,isBackground=true){
     if(currentVoiceCall(p.id,c.id))return {replies:[],skipped:'voice-call-active'};
     if(characterFrozen(p.id,c.id))return {replies:[],skipped:'character-frozen'};
+    if(isBackground&&!proactiveActivityAllows(p,c))return {replies:[],skipped:'role-busy'};
     const departurePlanId=pendingDeparturePlan(p.id,c.id);
     const farewellPlan=reason==='freeze_farewell'?relation(p.id,c.id)?.freeze_schedule:null;
     if(reason==='freeze_farewell'&&(!farewellPlan||!farewellPlan.farewell||farewellPlan.farewell_text))return {replies:[],skipped:'farewell-unavailable'};
@@ -5973,7 +6016,7 @@
     const currentRel=relation(p.id,c.id);
     if(!currentRel||characterFrozen(p.id,c.id)||epoch!==freezeEpoch(p.id,c.id)||currentRel.status!=='matched'||currentRel.mode!=='chat'||(farewellPlan&&currentRel.freeze_schedule?.id!==farewellPlan.id))
       return {replies:[],skipped:'relation-changed'};
-    if(isBackground&&proactiveQuietReason(latestRows,Date.now()))
+    if(isBackground&&(!proactiveActivityAllows(p,c,Date.now())||proactiveQuietReason(latestRows,Date.now())))
       return {replies:[],skipped:'quiet-hours'};
     if(proactiveTimeContradiction(splitChatBubbles(txt).join('\n'),Date.now())){
       // Rate-limit a bad provider completion; do not commit its impossible
@@ -6404,7 +6447,8 @@
             q.scheduleReason='热聊模式 · 停手 1 分钟后立即阅读并回复';
           }else{
             const lastMsg=db.messages.find(m=>m.id===q.pending[q.pending.length-1]);
-            const sched=computePersonaDelay(c,lastMsg?.text||'');
+            const sched=computePersonaDelay(c,lastMsg?.text||'',p,now);
+            q.paceActivityKey=sched.key;
             q.paceMode='daily';
             q.delayMinutes=sched.delayMinutes;
             q.dueAt=now+sched.delayMinutes*60000;
@@ -6443,6 +6487,7 @@
           if(q.status==='inflight'||q.paused||(trigger!=='manual'&&q.count>0))continue;
           const msgs=messagesOf(p.id,cid);
           if(proactiveQuietReason(msgs,now,trigger==='manual'))continue;
+          if(trigger!=='manual'&&!proactiveActivityAllows(p,getC(cid),now))continue;
           const lastMsg=msgs[msgs.length-1];
           const lastTs=lastMsg?Date.parse(lastMsg.created_at)||0:Date.parse(r.updated_at)||0;
           const lastProactive=db.proactiveLog[pairKey(p.id,cid)]||0;

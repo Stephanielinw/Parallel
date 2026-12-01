@@ -321,7 +321,8 @@
             q.scheduleReason='热聊模式 · 停手 1 分钟后立即阅读并回复';
           }else{
             const lastMsg=db.messages.find(m=>m.id===q.pending[q.pending.length-1]);
-            const sched=computePersonaDelay(c,lastMsg?.text||'');
+            const sched=computePersonaDelay(c,lastMsg?.text||'',p,now);
+            q.paceActivityKey=sched.key;
             q.paceMode='daily';
             q.delayMinutes=sched.delayMinutes;
             q.dueAt=now+sched.delayMinutes*60000;
@@ -360,6 +361,7 @@
           if(q.status==='inflight'||q.paused||(trigger!=='manual'&&q.count>0))continue;
           const msgs=messagesOf(p.id,cid);
           if(proactiveQuietReason(msgs,now,trigger==='manual'))continue;
+          if(trigger!=='manual'&&!proactiveActivityAllows(p,getC(cid),now))continue;
           const lastMsg=msgs[msgs.length-1];
           const lastTs=lastMsg?Date.parse(lastMsg.created_at)||0:Date.parse(r.updated_at)||0;
           const lastProactive=db.proactiveLog[pairKey(p.id,cid)]||0;
