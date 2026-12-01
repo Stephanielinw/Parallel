@@ -28,6 +28,30 @@
     if(changed.length)save();
     return changed;
   };
+  const remoteBusy=(p,c,r)=>{
+    const q=queueInfo(p.id,c.id);
+    return characterFrozen(p.id,c.id)||r.mode==='meeting'||!!currentVoiceCall(p.id,c.id)||q.status==='inflight'||!!q.count||!!getTaskState(p.id,c.id,'chat')?.inflight_token&&getTaskState(p.id,c.id,'chat')?.status==='inflight'||!!pairModelControllers.get(pairKey(p.id,c.id))?.size;
+  };
+  async function pumpRemoteEvent(p,c,r){
+    if(pub().mode!=='live'||remoteBusy(p,c,r)||!archiveStoredCurrent())return [];
+    const ticket=claimRemoteEvent(r);if(!ticket)return [];
+    save();
+    const epoch=freezeEpoch(p.id,c.id),before=messagesOf(p.id,c.id).at(-1)?.id||'';
+    const valid=()=>relation(p.id,c.id)===r&&r.status==='matched'&&r.mode==='chat'&&!characterFrozen(p.id,c.id)&&freezeEpoch(p.id,c.id)===epoch&&r.remote?.revision===ticket.revision&&r.remote.events.at(-1)?.id===ticket.id&&r.remote.events.at(-1)?.status==='attempted'&&!currentVoiceCall(p.id,c.id)&&(messagesOf(p.id,c.id).at(-1)?.id||'')===before&&archiveStoredCurrent();
+    try{
+      const instruction=remoteEventInstruction(r),messages=prompt(p,c,'chat',[],{entry_point:'remote_event'});
+      messages.push({role:'user',content:instruction});
+      const raw=await llm(messages,{profile:p,character:c,mode:'remote_event',entry_point:'remote_event',json_mode:true,omit_response_format:true,background:true});
+      if(!valid())return [];
+      const result=parseRemoteEvent(raw);
+      if(!recordRemoteEvent(r,ticket,result.reason,result.original))return [];
+      const replies=writeChatReplyRows(p,c,[{original:result.original,zh:result.zh}],'live');
+      // A model-authored announcement is actual SMS evidence; a proposed itinerary is not.
+      syncSurveillanceFromChat(p,c,[],result.original+' / '+result.zh,Date.now());
+      r.updated_at=stamp();
+      save();return replies;
+    }catch{return [];}
+  }
   async function request(path,data){
     const [route,qs='']=path.split('?'), params=new URLSearchParams(qs);data=data||{};
     const transitioned=applyScheduledFreezes();
@@ -63,6 +87,25 @@
         const c=getC(rel.character_id);rel.freeze_schedule.attempted_at=stamp();save();
         const result=await produceProactiveMessage(p,c,'freeze_farewell',null,true);
         return {transitioned:[...transitioned,...applyScheduledFreezes()],sent:result.replies?.length?[{characterId:c.id,characterName:c.name,replies:result.replies}]:[]};
+      }
+      case '/character-remote':{
+        const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
+        if(remoteBusy(p,c,r)||!archiveStoredCurrent())bodyErr('请先完成当前互动或解除冻结，再切换仅限线上状态');
+        if(data.retry===true){
+          const e=r.remote?.events?.at(-1);if(e?.status!=='attempted')bodyErr('没有待重试的生活事件');e.status='pending';
+        }else if(!switchRemote(r,data.enabled,uid(),Date.now()))bodyErr('仅限线上状态未改变');
+        r.updated_at=stamp();save();return {ok:true,relation:r,character:char(c,p.id)};
+      }
+      case '/character-remote-tick':{
+        const p=getP(data.profileId);
+        if(data.allow!==true||pub().mode!=='live')return {sent:[]};
+        for(const r of Object.values(db.relations)){
+          if(r.profile_id!==p.id||r.status!=='matched'||r.remote?.events?.at(-1)?.status!=='pending')continue;
+          const c=byId.get(r.character_id);if(!c||remoteBusy(p,c,r))continue;
+          const replies=await pumpRemoteEvent(p,c,r);
+          return {sent:replies.length?[{characterId:c.id,characterName:c.name,replies}]:[],changed:true};
+        }
+        return {sent:[]};
       }
       case '/character-freeze':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
@@ -641,6 +684,7 @@
       case '/mode':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id),m=data.mode;
         if(!['chat','meeting'].includes(m))bodyErr('无效模式');
+        if(m==='meeting'&&remoteOnly(r))bodyErr('当前仅限线上互动');
         // Reject old automatic-transition requests from cached frontends.
         if(Object.prototype.hasOwnProperty.call(data,'autoArrivalId'))return {mode:r.mode,autoRejected:true};
         const proposedLoc=String(data.location||data.meetingLocation||'').trim().slice(0,40);

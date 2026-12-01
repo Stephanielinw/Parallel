@@ -1,0 +1,3 @@
+# ALIGN-07B · Remote-only interaction
+
+Browser/offline per-Profile and character switch independent of freeze. The player supplies no reason. The model authors start/end events and a natural phone announcement, with a persistent claim and explicit retry. Meeting entry is gated. Ordinary chat, calls, diary and surveillance receive context appropriate to their time boundary. An active meeting or request must finish before switching. The Python server is not yet aligned; no UI is exposed there. This candidate requires engine/CI acceptance; shared square actor context and location changes need specific verification. No timeline bug fix or ALIGN-08 changes.

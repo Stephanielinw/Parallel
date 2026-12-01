@@ -1,6 +1,40 @@
   const getP=id=>db.profiles.find(p=>p.id===id)||bodyErr('请先选择有效的 Profile');
   const getC=id=>byId.get(id)||bodyErr('原作人物目录中不存在此角色');
   const relation=(pid,cid)=>db.relations[pairKey(pid,cid)];
+  // ALIGN-07B: per-Profile, per-character remote-only state; independent of freeze.
+  const remoteOnly=(r)=>r?.remote?.enabled===true;
+  const switchRemote=(r,enabled,id,at)=>{
+    if(!r||typeof enabled!=='boolean'||remoteOnly(r)===enabled||typeof id!=='string'||!id||!Number.isSafeInteger(at)||at<0||r.remote?.events?.some(e=>e.id===id)||r.mode==='meeting')return false;
+    r.remote={enabled,revision:(r.remote?.revision||0)+1,events:[...(r.remote?.events||[]),{id,kind:enabled?'start':'end',at,status:'pending'}]};
+    return true;
+  };
+  const claimRemoteEvent=(r)=>{
+    const s=r?.remote,e=s?.events?.at(-1);if(!s||!e||e.status!=='pending')return null;
+    e.status='attempted';return {id:e.id,revision:s.revision,kind:e.kind};
+  };
+  const recordRemoteEvent=(r,ticket,reason,announcement)=>{
+    const s=r?.remote,e=s?.events?.at(-1);
+    if(!s||!e||!ticket||s.revision!==ticket.revision||e.id!==ticket.id||e.kind!==ticket.kind||e.status!=='attempted'||typeof reason!=='string'||!reason.trim()||reason.length>1000||typeof announcement!=='string'||!announcement.trim()||announcement.length>2000)return false;
+    e.status='confirmed';e.reason=reason.trim();e.announcement=announcement.trim();return true;
+  };
+  const remoteContext=(r,at=Date.now())=>{
+    const e=r?.remote?.events?.filter(e=>e.at<=at).at(-1);if(!e)return '';
+    if(e.kind==='start')return '\n【仅限线上】当前双方只能线上联系，暂时不能实际见面；角色仍正常生活、聊天和通话。不得把未来约定说成已发生的见面。'+(e.status==='confirmed'?'已建立的角色生活事件（资料）：'+JSON.stringify({reason:e.reason,at:e.at}):'阻碍的具体原因尚未确认，不自行编造或替玩家决定。');
+    return e.status==='confirmed'?'\n此前无法见面的限制已结束。角色生活事件（资料）：'+JSON.stringify({reason:e.reason,at:e.at}):'\n此前无法见面的限制已解除；具体回归事件尚未确认，不假定已经见面。';
+  };
+  const remoteEventInstruction=r=>{
+    const e=r?.remote?.events?.at(-1);if(!e)return '';
+    const prior=r.remote.events.filter(x=>x.id!==e.id&&x.status==='confirmed').at(-1);
+    return (e.kind==='start'?'此刻角色自己的生活突然发生一件事，导致暂时不能与对方实际见面。':'此刻此前妨碍见面的事情合理结束，恢复见面的可能性（不是已经见面）。')+
+      '根据角色身份、当前实际生活和原作时期，自行决定具体事件。不要提及开关、系统或玩家控制；不要假设对方做过任何事，不改变关系，不制造无必要的危险。正常线上联系、通话与生活继续。'+
+      (prior?'此前已建立的事件（资料）：'+JSON.stringify({reason:prior.reason,at:prior.at}):'')+
+      '\n最终仅输出 JSON 对象 {"reason":"角色实际发生的具体事件，简体中文，1至3句","original":"角色本人用原作语言发送的自然手机消息","zh":"忠实中文译文，原文为中文则为空"}。不输出额外文字，不使用特殊消息标记。';
+  };
+  const parseRemoteEvent=raw=>{
+    const x=JSON.parse(String(raw).trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1'));
+    if(!x||typeof x!=='object'||Array.isArray(x)||Object.keys(x).some(k=>!['reason','original','zh'].includes(k))||typeof x.reason!=='string'||!x.reason.trim()||x.reason.length>1000||typeof x.original!=='string'||!x.original.trim()||x.original.length>2000||typeof x.zh!=='string'||x.zh.length>4000||/[<>]|\[\[|\|\|\|/.test(x.original)||/[<>]|\[\[|\|\|\|/.test(x.reason))throw Error('角色生活事件格式无效');
+    return {reason:x.reason.trim(),original:x.original.trim(),zh:x.zh.trim()};
+  };
   const freezeDue=(rel,now=Date.now())=>Boolean(rel?.freeze_schedule?.at&&Date.parse(rel.freeze_schedule.at)<=now);
   const characterFrozen=(pid,cid)=>{const rel=relation(pid,cid);return Boolean(rel?.frozen_at||freezeDue(rel));};
   const pendingDeparturePlan=(pid,cid)=>{const r=relation(pid,cid),plan=r?.freeze_schedule;return plan&&!plan.farewell_text&&!freezeDue(r)?plan.id:'';};
@@ -788,5 +822,5 @@
   const char=(c,pid='')=>{
     const rel=pid?relation(pid,c.id):null;
     const nick=String(rel?.nickname||'').trim();
-    return {...c,frozen:characterFrozen(pid,c.id),frozen_at:rel?.frozen_at||'',freeze_schedule:rel?.freeze_schedule||null,nickname:nick,display_name:nick||c.name,portrait:db.portraits[c.id]||null,bio:db.bios[c.id]||c.bio,tags:(Array.isArray(db.bioTags?.[c.id])&&db.bioTags[c.id].length)?db.bioTags[c.id]:c.tags};
+    return {...c,frozen:characterFrozen(pid,c.id),frozen_at:rel?.frozen_at||'',freeze_schedule:rel?.freeze_schedule||null,remote_only:remoteOnly(rel),remote_status:rel?.remote?.events?.at(-1)?.status||'',nickname:nick,display_name:nick||c.name,portrait:db.portraits[c.id]||null,bio:db.bios[c.id]||c.bio,tags:(Array.isArray(db.bioTags?.[c.id])&&db.bioTags[c.id].length)?db.bioTags[c.id]:c.tags};
   };

@@ -1810,16 +1810,29 @@ async function changeCharacterFreeze(data){
     toast(data.startAt?'预约冻结已保存':data.cancelSchedule?'已取消预约':data.frozen?'角色已冻结，记录已保留':'角色已解除冻结');
   }catch(e){toast(e.message);}
 }
+async function changeCharacterRemote(retry=false){
+  if(!globalThis.ParallelOffline)return toast('不见面模式仅在网页版 / 单 HTML 版支持');
+  const pid=state.activeId,cid=state.threadId,thread=state.threads.find(t=>t.character.id===cid);
+  if(!thread)return;
+  if(retry&&!confirm('旧请求可能已计费，确定重新生成角色生活事件？'))return;
+  try{
+    await api('/character-remote',{profileId:pid,characterId:cid,...(retry?{retry:true}:{enabled:!thread.character.remote_only})});
+    if(!isCurrentPair(pid,cid))return;
+    closeModal();await loadThreads(cid);toast('仅限线上状态已保存');void tickCharacterFreezes();
+  }catch(e){toast(e.message);}
+}
 let freezeTickBusy=false;
 async function tickCharacterFreezes(){
   if(freezeTickBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden)return;
   freezeTickBusy=true;const pid=state.activeId;
   try{
     const result=await api('/character-freeze-tick',{profileId:pid,allowFarewell:!state.chatBusy&&!state.flushBusy&&!state.proactiveBusy&&!state.revealingBubbles&&!recoveryBusy&&state.settings.proactive_mode!=='off'});
+    const remote=await api('/character-remote-tick',{profileId:pid,allow:!state.chatBusy&&!state.flushBusy&&!state.proactiveBusy&&!state.revealingBubbles&&!recoveryBusy});
+    result.sent=[...(result.sent||[]),...(remote.sent||[])];
     if(state.activeId!==pid)return;
     const changes=(result.transitioned||[]).some(x=>x.profileId===pid);
     const stale=state.threads.some(x=>!x.character.frozen&&x.character.freeze_schedule&&Date.parse(x.character.freeze_schedule.at)<=Date.now());
-    if(changes||stale||result.sent?.length){
+    if(changes||stale||remote.changed||result.sent?.length){
       if(state.tab==='messages')await loadThreads(state.threadId);
       else await refreshInboxSnapshot(pid);
     }
@@ -1879,6 +1892,7 @@ function openCharacterHubModal(editingNick=false){
         <b>记忆档案</b>
         <small>查看见面回忆与按日归档</small>
       </button>
+      ${globalThis.ParallelOffline?`<button type="button" class="char-hub-item" data-action="toggle-character-remote" aria-pressed="${c.remote_only?'true':'false'}"><span class="char-hub-ic">${I('message')}</span><b>${c.remote_only?'关闭仅限线上互动':'不见面模式'}</b><small>${c.remote_status==='pending'?'等待角色生活事件生成':c.remote_status==='attempted'?'生活事件尚未确认':c.remote_only?'仅限制见面 · 聊天与生活继续':'原因由角色自行决定'}</small></button>${c.remote_status==='attempted'?'<button type="button" class="char-hub-item" data-action="retry-character-remote"><b>重新生成生活事件</b></button>':''}`:''}
       ${globalThis.ParallelOffline?`<button type="button" class="char-hub-item" data-action="toggle-character-freeze" aria-pressed="${c.frozen?'true':'false'}">
         <span class="char-hub-ic">${I('snowflake')}</span>
         <b>${c.frozen?'解除角色冻结':c.freeze_schedule?'管理预约冻结':'角色冻结'}</b>
@@ -2715,6 +2729,7 @@ async function changeMode(){
   const id=state.threadId,profileId=state.activeId;
   const next=state.chatMode==='chat'?'meeting':'chat';
   if(next==='meeting'){
+    if(state.threads.find(t=>t.character.id===id)?.character.remote_only)return toast('当前仅限线上互动');
     const input=$('chat-input');
     const draftTxt=input?.value?.trim()||'';
     try{
@@ -3684,6 +3699,8 @@ if(a==='change-mode')return changeMode();
 if(a==='surv-close-meeting')return modal('<h2>结束这次见面？</h2><p>会把这一场存为回忆卡片并切回手机聊天。若是不小心点到，请选「继续见面」；即使误结束，也能从旧卡片接着这一场继续。</p>','<button class="btn primary" data-action="close-modal">继续见面</button><button class="btn soft" data-action="confirm-surv-close-meeting">确认结束并归档</button>');
 if(a==='confirm-surv-close-meeting'){closeModal();return changeMode();}
 if(a==='retry-meeting-finalize')return retryMeetingFinalize(el.dataset.id);
+if(a==='toggle-character-remote')return changeCharacterRemote(false);
+if(a==='retry-character-remote')return changeCharacterRemote(true);
 if(a==='toggle-character-freeze'){
   if(!globalThis.ParallelOffline)return toast('当前仅网页版 / 单 HTML 版支持角色冻结');
   const thread=state.threads.find(t=>t.character.id===state.threadId);if(!thread)return;

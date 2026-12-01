@@ -42,7 +42,7 @@ const browserRoutes=new Set([...read('parallel_src/parallel_ai_date/offline_modu
 const pythonRoutes=new Set([...read('parallel_src/parallel_ai_date/server.py').matchAll(routeRegexPY)].map(x=>x[1]));
 // M13: intentional browser/portable-only capability, like photo storage and episode archive.
 // The shared UI must explicitly gate the legacy Python shell; this is not a parity bypass.
-const browserOnly=['character-freeze','character-freeze-tick','chat-photo-read','chat-photos','discover-progress','discover-session','episode-archive-tick','square','square-action','square-home','square-photo-read','square-read','sticker-pack','stickers','voice-call-end','voice-call-speak','voice-call-start','world-anomalies','world-anomaly'];
+const browserOnly=['character-freeze','character-freeze-tick','character-remote','character-remote-tick','chat-photo-read','chat-photos','discover-progress','discover-session','episode-archive-tick','square','square-action','square-home','square-photo-read','square-read','sticker-pack','stickers','voice-call-end','voice-call-speak','voice-call-start','world-anomalies','world-anomaly'];
 assert.deepEqual([...browserRoutes].filter(x=>!pythonRoutes.has(x)).sort(),browserOnly,'unexpected browser-only route: investigate feature drift');
 assert.deepEqual([...pythonRoutes].filter(x=>!browserRoutes.has(x)).sort(),[],'unexpected Python-only route: investigate fork');
 assert(staticApp.includes("if(!globalThis.ParallelOffline)return toast('当前版本暂不支持模拟电话，请使用网页版')"),'Legacy Python must not call browser-only voice call routes');
@@ -64,5 +64,6 @@ assert(pkg.scripts['build:downloads'].includes('assemble-frontend.cjs --check'),
   'Build must refuse stale frontend mirrors (all three assets)');
 assert(staticApp.includes("if(!globalThis.ParallelOffline)return toast('当前仅网页版 / 单 HTML 版支持角色冻结')"),'Python shell must not call browser-only freeze routes');
 assert(staticApp.includes('当前仅网页版 / 单 HTML 版支持'),'Python must expose clear capability boundary');
+assert(staticApp.includes("if(!globalThis.ParallelOffline)return toast('不见面模式仅在网页版 / 单 HTML 版支持')"),'Legacy Python must not call browser-only remote routes');
 require('./m13-character-freeze.test.cjs');
 console.log('M08: canonical UI JS/CSS/index, source/mirror drift rejection, Pages/portable/Python shell contract, explicit runtime-route exceptions passed.');

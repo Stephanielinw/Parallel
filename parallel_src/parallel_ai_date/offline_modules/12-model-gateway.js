@@ -169,14 +169,14 @@
     const pid=options.profile?.id,cid=options.character?.id;
     if(!pid||!cid)return llmUnfrozen(messages,options);
     if(characterFrozen(pid,cid))bodyErr('角色休眠中，请先解除冻结');
-    const epoch=freezeEpoch(pid,cid),key=pairKey(pid,cid);
+    const epoch=freezeEpoch(pid,cid),remoteRevision=relation(pid,cid)?.remote?.revision,key=pairKey(pid,cid);
     const ctrl=typeof AbortController==='function'?new AbortController():null;
     const group=pairModelControllers.get(key)||new Set(),external=options.signal;
     const forward=()=>ctrl?.abort();
     if(ctrl){group.add(ctrl);pairModelControllers.set(key,group);if(external?.aborted)forward();else external?.addEventListener('abort',forward,{once:true});}
     try{
       const out=await llmUnfrozen(messages,{...options,signal:ctrl?.signal||external});
-      if(characterFrozen(pid,cid)||epoch!==freezeEpoch(pid,cid))bodyErr('角色状态已变化，忽略旧请求');
+      if(characterFrozen(pid,cid)||epoch!==freezeEpoch(pid,cid)||remoteRevision!==relation(pid,cid)?.remote?.revision)bodyErr('角色状态已变化，忽略旧请求');
       return out;
     }finally{
       external?.removeEventListener('abort',forward);
@@ -193,12 +193,13 @@
     const baselineTokens=resolveTaskMaxTokens(db.connection,mode,entryPoint,options.max_tokens);
     const reqMaxTokens=options.min_output_tokens&&mode==='meeting_summary'?Math.min(4096,Math.max(baselineTokens,options.min_output_tokens)):baselineTokens;
     const extraCanon=pObj&&cObj&&['surveillance','diary','meeting_summary','archive'].includes(mode)?profileCanonContext(pObj):'';
-    const baseMessages=extraCanon?[{role:'system',content:extraCanon},...messages]:messages;
+    const remote=!['chat','meeting','remote_event','meeting_summary','archive'].includes(mode)&&pObj&&cObj?remoteContext(relation(pObj.id,cObj.id),options.worldDate?Math.min(Date.now(),Date.parse(options.worldDate+'T23:59:59')||Date.now()):Number(options.simulatedAt)||Date.now()):'';
+    const baseMessages=extraCanon||remote?[{role:'system',content:extraCanon+remote},...messages]:messages;
     const worldPrimary=['chat','meeting','call'].includes(mode),worldHistorical=['surveillance','diary'].includes(mode);
     const worldAt=options.worldDate?Math.min(Date.now(),Date.parse(options.worldDate+'T23:59:59')||Date.now()):Number(options.simulatedAt)||0;
     const disturbance=(worldPrimary||worldHistorical||mode==='match')?worldPlan(pObj,cObj?.id,worldAt,worldPrimary):null;
     const modelMessages=worldAugment(baseMessages,disturbance,worldPrimary?'primary':'historical');
-    let squarePlan=null;try{squarePlan=squarePrepare(options);}catch(e){console.warn('Square context skipped:',String(e?.message||e));}
+    let squarePlan=null;try{if(mode!=='remote_event')squarePlan=squarePrepare(options);}catch(e){console.warn('Square context skipped:',String(e?.message||e));}
     const payload={model:s.model,messages:await resolveChatPhotoInput(squareAugment(modelMessages,squarePlan)),temperature:options.temperature??s.temperature,top_p:s.top_p,max_tokens:reqMaxTokens};
     if(options.json_mode&&options.omit_response_format!==true)payload.response_format={type:'json_object'};
     const presetMode=(mode==='meeting'||mode==='chat')?mode:null;

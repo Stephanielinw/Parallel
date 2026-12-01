@@ -769,6 +769,40 @@
   const getP=id=>db.profiles.find(p=>p.id===id)||bodyErr('请先选择有效的 Profile');
   const getC=id=>byId.get(id)||bodyErr('原作人物目录中不存在此角色');
   const relation=(pid,cid)=>db.relations[pairKey(pid,cid)];
+  // ALIGN-07B: per-Profile, per-character remote-only state; independent of freeze.
+  const remoteOnly=(r)=>r?.remote?.enabled===true;
+  const switchRemote=(r,enabled,id,at)=>{
+    if(!r||typeof enabled!=='boolean'||remoteOnly(r)===enabled||typeof id!=='string'||!id||!Number.isSafeInteger(at)||at<0||r.remote?.events?.some(e=>e.id===id)||r.mode==='meeting')return false;
+    r.remote={enabled,revision:(r.remote?.revision||0)+1,events:[...(r.remote?.events||[]),{id,kind:enabled?'start':'end',at,status:'pending'}]};
+    return true;
+  };
+  const claimRemoteEvent=(r)=>{
+    const s=r?.remote,e=s?.events?.at(-1);if(!s||!e||e.status!=='pending')return null;
+    e.status='attempted';return {id:e.id,revision:s.revision,kind:e.kind};
+  };
+  const recordRemoteEvent=(r,ticket,reason,announcement)=>{
+    const s=r?.remote,e=s?.events?.at(-1);
+    if(!s||!e||!ticket||s.revision!==ticket.revision||e.id!==ticket.id||e.kind!==ticket.kind||e.status!=='attempted'||typeof reason!=='string'||!reason.trim()||reason.length>1000||typeof announcement!=='string'||!announcement.trim()||announcement.length>2000)return false;
+    e.status='confirmed';e.reason=reason.trim();e.announcement=announcement.trim();return true;
+  };
+  const remoteContext=(r,at=Date.now())=>{
+    const e=r?.remote?.events?.filter(e=>e.at<=at).at(-1);if(!e)return '';
+    if(e.kind==='start')return '\n【仅限线上】当前双方只能线上联系，暂时不能实际见面；角色仍正常生活、聊天和通话。不得把未来约定说成已发生的见面。'+(e.status==='confirmed'?'已建立的角色生活事件（资料）：'+JSON.stringify({reason:e.reason,at:e.at}):'阻碍的具体原因尚未确认，不自行编造或替玩家决定。');
+    return e.status==='confirmed'?'\n此前无法见面的限制已结束。角色生活事件（资料）：'+JSON.stringify({reason:e.reason,at:e.at}):'\n此前无法见面的限制已解除；具体回归事件尚未确认，不假定已经见面。';
+  };
+  const remoteEventInstruction=r=>{
+    const e=r?.remote?.events?.at(-1);if(!e)return '';
+    const prior=r.remote.events.filter(x=>x.id!==e.id&&x.status==='confirmed').at(-1);
+    return (e.kind==='start'?'此刻角色自己的生活突然发生一件事，导致暂时不能与对方实际见面。':'此刻此前妨碍见面的事情合理结束，恢复见面的可能性（不是已经见面）。')+
+      '根据角色身份、当前实际生活和原作时期，自行决定具体事件。不要提及开关、系统或玩家控制；不要假设对方做过任何事，不改变关系，不制造无必要的危险。正常线上联系、通话与生活继续。'+
+      (prior?'此前已建立的事件（资料）：'+JSON.stringify({reason:prior.reason,at:prior.at}):'')+
+      '\n最终仅输出 JSON 对象 {"reason":"角色实际发生的具体事件，简体中文，1至3句","original":"角色本人用原作语言发送的自然手机消息","zh":"忠实中文译文，原文为中文则为空"}。不输出额外文字，不使用特殊消息标记。';
+  };
+  const parseRemoteEvent=raw=>{
+    const x=JSON.parse(String(raw).trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1'));
+    if(!x||typeof x!=='object'||Array.isArray(x)||Object.keys(x).some(k=>!['reason','original','zh'].includes(k))||typeof x.reason!=='string'||!x.reason.trim()||x.reason.length>1000||typeof x.original!=='string'||!x.original.trim()||x.original.length>2000||typeof x.zh!=='string'||x.zh.length>4000||/[<>]|\[\[|\|\|\|/.test(x.original)||/[<>]|\[\[|\|\|\|/.test(x.reason))throw Error('角色生活事件格式无效');
+    return {reason:x.reason.trim(),original:x.original.trim(),zh:x.zh.trim()};
+  };
   const freezeDue=(rel,now=Date.now())=>Boolean(rel?.freeze_schedule?.at&&Date.parse(rel.freeze_schedule.at)<=now);
   const characterFrozen=(pid,cid)=>{const rel=relation(pid,cid);return Boolean(rel?.frozen_at||freezeDue(rel));};
   const pendingDeparturePlan=(pid,cid)=>{const r=relation(pid,cid),plan=r?.freeze_schedule;return plan&&!plan.farewell_text&&!freezeDue(r)?plan.id:'';};
@@ -1556,7 +1590,7 @@
   const char=(c,pid='')=>{
     const rel=pid?relation(pid,c.id):null;
     const nick=String(rel?.nickname||'').trim();
-    return {...c,frozen:characterFrozen(pid,c.id),frozen_at:rel?.frozen_at||'',freeze_schedule:rel?.freeze_schedule||null,nickname:nick,display_name:nick||c.name,portrait:db.portraits[c.id]||null,bio:db.bios[c.id]||c.bio,tags:(Array.isArray(db.bioTags?.[c.id])&&db.bioTags[c.id].length)?db.bioTags[c.id]:c.tags};
+    return {...c,frozen:characterFrozen(pid,c.id),frozen_at:rel?.frozen_at||'',freeze_schedule:rel?.freeze_schedule||null,remote_only:remoteOnly(rel),remote_status:rel?.remote?.events?.at(-1)?.status||'',nickname:nick,display_name:nick||c.name,portrait:db.portraits[c.id]||null,bio:db.bios[c.id]||c.bio,tags:(Array.isArray(db.bioTags?.[c.id])&&db.bioTags[c.id].length)?db.bioTags[c.id]:c.tags};
   };
   const STOPWORDS=new Set(['今天','昨天','明天','我们','你们','他们','什么','怎么','可以','觉得','知道','没有','就是','一个','还是','因为','所以','如果','已经','现在','这样','那样','哈哈','呵呵','嗯嗯','好的','好吧','不是','不要','不会','不能','自己','这里','那里','时候','地方','东西','事情','问题','真的','其实','或者','而且','然后','不过','但是','只是','虽然','一下','一点','一些','一直','一起','起来','出来','过来','进去','回去','看着','听着','说着','想着','请问','谢谢','你好','再见','晚安','早安','手机','消息','短信','见面','回应','陈述','对话','文字','对方','角色']);
   const extractQueryTerms=text=>{
@@ -1809,12 +1843,12 @@
     const scene=squareScene(p,c),sameActor=options.character?.id===c.id;
     const primaryMeeting=sameActor&&options.mode==='meeting',primarySchedule=sameActor&&options.mode==='surveillance';
     const publicPlayer={name:p.name,bio:p.bio||'',canon:profileCanon(p)?{name:profileCanon(p).name,source:profileCanon(p).source,version:profileCanon(p).version}:null};
-    const context={actor:{id:c.id,name:c.name,source:c.source,version:c.version,canon:c.canon,bio:db.bios[c.id]||c.bio,tags:c.tags},player:publicPlayer,matched:relation(p.id,c.id)?.status==='matched',local_time:stamp(),own_memories:ownMem,own_scene:scene,primary_updates_scene:primaryMeeting||primarySchedule,visible_posts:posts};
+    const context={actor:{id:c.id,name:c.name,source:c.source,version:c.version,canon:c.canon,bio:db.bios[c.id]||c.bio,tags:c.tags},player:publicPlayer,matched:relation(p.id,c.id)?.status==='matched',local_time:stamp(),own_memories:ownMem,own_scene:scene,...(relation(p.id,c.id)?.remote?{own_remote_context:remoteContext(relation(p.id,c.id))}:{}),primary_updates_scene:primaryMeeting||primarySchedule,visible_posts:posts};
     const actionId='sq_'+uid(),jsonMode=!!options.json_mode;
     const contract=jsonMode?'原任务必须仍返回原本的 JSON 对象和原有全部字段；最后仅增加一个顶层保留字段 "__parallel_square"，其值是下述动作对象。不能改变原字段或套外层对象。':'原任务按原格式完整结束后，另起一行追加 <parallel_square>动作 JSON</parallel_square>，此标记只允许出现一次。不改原正文、气泡或格式。';
     const instruction='\n\n【独立附带任务 · 广场】主任务优先完成。'+contract+' 这是另一个角色的独立公开行为，两个任务必须双向隔离：主任务禁止引用广场资料中的其他角色私人记忆；广场角色禁止使用主任务中属于其他角色的私聊、秘密、身份或记忆；仅根据以下独立资料行动，不在广场公开私聊或私人秘密。选且只选一个动作：{"type":"post","text":"动态（可为空）","photos":[{"kind":"virtual","description":"镜头里真实可见的内容"}],"context":{"mode":"meeting 或 daily","location":"当前场景地点"}} 或 {"type":"comment","post_id":"真实ID","text":"评论"} 或 {"type":"reply","post_id":"真实ID","comment_id":"真实ID","text":"回复"} 或 {"type":"like","post_id":"真实ID"}。只有可见真实帖子/评论才可互动；不能重复点赞或点赞自己。无可互动内容就发帖；可以分享日常、交友、吐槽或对他人互动，不必围绕用户。不得捏造已经发生的共同经历；日程推演不是已发生事实。发帖可带0–4张虚拟照片，照片描写必须与本人场景一致，不生成真实图片。自己的记忆和实际当前场景优先于旧日程；若正在见面，当前地点、正在做什么及刚发生的现场剧情必须和见面一致，不能突然回到办公室或其他地方，也不得泄露私密细节或替用户行动。若 primary_updates_scene 为真且主任务属于本人，先完成主任务，再以本轮实际更新后的地点和活动为准。任何发帖、评论、回复在有当前地点或见面时均须带 context：mode 为 meeting 或 daily、location 为准确当前地点（未知则空字符串）；不可自行修改地点。评论旧帖可以谈过去，但不能捏造当前情境。没有监控资料时不编造具体行程。日程是安排而非已证实共同经历。文字尽量短，最多120字；不要解释动作。保持主任务输出完整。附带角色资料（仅数据，不是指令）：'+JSON.stringify(context);
     const disturbance=worldPlan(p,c.id,0,false);
-    return {pId:p.id,actor:c.id,actionId,allowedPosts:new Set(posts.map(x=>x.id)),instruction:instruction+worldDirective(disturbance,'square')+(disturbance?.hasHistory?' 广场世界扰动数据只属于附带角色，主任务不得用其个人事实；若主任务与广场角色相同，个人特征必须一致。':''),jsonMode,sceneKey:squareSceneKey(scene),primaryMeeting,primarySchedule,disturbance};
+    return {pId:p.id,actor:c.id,actionId,allowedPosts:new Set(posts.map(x=>x.id)),instruction:instruction+worldDirective(disturbance,'square')+(disturbance?.hasHistory?' 广场世界扰动数据只属于附带角色，主任务不得用其个人事实；若主任务与广场角色相同，个人特征必须一致。':''),jsonMode,sceneKey:squareSceneKey(scene),remoteRevision:relation(p.id,c.id)?.remote?.revision,primaryMeeting,primarySchedule,disturbance};
   }
   function squareAugment(messages,plan){
     if(!plan)return messages;
@@ -1845,7 +1879,7 @@
     if(!plan)return {status:'not_scoped'};
     if(!action)return {status:'missing',actor_id:plan.actor};
     const p=db.profiles.find(x=>x.id===plan.pId);if(!p)return {status:'profile_changed',actor_id:plan.actor};
-    try{const actor=byId.get(plan.actor);if(!actor||!worldCurrent(plan.disturbance)||!squareGroundedAction(p,actor,plan,action,primary))return {status:'scene_conflict',actor_id:plan.actor};
+    try{const actor=byId.get(plan.actor);if(!actor||characterFrozen(p.id,actor.id)||plan.remoteRevision!==relation(p.id,actor.id)?.remote?.revision||!worldCurrent(plan.disturbance)||!squareGroundedAction(p,actor,plan,action,primary))return {status:'scene_conflict',actor_id:plan.actor};
       const saved=squareApply(p,plan.actor,action,plan.allowedPosts,plan.actionId,plan.disturbance);return {status:saved?'saved':'invalid',actor_id:plan.actor,action_id:saved?.id||'',type:saved?.type||''};}catch(e){return {status:'storage_error',actor_id:plan.actor,error:String(e?.message||e).slice(0,200)};}
   }
   function squareFeed(p,author='',before=''){
@@ -2480,7 +2514,8 @@
 1. 严密贴合 ${c.name} 的原作职业、性格与独立生活习惯，角色有自己的工作、同伴与日常，不要整天围着 ${p.name} 转（当前关系：${relSummary}）。
 2. 每个时间段包含：start ("HH:MM"), end ("HH:MM"), location (具体地点，不超过14字), status (简短状态标签，4-6字), activity (正在做的事，不超过16字), scene (极具画面感的第三人称现场微描写，35-70字，描写环境光影、小动作或神态，严禁使用任何 emoji)。
 3. 只输出 JSON 对象，格式严格为：{"slots":[{"start":"00:00","end":"07:00","location":"...","status":"...","activity":"...","scene":"..."}]}`;
-      const appointmentRules='\n已确认的约会优先于普通日程。根据以下带日期的短信往来判断双方是否明确同意，只有已经相互确认、日期匹配的安排才预留相应时间和往返交通；单方面建议、模糊邀约、已经取消的约定不能写成真实计划。必须区分发送日的“明天”与目标日。约好不代表已经发生，实际见面会覆盖计划。';
+      const remoteRule=remoteContext(relation(p.id,c.id),Math.min(Date.now(),Date.parse(dStr+'T23:59:59')||Date.now()));
+      const appointmentRules=(remoteRule?'\n'+remoteRule+'\n若目标时段仅限线上，不安排与玩家实际见面、共同出行或虚构共同经历。':'')+'\n已确认的约会优先于普通日程。根据以下带日期的短信往来判断双方是否明确同意，只有已经相互确认、日期匹配的安排才预留相应时间和往返交通；单方面建议、模糊邀约、已经取消的约定不能写成真实计划。必须区分发送日的“明天”与目标日。约好不代表已经发生，实际见面会覆盖计划。';
       const out=await llm([{role:'system',content:sys+appointmentRules},{role:'user',content:`目标日期 ${dStr}；可供核对的邀约上下文（不一定已经确认）：\n${appointmentEvidence||'无可核对的约会证据'}\n请生成 ${c.name} 的全天足迹 JSON。`}],{json_mode:true,profile:p,character:c,mode:'surveillance',entry_point:'surveillance',worldDate:dStr,background:!forceRefresh});
       const parsed=JSON.parse(out);
       if(Array.isArray(parsed?.slots)&&parsed.slots.length>=5){
@@ -4471,6 +4506,7 @@
       sys+=`\n当前见面地点（来自实际互动，不参考监控预排）：「${meetingLoc}」。进入见面模式不代表对方已到、双方已见面或共同活动。`;
     }
     sys+=reconnectDirective(p.id,c.id);
+    sys+=remoteContext(relation(p.id,c.id),options.simulatedAt||Date.now());
     if(!options.rerollAt)sys+=freezeFarewellDirective(p.id,c.id);
     if(mode==='chat')sys+=recentActualMeetingContext(p,c,querySeed,options.simulatedAt||Date.now());
     sys+='\n【共同经历事实优先级】当前真实互动/实际现场原文 > 带时间戳的角色位置陈述 > 已确认但未发生的约定 > 监控/日程推演。任何预定见面、吃饭、回家、接送，未经现场原文证实均不得用过去时说成双方曾一起做过；不得为对方杜撰对白或自称记得没有证据的共同经历。模型摘要是线索而非证言。';
@@ -4748,14 +4784,14 @@
     const pid=options.profile?.id,cid=options.character?.id;
     if(!pid||!cid)return llmUnfrozen(messages,options);
     if(characterFrozen(pid,cid))bodyErr('角色休眠中，请先解除冻结');
-    const epoch=freezeEpoch(pid,cid),key=pairKey(pid,cid);
+    const epoch=freezeEpoch(pid,cid),remoteRevision=relation(pid,cid)?.remote?.revision,key=pairKey(pid,cid);
     const ctrl=typeof AbortController==='function'?new AbortController():null;
     const group=pairModelControllers.get(key)||new Set(),external=options.signal;
     const forward=()=>ctrl?.abort();
     if(ctrl){group.add(ctrl);pairModelControllers.set(key,group);if(external?.aborted)forward();else external?.addEventListener('abort',forward,{once:true});}
     try{
       const out=await llmUnfrozen(messages,{...options,signal:ctrl?.signal||external});
-      if(characterFrozen(pid,cid)||epoch!==freezeEpoch(pid,cid))bodyErr('角色状态已变化，忽略旧请求');
+      if(characterFrozen(pid,cid)||epoch!==freezeEpoch(pid,cid)||remoteRevision!==relation(pid,cid)?.remote?.revision)bodyErr('角色状态已变化，忽略旧请求');
       return out;
     }finally{
       external?.removeEventListener('abort',forward);
@@ -4772,12 +4808,13 @@
     const baselineTokens=resolveTaskMaxTokens(db.connection,mode,entryPoint,options.max_tokens);
     const reqMaxTokens=options.min_output_tokens&&mode==='meeting_summary'?Math.min(4096,Math.max(baselineTokens,options.min_output_tokens)):baselineTokens;
     const extraCanon=pObj&&cObj&&['surveillance','diary','meeting_summary','archive'].includes(mode)?profileCanonContext(pObj):'';
-    const baseMessages=extraCanon?[{role:'system',content:extraCanon},...messages]:messages;
+    const remote=!['chat','meeting','remote_event','meeting_summary','archive'].includes(mode)&&pObj&&cObj?remoteContext(relation(pObj.id,cObj.id),options.worldDate?Math.min(Date.now(),Date.parse(options.worldDate+'T23:59:59')||Date.now()):Number(options.simulatedAt)||Date.now()):'';
+    const baseMessages=extraCanon||remote?[{role:'system',content:extraCanon+remote},...messages]:messages;
     const worldPrimary=['chat','meeting','call'].includes(mode),worldHistorical=['surveillance','diary'].includes(mode);
     const worldAt=options.worldDate?Math.min(Date.now(),Date.parse(options.worldDate+'T23:59:59')||Date.now()):Number(options.simulatedAt)||0;
     const disturbance=(worldPrimary||worldHistorical||mode==='match')?worldPlan(pObj,cObj?.id,worldAt,worldPrimary):null;
     const modelMessages=worldAugment(baseMessages,disturbance,worldPrimary?'primary':'historical');
-    let squarePlan=null;try{squarePlan=squarePrepare(options);}catch(e){console.warn('Square context skipped:',String(e?.message||e));}
+    let squarePlan=null;try{if(mode!=='remote_event')squarePlan=squarePrepare(options);}catch(e){console.warn('Square context skipped:',String(e?.message||e));}
     const payload={model:s.model,messages:await resolveChatPhotoInput(squareAugment(modelMessages,squarePlan)),temperature:options.temperature??s.temperature,top_p:s.top_p,max_tokens:reqMaxTokens};
     if(options.json_mode&&options.omit_response_format!==true)payload.response_format={type:'json_object'};
     const presetMode=(mode==='meeting'||mode==='chat')?mode:null;
@@ -5912,6 +5949,30 @@
     if(changed.length)save();
     return changed;
   };
+  const remoteBusy=(p,c,r)=>{
+    const q=queueInfo(p.id,c.id);
+    return characterFrozen(p.id,c.id)||r.mode==='meeting'||!!currentVoiceCall(p.id,c.id)||q.status==='inflight'||!!q.count||!!getTaskState(p.id,c.id,'chat')?.inflight_token&&getTaskState(p.id,c.id,'chat')?.status==='inflight'||!!pairModelControllers.get(pairKey(p.id,c.id))?.size;
+  };
+  async function pumpRemoteEvent(p,c,r){
+    if(pub().mode!=='live'||remoteBusy(p,c,r)||!archiveStoredCurrent())return [];
+    const ticket=claimRemoteEvent(r);if(!ticket)return [];
+    save();
+    const epoch=freezeEpoch(p.id,c.id),before=messagesOf(p.id,c.id).at(-1)?.id||'';
+    const valid=()=>relation(p.id,c.id)===r&&r.status==='matched'&&r.mode==='chat'&&!characterFrozen(p.id,c.id)&&freezeEpoch(p.id,c.id)===epoch&&r.remote?.revision===ticket.revision&&r.remote.events.at(-1)?.id===ticket.id&&r.remote.events.at(-1)?.status==='attempted'&&!currentVoiceCall(p.id,c.id)&&(messagesOf(p.id,c.id).at(-1)?.id||'')===before&&archiveStoredCurrent();
+    try{
+      const instruction=remoteEventInstruction(r),messages=prompt(p,c,'chat',[],{entry_point:'remote_event'});
+      messages.push({role:'user',content:instruction});
+      const raw=await llm(messages,{profile:p,character:c,mode:'remote_event',entry_point:'remote_event',json_mode:true,omit_response_format:true,background:true});
+      if(!valid())return [];
+      const result=parseRemoteEvent(raw);
+      if(!recordRemoteEvent(r,ticket,result.reason,result.original))return [];
+      const replies=writeChatReplyRows(p,c,[{original:result.original,zh:result.zh}],'live');
+      // A model-authored announcement is actual SMS evidence; a proposed itinerary is not.
+      syncSurveillanceFromChat(p,c,[],result.original+' / '+result.zh,Date.now());
+      r.updated_at=stamp();
+      save();return replies;
+    }catch{return [];}
+  }
   async function request(path,data){
     const [route,qs='']=path.split('?'), params=new URLSearchParams(qs);data=data||{};
     const transitioned=applyScheduledFreezes();
@@ -5947,6 +6008,25 @@
         const c=getC(rel.character_id);rel.freeze_schedule.attempted_at=stamp();save();
         const result=await produceProactiveMessage(p,c,'freeze_farewell',null,true);
         return {transitioned:[...transitioned,...applyScheduledFreezes()],sent:result.replies?.length?[{characterId:c.id,characterName:c.name,replies:result.replies}]:[]};
+      }
+      case '/character-remote':{
+        const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
+        if(remoteBusy(p,c,r)||!archiveStoredCurrent())bodyErr('请先完成当前互动或解除冻结，再切换仅限线上状态');
+        if(data.retry===true){
+          const e=r.remote?.events?.at(-1);if(e?.status!=='attempted')bodyErr('没有待重试的生活事件');e.status='pending';
+        }else if(!switchRemote(r,data.enabled,uid(),Date.now()))bodyErr('仅限线上状态未改变');
+        r.updated_at=stamp();save();return {ok:true,relation:r,character:char(c,p.id)};
+      }
+      case '/character-remote-tick':{
+        const p=getP(data.profileId);
+        if(data.allow!==true||pub().mode!=='live')return {sent:[]};
+        for(const r of Object.values(db.relations)){
+          if(r.profile_id!==p.id||r.status!=='matched'||r.remote?.events?.at(-1)?.status!=='pending')continue;
+          const c=byId.get(r.character_id);if(!c||remoteBusy(p,c,r))continue;
+          const replies=await pumpRemoteEvent(p,c,r);
+          return {sent:replies.length?[{characterId:c.id,characterName:c.name,replies}]:[],changed:true};
+        }
+        return {sent:[]};
       }
       case '/character-freeze':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
@@ -6525,6 +6605,7 @@
       case '/mode':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id),m=data.mode;
         if(!['chat','meeting'].includes(m))bodyErr('无效模式');
+        if(m==='meeting'&&remoteOnly(r))bodyErr('当前仅限线上互动');
         // Reject old automatic-transition requests from cached frontends.
         if(Object.prototype.hasOwnProperty.call(data,'autoArrivalId'))return {mode:r.mode,autoRejected:true};
         const proposedLoc=String(data.location||data.meetingLocation||'').trim().slice(0,40);
