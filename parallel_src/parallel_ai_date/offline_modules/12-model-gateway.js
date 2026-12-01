@@ -494,7 +494,7 @@
     }
     const parsedPreview=mode==='meeting'
       ?cleanMeetingNovelText(replyContent)
-      :(mode==='chat'?splitChatBubbles(replyContent).join('\n'):replyContent);
+      :(mode==='chat'?(stickerRowsAllowed(parseChatReplyRows(replyContent),options.profile)?splitChatBubbles(replyContent).join('\n'):''):replyContent);
     if((mode==='chat'||mode==='meeting')&&(!parsedPreview.trim()||(mode==='meeting'&&/^[\s.…。]+$/.test(parsedPreview)))){
       throwApiError({
         error_code:'EMPTY_PARSED_CONTENT',

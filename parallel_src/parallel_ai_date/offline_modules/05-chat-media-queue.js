@@ -71,6 +71,15 @@
     const t=m?.[1]?.trim();
     return t&&t.length<=200&&!t.includes('[[')&&!t.includes(']]')&&!/[|｜]{2,}/.test(t)?t:'';
   };
+  const BUILTIN_STICKERS=Object.freeze([{"id":"dog-shock","label":"震惊","dog":"小金毛"},{"id":"dog-happy","label":"开心","dog":"陨石边牧"},{"id":"dog-sleep","label":"睡觉","dog":"小金毛"},{"id":"dog-confused","label":"疑惑","dog":"陨石边牧"},{"id":"dog-stars","label":"星星眼","dog":"陨石边牧"},{"id":"dog-smug","label":"得意","dog":"小金毛"},{"id":"dog-angry","label":"生气","dog":"陨石边牧"}]);
+  const validStickerImage=v=>typeof v==='string'&&v.length<=32000&&/^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(v);
+  const stickerLabel=v=>String(v||'').replace(/[\r\n\[\]<>|｜]/g,' ').trim().slice(0,30);
+  const customStickerPacks=p=>Array.isArray(p?.sticker_packs)?p.sticker_packs:[];
+  const stickerCatalog=p=>[...BUILTIN_STICKERS,...customStickerPacks(p).flatMap(pack=>Array.isArray(pack?.items)?pack.items.filter(s=>s&&/^custom-[a-z0-9-]+$/i.test(s.id)&&validStickerImage(s.src)&&stickerLabel(s.label)):[])];
+  const stickerById=(p,id)=>stickerCatalog(p).find(s=>s.id===id);
+  const parseChatSticker=raw=>String(raw??'').trim().match(/^\[\[STICKER:\s*([a-z0-9-]{1,100})\s*\]\]$/i)?.[1]||'';
+  const stickerRowsAllowed=(rows,p)=>rows.every(r=>!parseChatSticker(r.original)||Boolean(stickerById(p,parseChatSticker(r.original))));
+  const stickerMessageText=s=>'[发送表情包：'+[s.dog,stickerLabel(s.label)].filter(Boolean).join(' · ')+']';
   const photoDescriptionText=(sender,description)=>'['+(sender==='user'?'对方':'我')+'发送了一张照片：'+description+']';
   const isGalleryImage=v=>typeof v==='string'&&v.length<=1500000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(v);
   let photoDbPromise;
@@ -125,7 +134,7 @@
     if(!rawStr)return ['…'];
     let parts=explicitChatParts(rawStr);
     if(!parts.length&&(isBareChatDivider(rawStr.replace(PROTOCOL_LEADING_TAG_RE,''))||isNarrationMarker(cleanChatBubbleText(rawStr))))return [];
-    if(parts.some(p=>(p.includes('[[PHOTO:')&&!parseChatPhoto(p))||(p.includes('[[VOICE:')&&!parseChatVoice(p))||(p.includes('[[LOCATION:')&&!parseChatLocation(p)))||(parts.length>4&&parts.some(p=>parseChatPhoto(p)||parseChatVoice(p)||parseChatLocation(p))))return [];
+    if(parts.some(p=>(p.includes('[[PHOTO:')&&!parseChatPhoto(p))||(p.includes('[[VOICE:')&&!parseChatVoice(p))||(p.includes('[[LOCATION:')&&!parseChatLocation(p))||(p.includes('[[STICKER:')&&!parseChatSticker(p)))||(parts.length>4&&parts.some(p=>parseChatPhoto(p)||parseChatVoice(p)||parseChatLocation(p)||parseChatSticker(p))))return [];
     if(parts.length===1&&parts[0].length>=120&&!parseChatPhoto(parts[0])&&!parseChatVoice(parts[0])&&!parseChatLocation(parts[0])){
       const sentences=parts[0].match(/[^。！？!?]+[。！？!?]+|[^。！？!?]+$/g)?.map(s=>cleanChatBubbleText(s)).filter(Boolean)||[parts[0]];
       if(sentences.length>=2){
@@ -159,7 +168,7 @@
           if(!row||typeof row.original!=='string'||typeof row.zh!=='string')return [];
           const original=cleanChatBubbleText(row.original),zh=row.zh.trim();
           if(!original||original.length>4000||zh.length>8000||/[\r\n]/.test(original)||/[|｜]{2,}/.test(original)||isBareChatDivider(original)||isNarrationMarker(original))return [];
-          if((original.includes('[[PHOTO:')&&!parseChatPhoto(original))||(original.includes('[[VOICE:')&&!parseChatVoice(original))||(original.includes('[[LOCATION:')&&!parseChatLocation(original)))return [];
+          if((original.includes('[[PHOTO:')&&!parseChatPhoto(original))||(original.includes('[[VOICE:')&&!parseChatVoice(original))||(original.includes('[[LOCATION:')&&!parseChatLocation(original))||(original.includes('[[STICKER:')&&!parseChatSticker(original)))return [];
           result.push({original,zh});
         }
         return result;
@@ -177,7 +186,7 @@
     // response only when its original has no Chinese and its zh is valid.
     const fallback=photo&&!/[\u3400-\u9fff]/.test(photo)&&/[\u3400-\u9fff]/.test(zh)?parseChatPhoto('[[PHOTO: '+zh+']]'):'';
     const m=write(p.id,c.id,'ai','chat',fallback?'[[PHOTO: '+fallback+']]':row.original,engine,at);
-    if(!photo&&!m.photo_kind&&engine==='live'&&db.connection.auto_translate!==false&&zh&&zh!==row.original){
+    if(!photo&&!m.photo_kind&&!m.sticker_id&&engine==='live'&&db.connection.auto_translate!==false&&zh&&zh!==row.original){
       db.translations ||= {};
       db.translations[m.id]={message_id:m.id,profile_id:p.id,character_id:c.id,content_version:computeContentVersion(cleanChatBubbleText(m.text)),target_lang:'zh-CN',translated_text:zh,status:'ready',error_code:'',error_message:'',provider_model:db.connection.model||'',updated_at:stamp(),source:'same_reply'};
     }

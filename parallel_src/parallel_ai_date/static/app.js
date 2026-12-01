@@ -1178,6 +1178,88 @@ const chatPhotoAsset=sender=>{
   if(script?.src)url.search=new URL(script.src).search;
   return url.href;
 };
+const BUILTIN_STICKER_IDS=new Set(["dog-shock","dog-happy","dog-sleep","dog-confused","dog-stars","dog-smug","dog-angry"]);
+function stickerAsset(id){
+  if(globalThis.ParallelStickerAssets?.[id])return globalThis.ParallelStickerAssets[id];
+  if(id!=='dog-cover'&&!BUILTIN_STICKER_IDS.has(id))return '';
+  const script=Array.from(document.scripts||[]).find(x=>/\/app\.js(?:[?#]|$)/.test(x.src||''));
+  const url=new URL('sticker-'+id+'.png',script?.src||new URL('./parallel/',location.href));
+  if(script?.src)url.search=new URL(script.src).search;
+  return url.href;
+}
+function stickerSrc(id){
+  if(BUILTIN_STICKER_IDS.has(id))return stickerAsset(id);
+  const packs=activeProfile()?.sticker_packs;
+  const s=Array.isArray(packs)?packs.flatMap(p=>Array.isArray(p?.items)?p.items:[]).find(s=>s?.id===id):null;
+  return typeof s?.src==='string'&&/^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(s.src)?s.src:'';
+}
+function renderChatSticker(m){
+  const src=stickerSrc(m.sticker_id);
+  return src?'<img class="chat-sticker-image" src="'+esc(src)+'" alt="'+esc(m.sticker_label||'表情包')+'" loading="lazy">':'<span class="caption">'+esc(m.sticker_label||'表情包')+'（图片不可用）</span>';
+}
+function closeStickerPicker(){
+  const root=$('chat-sticker-picker');if(!root)return;
+  const panel=root.parentElement;root.remove();const grid=panel?.querySelector('.chat-plus-grid');if(grid)grid.hidden=false;
+}
+async function stickerImageFile(file){
+  if(!/^image\/(?:png|jpeg|webp|gif)$/.test(file.type)||file.size>8*1024*1024)throw Error('请选择小于 8 MB 的 PNG、JPEG、WebP 或 GIF 图片');
+  const url=URL.createObjectURL(file);
+  try{
+    const img=new Image();await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=()=>reject(Error('图片无法读取'));img.src=url;});
+    for(const max of [180,144,112,88]){
+      const cv=document.createElement('canvas'),scale=Math.min(1,max/Math.max(img.naturalWidth,img.naturalHeight));cv.width=Math.max(1,Math.round(img.naturalWidth*scale));cv.height=Math.max(1,Math.round(img.naturalHeight*scale));cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
+      for(const quality of [.85,.65,.45]){
+        const src=cv.toDataURL('image/webp',quality);
+        if(src.length<=32000&&/^data:image\/(?:webp|png|jpeg);base64,/.test(src))return {src,label:file.name.replace(/\.[^.]+$/,'').slice(0,30)||'表情包'};
+      }
+    }
+    throw Error('图片太复杂，无法压缩到表情包大小');
+  }finally{URL.revokeObjectURL(url);}
+}
+async function openStickerPicker(){
+  if(!globalThis.ParallelOffline||state.chatMode!=='chat'||!state.threadId)return toast('请在网页版手机聊天模式发送表情包');
+  const pid=state.activeId,cid=state.threadId,panel=$('chat-plus-panel');
+  if(!panel)return;
+  closeStickerPicker();const grid=panel.querySelector('.chat-plus-grid');if(grid)grid.hidden=true;
+  const root=document.createElement('section');root.id='chat-sticker-picker';root.className='chat-sticker-picker';panel.append(root);root.innerHTML='<div class="caption">正在读取表情包…</div>';
+  const current=()=>root.isConnected&&isCurrentPair(pid,cid)&&state.chatMode==='chat';
+  let data,selected='builtin',pending=[],draftName='';
+  try{data=await api('/stickers',{profileId:pid});}catch(e){if(current())closeStickerPicker();return toast(e.message);}
+  if(!current())return;
+  const builtin={id:'builtin',items:data.builtin};
+  function render(){
+    if(!current())return;
+    const packs=[builtin,...data.packs],pack=packs.find(p=>p.id===selected);
+    const tab=(id,src,label)=>'<button type="button" class="sticker-tab '+(selected===id?'active':'')+'" data-sticker-tab="'+esc(id)+'" aria-label="'+esc(label)+'" title="'+esc(label)+'">'+(src?'<img src="'+esc(src)+'" alt="">':'♡')+'</button>';
+    root.innerHTML='<div class="sticker-picker-head"><b>表情包</b><button type="button" data-sticker-close aria-label="关闭表情包">×</button></div><div class="sticker-tabs">'+tab('add','','新增表情包系列')+tab('builtin',stickerAsset('dog-cover'),'内置表情包')+data.packs.map(p=>tab(p.id,p.items[0]?.src,p.name)).join('')+'</div><div class="sticker-picker-content">'+(selected==='add'?'<div class="sticker-custom"><label>系列名称<input id="sticker-pack-name" maxlength="25" placeholder="我的表情包" value="'+esc(draftName)+'"></label><input id="sticker-files" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif" hidden><button type="button" class="sticker-upload" data-sticker-upload>＋ 选择图片（支持多选）</button><div class="caption">为每张图片填写情绪名称，角色也会使用这些标签。GIF 将保存为静态贴纸。</div>'+pending.map((s,i)=>'<label class="sticker-custom-row"><img src="'+esc(s.src)+'" alt=""><input data-sticker-label="'+i+'" maxlength="30" value="'+esc(s.label)+'" placeholder="情绪名称"></label>').join('')+'<button type="button" class="btn primary" data-sticker-save '+(!pending.length?'disabled':'')+'>添加系列</button></div>':(pack&&pack.id!=='builtin'?'<div class="caption">'+esc(pack.name)+'</div>':'')+'<div class="sticker-grid">'+(pack?.items||[]).map(s=>'<button type="button" class="sticker-tile" data-sticker-send="'+esc(s.id)+'" title="'+esc(s.label)+'"><img src="'+esc(pack.id==='builtin'?stickerAsset(s.id):s.src)+'" alt=""><span>'+esc(s.label)+'</span></button>').join('')+'</div>')+'</div>';
+    const name=$('sticker-pack-name');if(name)name.oninput=()=>draftName=name.value;
+    root.querySelectorAll('[data-sticker-label]').forEach(el=>el.oninput=()=>{pending[Number(el.dataset.stickerLabel)].label=el.value;});
+    const files=$('sticker-files');if(files)files.onchange=async()=>{
+      const chosen=Array.from(files.files||[]);if(!chosen.length)return;
+      if(chosen.length>24)return toast('每个系列最多 24 张图片');
+      try{const prepared=await Promise.all(chosen.map(stickerImageFile));if(current()&&selected==='add'){pending=prepared;render();}}catch(e){toast(e.message);}
+    };
+  }
+  root.onclick=async e=>{
+    const el=e.target.closest('button');if(!el||!current()||el.disabled)return;
+    if(el.hasAttribute('data-sticker-close')){closeStickerPicker();return;}
+    if(el.dataset.stickerTab){selected=el.dataset.stickerTab;render();return;}
+    if(el.hasAttribute('data-sticker-upload')){$('sticker-files')?.click();return;}
+    if(el.hasAttribute('data-sticker-save')){
+      if(!draftName.trim()||pending.some(s=>!s.label.trim()))return toast('请填写系列名称与每张表情的名称');
+      el.disabled=true;
+      try{const r=await api('/sticker-pack',{profileId:pid,name:draftName,items:pending});const p=state.profiles.find(x=>x.id===pid);if(p)p.sticker_packs=r.packs;if(current()){data.packs=r.packs;selected=r.pack.id;draftName='';pending=[];render();}}catch(err){toast(err.message);el.disabled=false;}return;
+    }
+    if(el.dataset.stickerSend){
+      if(state.chatBusy||state.flushBusy)return;
+      state.chatBusy=true;el.disabled=true;const quote=activeQuote();
+      try{const r=await api('/message',{profileId:pid,characterId:cid,text:'[[STICKER: '+el.dataset.stickerSend+']]',...(quote?{quoteMessageId:quote.id}:{})});if(quote&&activeChatQuote===quote)activeChatQuote=null;if(isCurrentPair(pid,cid)){if(r.queue)state.queue=r.queue;if(r.taskState)state.taskState=r.taskState;pinCurrentChat();await loadThreads(cid);}else refreshInboxQuietly(pid);if(r.warning)toast(r.warning);}
+      catch(err){toast(err.message);}
+      finally{state.chatBusy=false;el.disabled=false;if(isCurrentPair(pid,cid))renderMessages();}
+    }
+  };
+  render();const body=$('chat-body');if(body)scheduleChatScroll(body,bindChatScroll(body));
+}
 const chatPhotoCache=new Map();
 const chatPhotoKey=(pid,cid,ref)=>JSON.stringify([pid,cid,ref]);
 function renderChatPhoto(m){
@@ -1425,7 +1507,7 @@ function renderChatMessagesHtml(c){
     const origText=cleanBodyText(m.text,m.sender),voice=m.mode==='chat'?voiceTranscript(m.text):'',sharedLocation=m.mode==='chat'?locationName(m.text):'';
     let translationHtml='';
     let translationActionBtn='';
-    if(m.sender==='ai'&&isRealMsg&&!m.photo_kind){
+    if(m.sender==='ai'&&isRealMsg&&!m.photo_kind&&!m.sticker_id){
       const needsTr=Boolean(visibleChatTranslation(m))||Boolean(state.translations?.[m.id]?.status==='ready')||needsChineseTranslationClient(voice||sharedLocation||origText,ignoreNames);
       if(needsTr){
         const ver=computeContentVersionClient(origText);
@@ -1469,7 +1551,7 @@ function renderChatMessagesHtml(c){
       }
     }
     const time=`<span>${fmtTime(m.created_at)}${m.edited_at?' · 已编辑':''}${m.engine==='demo'?' · 演示回复':''}</span>${receiptHtml}${translationActionBtn}`;
-    return `<div class="bubble-row ${m.sender==='user'?'mine':''}" data-message-id="${esc(m.id||'')}">${m.sender==='ai'?avatar({...c,avatar:c.portrait}):''}<div><div class="bubble ${translationHtml?'is-bilingual':''} ${isRealMsg?'bubble-tappable':''}" ${isRealMsg?'role="button" tabindex="0" data-action="open-chat-bubble-actions" data-id="'+esc(m.id)+'" aria-label="点击消息查看操作"':''}><div class="bubble-orig">${m.quote?'<div class="chat-quoted-content"><b>引用 '+esc(m.quote.sender==='user'?'自己':displayName(c))+'</b><span>'+esc(m.quote.text||'')+'</span></div>':''}${m.photo_kind?renderChatPhoto(m):voice?renderChatVoice(m,voice):sharedLocation?renderChatLocation(m,sharedLocation):esc(origText)}</div>${voice||sharedLocation?'':translationHtml}</div><div class="chat-time">${time}</div></div></div>`;
+    return `<div class="bubble-row ${m.sender==='user'?'mine':''}" data-message-id="${esc(m.id||'')}">${m.sender==='ai'?avatar({...c,avatar:c.portrait}):''}<div><div class="bubble ${m.sticker_id?'sticker-bubble':''} ${translationHtml?'is-bilingual':''} ${isRealMsg?'bubble-tappable':''}" ${isRealMsg?'role="button" tabindex="0" data-action="open-chat-bubble-actions" data-id="'+esc(m.id)+'" aria-label="点击消息查看操作"':''}><div class="bubble-orig">${m.quote?'<div class="chat-quoted-content"><b>引用 '+esc(m.quote.sender==='user'?'自己':displayName(c))+'</b><span>'+esc(m.quote.text||'')+'</span></div>':''}${m.sticker_id?renderChatSticker(m):m.photo_kind?renderChatPhoto(m):voice?renderChatVoice(m,voice):sharedLocation?renderChatLocation(m,sharedLocation):esc(origText)}</div>${voice||sharedLocation?'':translationHtml}</div><div class="chat-time">${time}</div></div></div>`;
   }).join('');
 
   const typingHtml=charTyping?`<div class="typing-inline" role="status" aria-live="polite"><span class="typing-label">对方正在输入中</span><span class="typing-ellipsis"><i>.</i><i>.</i><i>.</i></span></div>`:'';
@@ -1629,6 +1711,7 @@ function renderMessages(){
     const quoteSlot=$('chat-quote-slot');if(quoteSlot)quoteSlot.innerHTML=chatQuoteBar();
     const plusPanel=$('chat-plus-panel');
     if(plusPanel)plusPanel.classList.toggle('open',Boolean(state.chatPlusOpen));
+    if(meeting||!state.chatPlusOpen)closeStickerPicker();
     renderVoiceMode();
     updateQueueCountdown();
     return;
@@ -3439,6 +3522,7 @@ if(a==='quick-switch-profile'){
 }
 if(a==='toggle-chat-plus'){
   state.chatPlusOpen=!state.chatPlusOpen;
+  if(!state.chatPlusOpen)closeStickerPicker();
   el.classList.toggle('active',state.chatPlusOpen);
   el.classList.toggle('is-open',state.chatPlusOpen);
   el.setAttribute('aria-expanded',state.chatPlusOpen?'true':'false');
@@ -3458,6 +3542,7 @@ if(a==='open-chat-location')return openChatLocation(el.dataset.id);
 if(a==='chat-voice-compose')return openVoiceComposer();
 if(a==='chat-voice-keyboard')return toggleVoiceMode(false);
 if(a==='chat-plus-item'){
+  if(el.dataset.feature==='sticker')return openStickerPicker();
   if(el.dataset.feature==='photo')return openPhotoChooser();
   if(el.dataset.feature==='voice')return toggleVoiceMode(true);
   if(el.dataset.feature==='location')return openLocationComposer();

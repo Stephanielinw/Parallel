@@ -879,6 +879,7 @@
         const targetMsg=db.messages.find(m=>m.id===mid&&m.profile_id===p.id&&m.character_id===c.id);
         if(!targetMsg)bodyErr('消息不存在');
         if(targetMsg.recalled||targetMsg.engine==='recalled')bodyErr('已撤回的消息无法编辑');
+        if(targetMsg.sticker_id)bodyErr('表情包不能作为普通文字编辑，请撤回后重新发送');
         if(targetMsg.mode==='meeting'){
           const rel=requireMatch(p.id,c.id),meetingId=rel.active_meeting_id||'';
           if(rel.mode!=='meeting'||!meetingId||targetMsg.meeting_id!==meetingId||targetMsg.sender!=='user')
@@ -1148,6 +1149,20 @@
           return {ok:false,calledApi:true,engine:'live',translations:getMatchedTranslationsForThread(p.id,c.id,threadMsgs),translatedIds:[],cachedIds,skippedIds,failedIds,apiError:apiErr};
         }
       }
+      case '/stickers':{
+        const p=getP(data.profileId||params.get('profileId'));
+        return {builtin:BUILTIN_STICKERS,packs:customStickerPacks(p)};
+      }
+      case '/sticker-pack':{
+        const p=getP(data.profileId),name=stickerLabel(data.name),items=data.items;
+        if(!name||!Array.isArray(items)||!items.length||items.length>24||items.some(s=>!stickerLabel(s?.label)||!validStickerImage(s?.src)))bodyErr('系列需包含 1–24 张有效图片与名称');
+        const pack={id:'pack-'+uid(),name,items:items.map(s=>({id:'custom-'+uid(),label:stickerLabel(s.label),src:s.src}))};
+        const next=[...customStickerPacks(p),pack];
+        if(next.length>12||JSON.stringify(next).length>600000)bodyErr('自定义表情包容量已达上限，请减少图片大小或数量');
+        const old=p.sticker_packs;p.sticker_packs=next;
+        try{save();}catch(e){if(old===undefined)delete p.sticker_packs;else p.sticker_packs=old;throw e;}
+        return {pack,packs:next};
+      }
       case '/chat-photos':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
         if(r.mode!=='chat')bodyErr('照片只能在手机聊天模式发送');
@@ -1207,12 +1222,13 @@
         let user=null;
         if(route==='/message'){
           const txt=String(data.text||'').trim();if(!txt||txt.length>4000)bodyErr('消息长度需在 1–4000 字之间');
+          if(txt.includes('[[STICKER:')&&(mode!=='chat'||!stickerById(p,parseChatSticker(txt))))bodyErr('表情包不存在或不属于当前身份');
           user=write(p.id,c.id,'user',mode,txt,'human',0,mode==='chat'?String(data.quoteMessageId||''):'');
           if(mode==='meeting')activeMeetingLocationHistory(p,c);
-          detectAndApplyCorrection(p,c,user);
-          event(p.id,c.id,'user_message','与 '+p.name+' 的'+(mode==='meeting'?'见面':'聊天')+'：'+txt.slice(0,180));
+          if(!user.sticker_id)detectAndApplyCorrection(p,c,user);
+          event(p.id,c.id,'user_message','与 '+p.name+' 的'+(mode==='meeting'?'见面':'聊天')+'：'+user.text.slice(0,180));
           if(mode==='chat'){
-            const queue=enqueue(p.id,c.id,user.id,txt);
+            const queue=enqueue(p.id,c.id,user.id,user.text);
             save();
             return {user,reply:null,replies:[],queued:true,paused:Boolean(queue.paused),taskState:getTaskState(p.id,c.id,'chat'),mode,queue,autoMeeting:null,auto_meeting:false};
           }

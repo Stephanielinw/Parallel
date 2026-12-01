@@ -756,3 +756,30 @@ html,body,#root{width:100%;height:100%;min-height:0;margin:0;overflow:hidden;ove
 .video-call-composing .voice-call-transcript{min-height:44px}
 @media(max-height:630px){.video-call-screen{gap:5px}.video-call-frame{width:min(100%,210px,28dvh);border-radius:14px}.video-call-composing .video-call-frame{width:min(100%,90px,13dvh)}.video-call-frame-note{display:none}.video-call-screen .voice-call-compose{gap:3px}.video-call-composing .voice-call-compose textarea{max-height:52px;min-height:34px;padding:5px 8px}}
 @media(max-height:460px){.video-call-composing .video-call-stage{display:none}.video-call-composing .voice-call-transcript{min-height:30px}.video-call-composing .voice-call-header h2{font-size:14px}}
+
+/* Shared chat sticker picker. */
+.chat-plus-grid[hidden]{display:none!important}
+.chat-sticker-picker{background:var(--cream);border-radius:12px;color:var(--ink);width:100%;min-width:0}
+.sticker-picker-head{display:flex;align-items:center;justify-content:space-between;padding:8px 12px}
+.sticker-picker-head button,.sticker-tab,.sticker-tile{border:0;background:transparent;color:inherit;cursor:pointer;font:inherit}
+.sticker-picker-head button{font-size:20px;line-height:1;color:var(--soft)}
+.sticker-tabs{display:flex;gap:8px;align-items:center;overflow-x:auto;padding:0 12px 8px;border-bottom:1px solid var(--line)}
+.sticker-tab{flex:none;width:44px;height:42px;border:1px solid transparent;border-radius:11px;display:flex;align-items:center;justify-content:center;padding:3px}
+.sticker-tab:first-child{color:var(--pink);border:1px dashed var(--blush);font-size:24px}
+.sticker-tab.active{background:var(--butter);border-color:var(--line)}
+.sticker-tab:first-child.active{background:var(--blush)}
+.sticker-tab img{height:35px;width:35px;object-fit:contain}
+.sticker-picker-content{max-height:min(240px,34vh);overflow:auto;padding:8px 12px}
+.sticker-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.sticker-tile{display:flex;flex-direction:column;align-items:center;gap:2px;border-radius:9px;min-width:0;padding:2px;color:var(--muted);font-size:11px}
+.sticker-tile:hover,.sticker-tile:focus-visible{background:var(--bg)}
+.sticker-tile img{width:100%;height:60px;object-fit:contain}
+.sticker-tile span{width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center}
+.sticker-custom{display:grid;gap:8px}
+.sticker-custom label{display:grid;gap:4px;font-size:12px}
+.sticker-custom input:not([type=file]){width:100%;min-width:0;border:1px solid var(--line);background:var(--bg);border-radius:9px;padding:8px;color:var(--ink);font:inherit}
+.sticker-upload{border:1px dashed var(--blush);border-radius:10px;padding:9px;color:var(--pink-dark);background:var(--cream);cursor:pointer}
+.sticker-custom .sticker-custom-row{display:flex;align-items:center;gap:8px}
+.sticker-custom-row img{width:38px;height:38px;object-fit:contain}
+.bubble.sticker-bubble,.bubble-row.mine .bubble.sticker-bubble{background:transparent!important;border:0!important;box-shadow:none!important;padding:0!important}
+.chat-sticker-image{display:block;width:min(112px,34vw);height:min(112px,34vw);object-fit:contain}
