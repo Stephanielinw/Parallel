@@ -42,3 +42,15 @@ assert(!a.includes("\${esc(s.start)} – \${esc(s.end)}"));assert(!a.includes("\
 assert(o.includes("sys+='\\n'+chatClockContext(workingHistory,options.simulatedAt||Date.now())"),'clock context must come LAST in chat system instructions');
 assert(o.includes("['live','demo'].includes(engine)&&!isChatArtifact(m))reconcilePhoneActivity"));
 console.log('Sleep wake reconciliation, cross-midnight current time and start-only monitoring passed');
+
+const displaySource=a.slice(a.indexOf('const fmtMessageTime='),a.indexOf('const genderText='));
+const displayTime=new Function(displaySource+'\nreturn fmtMessageTime')();
+assert.equal(displayTime(new Date(2026,10,30,21,45).toISOString()),'2026-11-30 21:45');
+assert.equal(displayTime(new Date(2026,11,1,10,3).toISOString()),'2026-12-01 10:03');
+assert.equal(displayTime(new Date(2027,0,1,0,0).toISOString()),'2027-01-01 00:00');
+assert.equal(displayTime(undefined),'时间未知');
+assert.equal(displayTime('invalid'),'时间未知');
+assert.equal((a.match(/fmtMessageTime\(m\.created_at\)/g)||[]).length,4);
+assert(a.includes('fmtMessageTime(rec.started_at)')&&a.includes('fmtMessageTime(e.at)'));
+assert(a.includes('data.nowTime||fmtTime(new Date().toISOString())'),'monitor schedule remains time-only');
+console.log('Full local date display for phone, calls, novel and daily record timestamps passed.');
