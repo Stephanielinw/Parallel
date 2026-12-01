@@ -2786,7 +2786,8 @@
       m.started_at&&(localDateStr(m.started_at)===dateStr||localDateStr(m.ended_at||m.finished_at||m.started_at)===dateStr));
     const messages=messagesOf(p.id,c.id).filter(m=>m.created_at&&localDateStr(m.created_at)===dateStr&&
       m.engine!=='recalled'&&!m.recalled);
-    return {actual,projected,meetingRecords,messages};
+    const ownLife=all.filter(s=>s?.source==='life_simulation'&&s.is_simulated===true&&!s.is_planned&&!s.is_unconfirmed&&s.simulation_receipt);
+    return {actual,projected:projected.filter(s=>!ownLife.includes(s)),meetingRecords,messages,ownLife};
   };
   const diaryRows=slots=>slots.map(s=>String(s.start||'')+'-'+String(s.end||'')+
     ' 【'+String(s.location||'地点未知')+'】'+String(s.activity||'')+
@@ -2838,47 +2839,40 @@
       engine:'demo',created_at:stamp()
     };
   };
-  const ensureDiariesUpToDate=(p,c)=>{
-    db.diaries ||= {};
-    const key=pairKey(p.id,c.id);
-    if(!db.diaries[key]||typeof db.diaries[key].byDate!=='object'){
-      db.diaries[key]={byDate:{}};
-    }
-    const diaryStore=db.diaries[key];
-    const survStore=getSurveillanceStore(p,c);
-    const today=localDateStr();
-    let newlyGenerated=[];
-    const pastDates=Object.keys(survStore.byDate).filter(d=>d<today).sort((a,b)=>a.localeCompare(b));
-    for(const dStr of pastDates){
-      if(!diaryStore.byDate[dStr]){
-        diaryStore.byDate[dStr]=buildDefaultDiary(p,c,dStr,survStore.byDate[dStr]);
-        newlyGenerated.push(dStr);
-      }
-    }
-    return {diaryStore,newlyGenerated};
-  };
-  async function ensureLiveDiary(p,c,targetDate='',forceRefresh=false){
-    if(characterFrozen(p.id,c.id))return null;
-    const {diaryStore}=ensureDiariesUpToDate(p,c);
-    const today=localDateStr();
-    const yesterday=offsetDateStr(today,-1);
-    const avail=Object.keys(diaryStore.byDate).sort((a,b)=>b.localeCompare(a));
-    const dStr=(targetDate&&/^\d{4}-\d{2}-\d{2}$/.test(targetDate)&&targetDate<today)?targetDate:(avail[0]||yesterday);
-    const survRec=getOrInitSurveillance(p,c,dStr);
-    if(!diaryStore.byDate[dStr]||(forceRefresh&&pub().mode!=='live')){
-      diaryStore.byDate[dStr]=buildDefaultDiary(p,c,dStr,survRec);
-    }
-    const entry=diaryStore.byDate[dStr];
-    delete entry._lastApiError;
-    // Existing diaries remain intact until explicit refresh; no surprise paid rewrite.
-    if(pub().mode!=='live')return entry;
-    if(entry.stale_after_recovery&&!forceRefresh)return entry;
-    if(entry.engine==='live'&&!forceRefresh)return entry;
+  // Reading archives never creates an entry or paid task.
+  const ensureDiariesUpToDate=(p,c)=>({diaryStore:db.diaries?.[pairKey(p.id,c.id)]||{byDate:{}},newlyGenerated:[]});
+  const diaryMode=r=>['active','daily','off'].includes(r?.diary_mode)?r.diary_mode:'active';
+  function diaryDateEligible(p,c,dateStr,now=Date.now()){
+    const r=relation(p.id,c.id),today=localDateStr(now);
+    if(!r||r.status!=='matched'||diaryMode(r)==='off'||characterFrozen(p.id,c.id)||!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)||dateStr>=today||
+       !Number.isFinite(Date.parse(dateStr+'T00:00:00Z'))||new Date(dateStr+'T00:00:00Z').toISOString().slice(0,10)!==dateStr)return false;
+    if(r.diary_created_at&&dateStr<localDateStr(r.diary_created_at))return false;
+    const gap=freezeReconnect(p.id,c.id);
+    if(gap?.from&&gap?.to&&dateStr>=localDateStr(gap.from)&&dateStr<=localDateStr(gap.to))return false;
+    const rec=db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[dateStr],e=diarySourceEvidence(p,c,dateStr,rec);
+    const userMessage=e.messages.some(m=>m.sender==='user'&&(!r.diary_created_at||Date.parse(m.created_at)>=Date.parse(r.diary_created_at)));
+    if(userMessage||e.meetingRecords.some(m=>(m.entries||[]).some(row=>row.sender==='user'&&localDateStr(row.created_at||m.started_at)===dateStr)))return true;
+    return diaryMode(r)==='daily'&&Boolean(r.diary_mode_since)&&dateStr>=r.diary_mode_since&&e.ownLife.length>0;
+  }
+  async function ensureLiveDiary(p,c,dStr){
+    const r=relation(p.id,c.id),key=pairKey(p.id,c.id);
+    if(pub().mode!=='live'||!diaryDateEligible(p,c,dStr))return null;
+    db.diaries||={};const diaryStore=db.diaries[key]||={byDate:{}};
+    diaryStore.byDate||={};diaryStore.attempts||={};
+    if(diaryStore.byDate[dStr]||diaryStore.attempts[dStr])return diaryStore.byDate[dStr]||null;
+    const survRec=db.surveillance?.[key]?.byDate?.[dStr];
+    const snapshot=JSON.stringify(diarySourceEvidence(p,c,dStr,survRec)),revision=freezeEpoch(p.id,c.id);
+    const entry=buildDefaultDiary(p,c,dStr,survRec);
+    const attempt=diaryStore.attempts[dStr]={status:'sent',at:stamp()};
+    save();await mainFlush();
+    const valid=()=>db.diaries?.[key]===diaryStore&&relation(p.id,c.id)===r&&freezeEpoch(p.id,c.id)===revision&&diaryDateEligible(p,c,dStr)&&!diaryStore.byDate[dStr]&&JSON.stringify(diarySourceEvidence(p,c,dStr,db.surveillance?.[key]?.byDate?.[dStr]))===snapshot;
+    if(!valid()){attempt.status='invalidated';save();return null;}
     try{
       const intimacy=computeIntimacyInfo(p,c);
       const evidence=diarySourceEvidence(p,c,dStr,survRec);
       const slotsTxt=diaryRows(evidence.actual)||'未取得可确认的现场地点记录';
       const planTxt=diaryRows(evidence.projected)||'无';
+      const ownLifeTxt=diaryRows(evidence.ownLife)||'无';
       const meetingTxt=evidence.meetingRecords.map(m=>{
         const turns=(m.entries||[]).filter(e=>e.sender==='user'||e.sender==='ai').slice(-4);
         return '已发生的见面 '+String(m.started_at||'')+' 至 '+String(m.ended_at||m.finished_at||'')+'，最后确认地点：'+String(m.location||'未知')+'；末尾原文：'+turns.map(e=>(e.sender==='user'?p.name:c.name)+'：'+String(e.text||'').replace(/\s+/g,' ').slice(0,180)).join(' / ');
@@ -2894,8 +2888,9 @@
    - 只有当阶段为 deep_love（爱到不行了）时，才会在记录日常之余流露出对 ${p.name} 浓烈的爱意与反复回味。
 3. 严禁使用任何 emoji 表情符号！文风必须符合 ${c.name} 的性格（第一人称“我”，分 3 个自然段，段与段之间用 \\n\\n 分隔）。
 4. 只输出 JSON 对象，格式为：{"title":"《...》","weather":"纯文字天气（如：夜风微凉）","mood":"纯文字心情（如：平静专注）","content":"第一人称日记正文（3段）"}`;
-      const out=await llm([{role:'system',content:sys},{role:'user',content:`【${dStr} 已确认的现场足迹（可以作为事实）】：\n${slotsTxt}\n\n【已发生的线下见面与末尾原文】：\n${meetingTxt}\n\n【${dStr} 计划与模型推演（未证实发生，禁止倒填为事实）】：\n${planTxt}\n\n【${dStr} 与 ${p.name} 的真实消息（消息中的主张或未来计划不自动成为客观事实）】：\n${chatTxt}\n\n请严格区分已发生事实与推测，生成该日日记 JSON。`}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:dStr,background:!forceRefresh});
+      const out=await llm([{role:'system',content:sys},{role:'user',content:`【${dStr} 已确认的现场足迹（可以作为事实）】：\n${slotsTxt}\n\n【已发生的线下见面与末尾原文】：\n${meetingTxt}\n\n【${dStr} 已执行并保存的角色独立生活模拟（角色私人生活，不能据此断言用户参与或目击）】：\n${ownLifeTxt}\n\n【${dStr} 计划与模型推演（未证实发生，禁止倒填为事实）】：\n${planTxt}\n\n【${dStr} 与 ${p.name} 的真实消息（消息中的主张或未来计划不自动成为客观事实）】：\n${chatTxt}\n\n请严格区分已发生事实与推测，生成该日日记 JSON。`}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:dStr,background:true});
       const parsed=JSON.parse(out);
+      if(!valid()){attempt.status='invalidated';save();return null;}
       if(parsed&&parsed.content&&String(parsed.content).trim().length>=30){
         entry.title=String(parsed.title||entry.title).trim().slice(0,40);
         entry.weather=String(parsed.weather||entry.weather).trim().slice(0,16);
@@ -2908,23 +2903,22 @@
         entry.engine='live';
         delete entry.stale_after_recovery;
         entry.updated_at=stamp();
+        diaryStore.byDate[dStr]=entry;attempt.status='completed';
         clearBgError(p.id,c.id,'diary');
-        save();
+        save();await mainFlush();
+      }else{attempt.status='failed';save();
       }
     }catch(e){
       recordBgError(p.id,c.id,'diary',e.apiError||{message:String(e.message||e)});
-      if(forceRefresh)entry._lastApiError=e.apiError||null;
+      attempt.status='uncertain';save();
     }
-    return entry;
+    return diaryStore.byDate[dStr]||null;
   }
   const buildDiaryPayload=(p,c,requestedDate='')=>{
     const {diaryStore,newlyGenerated}=ensureDiariesUpToDate(p,c);
     const today=localDateStr();
-    const latestDate=Object.keys(diaryStore.byDate).sort((a,b)=>b.localeCompare(a))[0]||offsetDateStr(today,-1);
-    const selectedDate=(requestedDate&&/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)&&requestedDate<today)?requestedDate:latestDate;
-    if(!diaryStore.byDate[selectedDate]){
-      diaryStore.byDate[selectedDate]=buildDefaultDiary(p,c,selectedDate,getOrInitSurveillance(p,c,selectedDate));
-    }
+    const latestDate=Object.keys(diaryStore.byDate||{}).sort((a,b)=>b.localeCompare(a))[0]||'';
+    const selectedDate=(requestedDate&&/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)&&requestedDate<today)?requestedDate:(latestDate||offsetDateStr(today,-1));
     const availableDates=Object.keys(diaryStore.byDate).sort((a,b)=>b.localeCompare(a));
     const diary=diaryStore.byDate[selectedDate];
     const intimacy=computeIntimacyInfo(p,c);
@@ -2940,7 +2934,9 @@
       availableDates,
       newlyGenerated,
       intimacy,
-      diary,
+      diary:diary||null,
+      diaryMode:diaryMode(relation(p.id,c.id)),
+      attempt:diaryStore.attempts?.[selectedDate]||null,
       bgError:bgErr,
       apiError:apiErr
     };
@@ -6370,7 +6366,7 @@
         if(prior?.status==='matched'){save();return {direction:'right',matched:true,already_matched:true,character:char(c)}}
         save(); // record the swipe before any slow model call
         const attempt=(prior?.attempts||0)+1,{matched,engine}=await matchDecision(p,c,attempt);
-        db.relations[pairKey(p.id,c.id)]={profile_id:p.id,character_id:c.id,status:matched?'matched':'pending',mode:'chat',hot_chat:Boolean(prior?.hot_chat),attempts:attempt,updated_at:stamp()};
+        db.relations[pairKey(p.id,c.id)]={profile_id:p.id,character_id:c.id,status:matched?'matched':'pending',mode:'chat',hot_chat:Boolean(prior?.hot_chat),attempts:attempt,updated_at:stamp(),...(matched?{diary_created_at:prior?.diary_created_at||stamp(),diary_mode:prior?.diary_mode||'active',diary_mode_since:prior?.diary_mode_since||localDateStr()}: {})};
         let greetingReplies=[],apiError=null,taskState=null,warning='';
         if(matched){
           event(p.id,c.id,'matched',p.name+(again?' 重新匹配':' 首次匹配'));
@@ -6656,13 +6652,32 @@
         save();
         return buildSurveillancePayload(p,c,reqDate);
       }
+      case '/diary-tick':{
+        if(data.allow!==true||pub().mode!=='live')return {generated:false};
+        const p=getP(data.profileId),today=localDateStr();
+        for(const r of Object.values(db.relations)){
+          if(r.profile_id!==p.id||r.status!=='matched'||r.mode!=='chat'||currentVoiceCall(p.id,r.character_id))continue;
+          const c=byId.get(r.character_id);if(!c)continue;
+          const q=queueInfo(p.id,c.id);if(q.count||q.status==='inflight'||q.paused)continue;
+          for(let age=1;age<=7;age++){
+            const day=offsetDateStr(today,-age),store=db.diaries?.[pairKey(p.id,c.id)];
+            if(store?.byDate?.[day]||store?.attempts?.[day]||!diaryDateEligible(p,c,day))continue;
+            const entry=await ensureLiveDiary(p,c,day);
+            return {generated:Boolean(entry),characterId:c.id,date:day};
+          }
+        }
+        return {generated:false};
+      }
+      case '/diary-mode':{
+        const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
+        if(!['active','daily','off'].includes(data.mode))bodyErr('无效日记策略');
+        r.diary_mode=data.mode;r.diary_mode_since=localDateStr();save();await mainFlush();
+        return {mode:r.diary_mode};
+      }
       case '/diary':{
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
-        ensureDiariesUpToDate(p,c);
-        await ensureLiveDiary(p,c,reqDate,Boolean(data.refresh||data.forceRefresh));
-        save();
         return buildDiaryPayload(p,c,reqDate);
       }
       case '/nickname':{

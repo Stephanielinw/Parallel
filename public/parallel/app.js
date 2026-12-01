@@ -298,7 +298,7 @@ async function bootstrap(){
     if(state.activeId)await refreshInboxSnapshot().catch(()=>null);
     await navigate(state.tab);
     await recoverOnOpen(offlineSince);
-    bootReady=true;noteVisible();
+    bootReady=true;noteVisible();void tickDiarySettlement();
     void runArchiveTick();
     if(state.activeId&&state.settings.mode!=='normal'&&state.settings.proactive_mode!=='off'){
       setTimeout(()=>checkProactiveMessages('startup'),1100);
@@ -1893,6 +1893,16 @@ async function tickSurveillanceLife(){
   lifeTickBusy=true;const pid=state.activeId;try{await api('/surveillance-life-tick',{profileId:pid,allow:true});const date=$('surv-date-input');if(state.activeId===pid&&date?.value===localDateStr()&&document.activeElement!==date)await openSurveillanceModal(false,date.value,true);}catch{}finally{lifeTickBusy=false;}
 }
 setInterval(()=>{void tickSurveillanceLife();},60000);
+let diaryTickBusy=false;
+async function tickDiarySettlement(){
+  if(diaryTickBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy||state.flushBusy||state.proactiveBusy||state.revealingBubbles||recoveryBusy||lifeTickBusy)return;
+  diaryTickBusy=true;const pid=state.activeId;
+  try{const result=await api('/diary-tick',{profileId:pid,allow:true});
+    if(result.generated&&state.activeId===pid)delete state.diarySummaryMap[typingPair(pid,result.characterId)];
+  }catch{}finally{diaryTickBusy=false;}
+}
+setInterval(()=>{void tickDiarySettlement();},15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void tickDiarySettlement();});
 function openCharacterHubModal(editingNick=false){
   const thread=state.threads.find(x=>x.character.id===state.threadId);
   if(!thread)return;
@@ -2058,14 +2068,14 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
     }
     const diary=data.diary||{};
     const isLatest=(diary.date===data.latestDate);
-    const curDiaryDate=diary.date||data.latestDate||localDateStr();
-    const maxDiaryDate=data.latestDate||localDateStr();
+    const curDiaryDate=data.selectedDate||diary.date||data.latestDate||localDateStr();
+    const yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);const maxDiaryDate=localDateStr(yesterday);
     const footprints=Array.isArray(diary.footprints)?diary.footprints:[];
     const html=`<div class="kicker">CHARACTER DIARY · 角色私密日记</div>
       <div class="modal-head-bar">
         <div class="modal-head-titles">
           <h2>${esc(dName)} 的日记本</h2>
-          <p class="caption">系统于每日 00:00 根据前日监控行踪自动执笔 · 默认仅展示单篇日记</p>
+          <p class="caption">零点自动结算 · 重新打开应用时检查有资格的历史日期</p>
         </div>
         <div class="modal-head-controls">
           <div class="modal-date-picker" data-action="open-date-picker" title="点击打开日历选择日记日期">
@@ -2073,12 +2083,12 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
             <input type="date" id="diary-date-input" class="modal-date-input" value="${esc(curDiaryDate)}" max="${esc(maxDiaryDate)}" aria-label="选择日记日期">
           </div>
           ${!isLatest?`<button type="button" class="btn soft tiny-btn" data-action="select-diary-date" data-date="${esc(maxDiaryDate)}">最新一篇</button>`:''}
-          ${state.settings?.mode==='live'?`<button type="button" class="btn soft tiny-btn" data-action="refresh-diary" data-date="${esc(curDiaryDate)}">${I('refresh')} 重新执笔</button>`:''}
+          ${globalThis.ParallelOffline?`<div class="modal-head-controls">${['active','daily','off'].map(mode=>`<button type="button" class="btn ${data.diaryMode===mode?'primary':'soft'} tiny-btn" data-action="diary-mode" data-mode="${mode}" data-date="${esc(curDiaryDate)}">${mode==='active'?'互动日记':mode==='daily'?'独立生活日记':'停止生成'}</button>`).join('')}</div>`:''}
         </div>
       </div>
       ${data.bgError?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>上次自动执笔日记未成功（${esc(data.bgError.error_code)}：${esc(data.bgError.title)}），当前展示已保留的日记内容。</span></div>`:''}
       ${diary.stale_after_recovery?`<p class="caption">当日有补发的聊天记录，原日记已保留。需要时可选择重新执笔。</p>`:''}
-      <article class="diary-sheet">
+      ${!data.diary?`<div class="glass-info">${data.attempt?'本日生成未确认；不会自动重复请求。':'这一天暂无已归档日记。翻阅不会触发生成。'}</div>`:`<article class="diary-sheet">
         <header class="diary-sheet-head">
           <div class="diary-meta-pills">
             <span class="diary-date-pill">${I('calendar')}<span>${esc(curDiaryDate)}${isLatest?' · 最新一篇':' · 过往日记'}</span></span>
@@ -2096,7 +2106,7 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
           </div>
           ${footprints.length?`<div class="diary-footprint-chips">${footprints.map(f=>`<span class="diary-fp-chip">${esc(f)}</span>`).join('')}</div>`:''}
         </footer>
-      </article>`;
+      </article>`}`;
     modal(html,`<button class="btn soft" data-action="open-char-hub">返回角色空间</button><button class="btn primary" data-action="close-modal">合上日记</button>`);
     const mEl=document.querySelector('#modal-root .modal');
     if(mEl)mEl.classList.add('modal-wide');
@@ -2546,19 +2556,7 @@ async function checkProactiveMessages(trigger='startup',targetCharId=''){
 async function tickChatQueue(){
   if(!bootReady||recoveryBusy||document.hidden||!state.activeId)return;
   const curDate=localDateStr();
-  if(state.lastKnownDate&&curDate!==state.lastKnownDate){
-    state.lastKnownDate=curDate;
-    if(state.threadId){
-      const pid=state.activeId,cid=state.threadId;
-      api('/diary',{profileId:pid,characterId:cid}).then(d=>{
-        if(d&&state.activeId===pid){
-          state.diaryMap[typingPair(pid,cid)]=d;
-          state.diarySummaryMap[typingPair(pid,cid)]={latestDate:d.latestDate,availableDates:d.availableDates,latestTitle:d.diary?.title||''};
-        }
-        if(d&&!d.bgError&&isCurrentPair(pid,cid))toast('已过零点 · 已根据前日监控自动生成角色最新日记');
-      }).catch(()=>{});
-    }
-  }
+  if(state.lastKnownDate!==curDate){state.lastKnownDate=curDate;void tickDiarySettlement();}
   if(state.tab==='messages'&&state.threadId&&state.chatMode==='chat'&&hasCurrentThreadSnapshot()){
     updateQueueCountdown();
     const q=state.queue;
@@ -3811,7 +3809,7 @@ if(a==='refresh-surveillance')return openSurveillanceModal(true,el.dataset.date|
     if(a==='surv-life-limit'||a==='surv-life-auto'){try{const result=await api('/settings',a==='surv-life-limit'?{life_daily_limit:Number(el.dataset.limit)}:{life_auto_enabled:el.dataset.enabled==='true'});state.settings=result.settings;return openSurveillanceModal(false);}catch(e){toast(e.message);return;}}
 if(a==='select-surv-date')return openSurveillanceModal(false,el.dataset.date||'');
 if(a==='open-diary')return openDiaryModal('',false);
-if(a==='refresh-diary')return openDiaryModal(el.dataset.date||'',true);
+if(a==='diary-mode'){const pid=state.activeId,cid=state.threadId;try{await api('/diary-mode',{profileId:pid,characterId:cid,mode:el.dataset.mode});if(isCurrentPair(pid,cid))await openDiaryModal(el.dataset.date||'');}catch(e){toast(e.message);}return;}
 if(a==='select-diary-date')return openDiaryModal(el.dataset.date||'',false);
 if(a==='surv-enter-meeting'){
   const loc=el.dataset.loc||'';
