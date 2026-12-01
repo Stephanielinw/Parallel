@@ -1811,6 +1811,7 @@ async function changeCharacterFreeze(data){
   }catch(e){toast(e.message);}
 }
 async function changeCharacterRemote(retry=false){
+  if(!globalThis.ParallelOffline)return toast('不见面模式仅在网页版 / 单 HTML 版支持');
   const pid=state.activeId,cid=state.threadId,thread=state.threads.find(t=>t.character.id===cid);
   if(!thread)return;
   if(retry&&!confirm('旧请求可能已计费，确定重新生成角色生活事件？'))return;

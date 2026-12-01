@@ -46,6 +46,8 @@
       const result=parseRemoteEvent(raw);
       if(!recordRemoteEvent(r,ticket,result.reason,result.original))return [];
       const replies=writeChatReplyRows(p,c,[{original:result.original,zh:result.zh}],'live');
+      // A model-authored announcement is actual SMS evidence; a proposed itinerary is not.
+      syncSurveillanceFromChat(p,c,[],result.original+' / '+result.zh,Date.now());
       r.updated_at=stamp();
       save();return replies;
     }catch{return [];}
