@@ -193,7 +193,11 @@
     const baselineTokens=resolveTaskMaxTokens(db.connection,mode,entryPoint,options.max_tokens);
     const reqMaxTokens=options.min_output_tokens&&mode==='meeting_summary'?Math.min(4096,Math.max(baselineTokens,options.min_output_tokens)):baselineTokens;
     const extraCanon=pObj&&cObj&&['surveillance','diary','meeting_summary','archive'].includes(mode)?profileCanonContext(pObj):'';
-    const modelMessages=extraCanon?[{role:'system',content:extraCanon},...messages]:messages;
+    const baseMessages=extraCanon?[{role:'system',content:extraCanon},...messages]:messages;
+    const worldPrimary=['chat','meeting','call'].includes(mode),worldHistorical=['surveillance','diary'].includes(mode);
+    const worldAt=options.worldDate?Math.min(Date.now(),Date.parse(options.worldDate+'T23:59:59')||Date.now()):Number(options.simulatedAt)||0;
+    const disturbance=(worldPrimary||worldHistorical||mode==='match')?worldPlan(pObj,cObj?.id,worldAt,worldPrimary):null;
+    const modelMessages=worldAugment(baseMessages,disturbance,worldPrimary?'primary':'historical');
     let squarePlan=null;try{squarePlan=squarePrepare(options);}catch(e){console.warn('Square context skipped:',String(e?.message||e));}
     const payload={model:s.model,messages:await resolveChatPhotoInput(squareAugment(modelMessages,squarePlan)),temperature:options.temperature??s.temperature,top_p:s.top_p,max_tokens:reqMaxTokens};
     if(options.json_mode&&options.omit_response_format!==true)payload.response_format={type:'json_object'};
@@ -426,7 +430,8 @@
       });
     }
     const squareResult=squareSeparate(result,squarePlan,isTruncated);
-    const rawTrimmed=String(squareResult.primary||'').trim();
+    const worldResult=worldSeparate(squareResult.primary,disturbance);
+    const rawTrimmed=String(worldResult.primary||'').trim();
     if(isTruncated&&squareResult.primaryComplete)isTruncated=false;
     // Check if HTTP 200 assistant content is actually a reverse-proxy wrapped error string
     const proxyWrapped=detectProxyWrappedError(rawTrimmed);
@@ -557,6 +562,7 @@
     if(mode==='meeting'&&!isTruncated&&parsedPreview.length<rawTrimmed.length&&parsedPreview.replace(/\s/g,'')!==rawTrimmed.replace(/\s/g,'')){
       truncWarnings.push('原始内容与解析正文存在非空白差异，请对照两者；不代表模型被截断。');
     }
+    worldAssertCurrent(disturbance);
     const squareActionLog=squareCommit(squarePlan,squareResult.action,rawTrimmed);
     recordSystemLog({
       ...logBase,
@@ -575,6 +581,8 @@
       usage,
       truncation_warning:truncWarnings.join(' ')
     });
-    return options.json_mode?rawTrimmed.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1').trim():replyContent;
+    const finalText=options.json_mode?rawTrimmed.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1').trim():replyContent;
+    worldHold(disturbance,finalText,worldResult.facts);
+    return finalText;
   }
   // Discovery uses stable identities, not random IDs for each new card.

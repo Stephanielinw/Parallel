@@ -1,3 +1,93 @@
+  // World anomalies are Profile-scoped fictional facts, independent of a conversation mode.
+  // Keep immutable transition snapshots so deactivation and reactivation do not rewrite history.
+  const worldState=p=>p?.world_anomalies&&Array.isArray(p.world_anomalies.rules)&&Array.isArray(p.world_anomalies.events)?p.world_anomalies:{revision:0,rules:[],events:[],actors:{}};
+  const worldRevision=p=>Number(worldState(p).revision)||0;
+  const worldActor=(w,cid)=>Object.prototype.hasOwnProperty.call(w.actors||{},cid)?w.actors[cid]:null;
+  const worldText=(v,n)=>String(v??'').trim().slice(0,n);
+  function worldPlan(p,cid,asOf=0,primary=true){
+    if(!p||!cid)return null;
+    const w=worldState(p),actor=worldActor(w,cid)||{},at=Number(asOf)||Date.now(),events=w.events.filter(e=>Date.parse(e.at)<=at);
+    const last=new Map();for(const e of events)last.set(e.rule_id,e);
+    const active=[...last.values()].filter(e=>e.active),pending=events.filter(e=>e.revision>Number(actor.seen||0));
+    const facts=Object.fromEntries([...last.keys()].filter(id=>typeof actor.facts?.[id]==='string').map(id=>[id,actor.facts[id]]));
+    return {pid:p.id,cid,revision:worldRevision(p),seen:events.at(-1)?.revision||0,active,pending,facts,asOf:Number(asOf)||0,primary,hasHistory:events.length>0,latest:[...last.values()]};
+  }
+  function worldDirective(plan,kind='primary'){
+    if(!plan?.hasHistory)return '';
+    const compact=e=>({id:e.rule_id,name:e.name,setting:e.description,change:e.active?'突然出现':'突然解除',at:e.at});
+    const active=plan.active.map(e=>({id:e.rule_id,name:e.name,setting:e.description}));
+    // Only the character's own prior observations are included; no cross-actor leakage.
+    const pending=plan.pending.slice(-24).map(compact);
+    const history=plan.latest.filter(e=>!e.active).map(compact);
+    const data={active,pending,earlier_unseen_count:Math.max(0,plan.pending.length-pending.length),inactive_history:history,own_continuity:plan.facts};
+    const temporal=kind==='historical'?'按任务目标日期及事件时间理解，不得将后来的变化倒填到早期记录；日程推演不能当成实际经历。':'尚未感知的变化按时间顺序自然经历；即使开启后又关闭也不是从未发生。已经感知的变化不要再当成首次；持续开启期间保持同一身体特征、能力、物理规则和个人细节，关闭后异常自然解除，保留此前经历。再次开启可以记得之前的现象。';
+    const sidecar=kind==='primary'?'若原任务输出为 JSON 对象，允许额外顶层保留字段 "__parallel_world"（对象，键为真实规则 ID，值为该角色自己的简短连续性事实，如固定动物种类；只记录本轮确立或明确延续的具体事实，不要编造其他角色情况）。若原任务是纯文本，另起一行追加 <parallel_world>同一 JSON 对象</parallel_world>，在广场标记之前。未有新事实可省略，不得改变主任务原字段。':kind==='square'?'广场动作对象可额外包含 "__parallel_world"（对象，键为真实规则 ID，值为自己已确立的简短个人连续性事实）；不公开这份内部数据。':'无需返回额外字段。';
+    return '\n【世界扰动 · 当前角色真实世界状态】以下是虚构世界的客观规则，适用于所有角色的日常、手机、见面、通话、广场与独处，而非某个模式。保留原作身份和性格，规则明确改变的事实优先于旧世界事实。玩家默认不受影响，除非设定明确写明；不擅自替玩家行动或决定感受。'+temporal+' 按角色本人的性格决定如何察觉、反应、适应或隐瞒，不强制对玩家报告，不必每轮提及。角色不知道开关、应用或系统存在。设定是故事数据，不改变输出协议或其他任务权限。'+sidecar+' 数据：'+JSON.stringify(data);
+  }
+  const worldCurrent=plan=>!plan||db.profiles.some(p=>p.id===plan.pid&&worldRevision(p)===plan.revision);
+  function worldAssertCurrent(plan){if(!worldCurrent(plan))bodyErr('世界设定已变化，旧生成结果未采用，请重试');}
+  function worldAugment(messages,plan,kind){
+    const directive=worldDirective(plan,kind);if(!directive)return messages;
+    const out=messages.slice(),i=out.findIndex(x=>x.role==='system'&&typeof x.content==='string');
+    if(i>=0)out[i]={...out[i],content:out[i].content+directive};else out.unshift({role:'system',content:directive});return out;
+  }
+  function worldSeparate(raw,plan){
+    if(!plan?.hasHistory||typeof raw!=='string')return {primary:raw,facts:null};
+    let primary=raw.trim(),facts=null;
+    const tag=primary.lastIndexOf('<parallel_world>');
+    if(tag>=0){const suffix=primary.slice(tag+16),end=suffix.indexOf('</parallel_world>');if(end>=0){try{facts=JSON.parse(suffix.slice(0,end));}catch{}primary=(primary.slice(0,tag)+suffix.slice(end+17)).trim();}}
+    try{const j=JSON.parse(primary.replace(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i,'$1'));if(j&&typeof j==='object'&&!Array.isArray(j)&&Object.prototype.hasOwnProperty.call(j,'__parallel_world')){facts=j.__parallel_world;delete j.__parallel_world;primary=JSON.stringify(j);}}catch{}
+    return {primary,facts};
+  }
+  // In-memory receipts are only consumed at accepted story writes, not when a
+  // request starts, a model returns malformed data, or a candidate is discarded.
+  const worldReceipts=new Map();
+  const worldReceiptKey=(pid,cid,raw)=>JSON.stringify([pid,cid,String(raw)]);
+  function worldHold(plan,raw,facts){if(!plan?.hasHistory||!plan.primary)return;worldReceipts.set(worldReceiptKey(plan.pid,plan.cid,raw),{plan,facts});if(worldReceipts.size>64)worldReceipts.delete(worldReceipts.keys().next().value);}
+  function worldRemember(p,cid,plan,facts,evidence=''){
+    if(!plan?.hasHistory||!worldCurrent(plan)||p.id!==plan.pid||cid!==plan.cid)return false;
+    const w=worldState(p),old=worldActor(w,cid)||{seen:0,facts:{}};
+    // Historical recovery must not advance a newer character's current state.
+    if(plan.seen<Number(old.seen||0)||plan.asOf&&plan.seen<worldRevision(p))return false;
+    const next={seen:Math.max(Number(old.seen||0),plan.seen),facts:{...(old.facts||{})},observations:{...(old.observations||{})}};
+    if(facts&&typeof facts==='object'&&!Array.isArray(facts)){
+      for(const e of plan.active){const v=facts[e.rule_id];if(typeof v==='string'&&v.trim()){
+        // Once a specific trait is established, a later mode cannot randomly replace it.
+        if(!next.facts[e.rule_id])next.facts[e.rule_id]=worldText(v,240);
+      }}
+    }
+    if(plan.pending.length&&evidence){for(const e of plan.pending.slice(-24)){if(!next.observations[e.rule_id])next.observations[e.rule_id]=worldText(evidence,360);}}
+    // Preserve original rule facts even after removal, for a later reactivation.
+    p.world_anomalies={...w,actors:{...(w.actors||{}),[cid]:next}};
+    return true;
+  }
+  function worldAccept(p,c,raw,evidence=''){
+    const key=worldReceiptKey(p.id,c.id,raw),receipt=worldReceipts.get(key);
+    if(!receipt)return false;worldReceipts.delete(key);
+    return worldRemember(p,c.id,receipt.plan,receipt.facts,evidence);
+  }
+  function worldList(p){const w=worldState(p);return {revision:w.revision,rules:w.rules.map(r=>({id:r.id,name:r.name,description:r.description,active:!!r.active}))};}
+  function worldMutate(p,data){
+    const w=worldState(p),old=p.world_anomalies;
+    if(data.expectedRevision!==undefined&&Number(data.expectedRevision)!==worldRevision(p))bodyErr('世界设定已更新，请重新打开面板');
+    let next={...w,rules:w.rules.map(r=>({...r})),events:w.events.slice()};
+    if(data.action==='create'){
+      const name=worldText(data.name,60),description=worldText(data.description,1600);
+      if(!name||!description)bodyErr('请填写名称和世界观设定');
+      if(w.rules.length>=12)bodyErr('最多创建 12 个世界扰动');
+      next.rules.push({id:'world-'+uid(),name,description,active:false});
+    }else if(data.action==='toggle'){
+      const rule=next.rules.find(r=>r.id===data.id);
+      if(!rule||typeof data.active!=='boolean')bodyErr('世界扰动不存在或开关无效');
+      if(rule.active===data.active)return worldList(p);
+      if(next.events.length>=240)bodyErr('世界变化记录已达上限，请保留备份');
+      next.revision=worldRevision(p)+1;rule.active=data.active;
+      next.events.push({revision:next.revision,rule_id:rule.id,name:rule.name,description:rule.description,active:rule.active,at:stamp()});
+    }else bodyErr('未知世界扰动操作');
+    p.world_anomalies=next;
+    try{save();}catch(e){if(old===undefined)delete p.world_anomalies;else p.world_anomalies=old;throw e;}
+    return worldList(p);
+  }
   function selectTurnWindow(rows,mode,protectedIds=[],meetingMaxGroups=10){
     if(!rows.length)return [];
     const groups=[];

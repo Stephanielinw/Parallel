@@ -268,12 +268,13 @@
     session.busy=true;
     session.controller=typeof AbortController!=='undefined'?new AbortController():null;
     try{
-      let response;
+      let response,worldRaw='';const turnWorld=worldPlan(p,c.id);
       if(pub().mode==='demo')response={action:opening?'accept':'speak',original:opening?'Hey, what’s up?':'I’m listening.',zh:opening?'嘿，怎么了？':'我在听。',audio:opening?'他的语气很轻松。':'他稍稍停顿。',location:'',activity:'语音通话',scene:''};
-      else response=parseVoiceCallResult(await llm(voiceCallPrompt(p,c,card,opening),{profile:p,character:c,mode:'call',entry_point:card.call_record.kind==='video'?(opening?'video_call_open':'video_call_turn'):(opening?'voice_call_open':'voice_call_turn'),json_mode:true,omit_response_format:true,signal:session.controller?.signal}),card.call_record.kind||'voice');
+      else response=parseVoiceCallResult(worldRaw=await llm(voiceCallPrompt(p,c,card,opening),{profile:p,character:c,mode:'call',entry_point:card.call_record.kind==='video'?(opening?'video_call_open':'video_call_turn'):(opening?'voice_call_open':'voice_call_turn'),json_mode:true,omit_response_format:true,signal:session.controller?.signal}),card.call_record.kind||'voice');
       if(pub().mode==='demo'&&card.call_record.kind==='video'){response.visual=opening?'镜头接通，对方看向屏幕，轻轻笑了笑，语气轻松。':'对方微微偏头，专注地看着屏幕，稍稍停顿。';response.audio='';response.activity='视频通话';}
       if(opening){const remaining=2500-(Date.now()-Date.parse(card.call_record.started_at));if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));}
       if(!callActive(session)||callCard(p.id,c.id,session.id)!==card)return {discarded:true};
+      worldAssertCurrent(turnWorld);
       if(opening&&!['accept','decline'].includes(response.action)||!opening&&!['speak','hangup'].includes(response.action))throw Error('通话状态与模型返回不一致');
       if(opening&&response.action==='decline')return {call:finishVoiceCall(session,'declined','对方未接听')};
       const rec=card.call_record;
@@ -283,6 +284,7 @@
       // A connected call is actual phone activity, but never a face-to-face visit.
       reconcilePhoneActivity(p.id,c.id,Date.now());
       if(response.original||response.visual||response.audio)addVoiceCallEntry(p,c,card,'ai',response.original,response.zh,response.visual,response.audio);
+      if(worldRaw)worldAccept(p,c,worldRaw,[response.visual,response.audio,response.original].filter(Boolean).join(' '));
       card.text=callText(card,p,c);save();
       if(response.action==='hangup')return {call:finishVoiceCall(session,'ended','对方已挂断')};
       return {call:callSnapshot(card)};
@@ -361,7 +363,8 @@
     };
     save();
     const clockNow=Date.now(),departurePlanId=pendingDeparturePlan(p.id,c.id);
-    let engine='demo',warning='',txt='',apiError=null,sceneTurn=null,sceneLocation=null;
+    let engine='demo',warning='',txt='',apiError=null,sceneTurn=null,sceneLocation=null,worldRaw='';
+    const turnWorld=worldPlan(p,c.id);
     if(curMode==='live'){
       try{
         const compiled=prompt(p,c,mode,[],{entry_point:ep,clockNow,latestText:userMsg?.text||(existingTs?.latest_text||'')});
@@ -394,7 +397,7 @@
             conflict=meetingCurrentClockConflict(sceneTurn.text,clockNow);
             if(conflict)throw Error('当前场景报时仍与系统时间冲突，未保存回复，请重试。');
           }
-          txt=sceneTurn.text;
+          worldRaw=txt;txt=sceneTurn.text;
           sceneLocation=resolveMeetingSceneTurnLocation(p,c,sceneTurn,known,userMsg);
           // Compatibility for older providers that ignore structured hints.
           // Never let their raw text / a guessed schedule set the scene.
@@ -403,6 +406,7 @@
             if(actual?.location)sceneLocation=actual;
           }
         }
+        worldAssertCurrent(turnWorld);
         engine='live';
       }catch(e){
         warning=String(e.message||e);
@@ -452,6 +456,7 @@
     const bubbleTexts=mode==='chat'?splitChatBubbles(txt):[cleanMeetingNovelText(txt)];
     const replies=mode==='chat'?writeChatReplyRows(p,c,parseChatReplyRows(txt),engine):bubbleTexts.map(bTxt=>write(p.id,c.id,'ai',mode,bTxt,engine));
     const reply=replies[replies.length-1]||null;
+    if(reply&&engine==='live')worldAccept(p,c,worldRaw||txt,replies.map(m=>m.text).join(' / '));
     if(reply&&mode==='meeting'){
       // Every successful turn carries an explicit scene position, even if the
       // character stayed put. The prose and label are stored separately.
@@ -518,7 +523,7 @@
         ms.push({role:'user',content:again?`【系统事件：重逢匹配】你刚刚和 ${p.name} 重新匹配上了，你记得你们之前的经历。请根据你的性格与过往记忆，主动发 1～2 条有真实重逢感的手机开场消息（按系统规定的 JSON 气泡格式返回，绝不要用生硬套话）。`:`【系统事件：首次匹配】你刚刚在约会软件上与 ${p.name} 互相右滑匹配成功。请结合你的原作性格、所处境遇以及对方的公开资料（简介：${p.bio||'无'}；兴趣：${(p.interests||[]).join('、')||'无'}），主动给对方发 1～2 条自然、有个人特色的第一条手机消息（按系统规定的 JSON 气泡格式返回，绝对不要说“看来我们匹配上了”这种千篇一律的套话）。`});
         const raw=await llm(ms,{profile:p,character:c,mode:'chat',entry_point:'chat_first_message',task_id:taskId,retry_of_task_id:retryOfTaskId,attempt});
         clearTaskState(p.id,c.id,'chat');
-        return {bubbles:splitChatBubbles(raw),rows:parseChatReplyRows(raw),engine:'live'};
+        return {bubbles:splitChatBubbles(raw),rows:parseChatReplyRows(raw),engine:'live',worldRaw:raw};
       }catch(e){
         const apiError=e.apiError||createApiError({
           error_code:'API_ERROR',
@@ -614,6 +619,7 @@
     if(departurePlanId&&engine==='demo')txt='刚收到一条通知，有件事需要我去处理，到时候可能得离开一段时间。|||等忙完再跟你说。';
     else if(reconnecting&&engine==='demo')txt='这段时间有些自己的事情要处理，一直没顾上联系你。|||最近怎么样？';
     const replies=writeChatReplyRows(p,c,parseChatReplyRows(txt).slice(0,3),engine);
+    if(replies.length&&engine==='live')worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));
     const lastReply=replies[replies.length-1]||null;
     if(lastReply){
       const combinedTxt=replies.map(m=>m.text).join(' / ');
@@ -646,14 +652,14 @@
     const anchor=Number.isFinite(sceneAt)?sceneAt:Number.isFinite(oldAt)?oldAt:Date.now();
     const controller=typeof AbortController==='function'?new AbortController():null;
     const roll={controller,token:uid()};meetingRerolls.set(key,roll);
-    let timer,raw='',engine='demo';
+    let timer,raw='',engine='demo';const turnWorld=worldPlan(p,c.id,anchor);
     try{
       if(controller&&typeof setTimeout==='function')timer=setTimeout(()=>controller.abort(),120000);
       if(pub().mode==='live'){
         const ms=prompt(p,c,'meeting',[],{entry_point:'meeting_reroll',excludeMessageIds:[old.id],rerollAt:anchor});
         // Leave the user's original final turn and all preset roles in their original positions.
         raw=await llm(ms,{profile:p,character:c,mode:'meeting',entry_point:'meeting_reroll',
-          task_id:'task_'+roll.token,signal:controller?.signal,reject_truncated:true,
+          task_id:'task_'+roll.token,signal:controller?.signal,reject_truncated:true,simulatedAt:anchor,
           json_mode:true,omit_response_format:true,skip_json_gateway:true});
         engine='live';
       }else raw=demo(p,c,'meeting');
@@ -670,6 +676,7 @@
       if(meetingRerolls.get(key)!==roll||live?.status!=='matched'||live.mode!=='meeting'||live.active_meeting_id!==mid||episodeSignature(current)!==before||!archiveStoredCurrent()){
         return {ok:false,removedIds:[],replies:[],reply:null,warning:'见面状态或原文已变化，已丢弃迟到的重 Roll 结果。'};
       }
+      worldAssertCurrent(turnWorld);
       // Atomic replacement: do not remove the old scene until a complete alternative
       // has arrived, passed checks, and the original source is still current.
       const snapshot=JSON.stringify(db),id=uid();
@@ -682,6 +689,7 @@
         const index=db.messages.findIndex(m=>m.id===old.id&&m.profile_id===p.id&&m.character_id===c.id);
         if(index<0)throw Error('原文不存在');
         db.messages[index]=replacement;invalidateTranslation(old.id);
+        if(engine==='live')worldAccept(p,c,raw,body);
         pruneMeetingCheckpoints(p.id,c.id,mid);
         const invalid=new Set();
         for(const mem of db.episodicMemories){

@@ -150,6 +150,37 @@ const tabs=[{id:'profile',label:'我的',detail:'我的 Profile',icon:'user'},{i
 let toastTimer;
 function toast(text){const node=$('toast');node.textContent=text;node.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>node.classList.remove('show'),4000)}
 function activeProfile(){return state.profiles.find(p=>p.id===state.activeId)||null}
+function renderWorldEntry(){
+  const title=$('section-title');if(!title)return;
+  let el=$('world-anomaly-entry');if(!globalThis.ParallelOffline||!activeProfile()){el?.remove();return;}
+  if(!el){el=document.createElement('button');el.id='world-anomaly-entry';el.type='button';el.className='world-anomaly-entry';el.dataset.action='world-anomalies-open';el.setAttribute('aria-label','世界扰动');el.title='世界扰动';el.innerHTML='<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><circle cx="24" cy="24" r="14"/><ellipse cx="24" cy="24" rx="22" ry="8" transform="rotate(-32 24 24)"/><path d="M35 6v8M31 10h8"/></svg>';title.after(el);}
+  const rules=activeProfile()?.world_anomalies?.rules||[],count=rules.filter(r=>r.active).length;
+  el.classList.toggle('active',count>0);el.setAttribute('aria-label',count?'世界扰动，'+count+' 项生效':'世界扰动');el.dataset.count=count?String(count):'';
+}
+async function openWorldAnomalies(){
+  if(!globalThis.ParallelOffline||!activeProfile())return toast('请先创建 Profile');
+  const pid=state.activeId;
+  modal('<h2>世界扰动</h2><p class="caption">正在读取当前世界……</p>');
+  const epoch=modalRequestSeq;
+  try{const data=await api('/world-anomalies',{profileId:pid});if(state.activeId!==pid||epoch!==modalRequestSeq)return;renderWorldAnomalies(pid,data);}
+  catch(e){if(epoch===modalRequestSeq){closeModal();toast(e.message);}}
+}
+function renderWorldAnomalies(pid,data){
+  const p=state.profiles.find(x=>x.id===pid);if(!p||state.activeId!==pid)return;
+  p.world_anomalies={...(p.world_anomalies||{}),rules:data.rules,revision:data.revision};renderWorldEntry();
+  modal('<div class="kicker">WORLD ANOMALIES</div><h2>世界扰动</h2><p class="caption">改变 '+esc(p.name)+' 所处世界的规则。开关影响所有角色与互动模式；角色会在下一次自然生成时感知变化。</p><div class="world-rule-list">'+(data.rules.length?data.rules.map(r=>'<div class="world-rule"><div class="world-rule-text"><b>'+esc(r.name)+'</b><small>'+esc(r.description)+'</small><span class="world-rule-status">'+(r.active?'正在影响世界':'未激活')+'</span></div><button type="button" role="switch" aria-checked="'+String(r.active)+'" class="world-switch" data-world-id="'+esc(r.id)+'" aria-label="'+esc(r.name)+'"><span></span></button></div>').join(''):'<div class="world-empty">目前没有世界扰动。创建一个设定，等你想玩的时候再开启。</div>')+'</div><div class="world-create"><h3>新建世界扰动</h3><div class="field"><label for="world-name">名称</label><input id="world-name" maxlength="60" placeholder="例如：兽化"></div><div class="field"><label for="world-description">世界观设定</label><textarea id="world-description" rows="4" maxlength="1600" placeholder="例如：所有角色长出符合自己气质的兽耳和兽尾。"></textarea></div><p class="caption">新设定默认关闭，不需要填写开启或关闭时的反应。</p></div>','<button type="button" class="btn ghost" data-action="close-modal">关闭</button><button type="button" class="btn primary" id="world-create-btn">创建</button>');
+  const epoch=modalRequestSeq;let busy=false;
+  const mutate=async(action)=>{
+    if(busy||pid!==state.activeId||epoch!==modalRequestSeq)return;busy=true;
+    const buttons=[...$('modal-root').querySelectorAll('.world-switch,#world-create-btn')];buttons.forEach(x=>x.disabled=true);
+    try{const next=await api('/world-anomaly',{profileId:pid,expectedRevision:data.revision,...action});if(pid===state.activeId&&epoch===modalRequestSeq)renderWorldAnomalies(pid,next);}
+    catch(e){toast(e.message);if(pid===state.activeId&&epoch===modalRequestSeq)buttons.forEach(x=>x.disabled=false);}
+    finally{busy=false;}
+  };
+  $('world-create-btn').onclick=()=>{const name=$('world-name').value.trim(),description=$('world-description').value.trim();if(!name||!description)return toast('请填写名称和世界观设定');void mutate({action:'create',name,description});};
+  $('modal-root').querySelectorAll('[data-world-id]').forEach(el=>el.onclick=()=>void mutate({action:'toggle',id:el.dataset.worldId,active:el.getAttribute('aria-checked')!=='true'}));
+}
+
 function avatar(p,cls='mini-avatar'){return `<span class="${cls}" style="background:${p?.accent||'linear-gradient(135deg,#F9E0AE,#F7C5CC)'}">${p?.avatar||p?.portrait?`<img src="${esc(p.avatar||p.portrait)}" alt="">`:esc((p?.name||'?')[0].toUpperCase())}</span>`}
 function renderProfileDropdownHtml(){
   const cur=activeProfile();
@@ -244,7 +275,7 @@ async function bootstrap(){
     $('view').innerHTML=`<div class="empty-state"><h2>无法连接本地服务</h2><p>${esc(e.message)}</p><p>${globalThis.ParallelOffline?'当前浏览器限制了数据存储，请使用 Chrome / Safari 普通窗口打开 HTML。':'请先运行 <code>python3 server.py</code>'}</p></div>${globalThis.ParallelOffline?renderPortableBackup():''}`;
   }
 }
-function renderChrome(){const nav=x=>`<button type="button" class="${x.id===state.tab?'active ':''}nav-link" data-action="nav" data-tab="${x.id}">${I(x.icon)}<span>${x.detail}</span></button>`;$('side-nav').innerHTML=tabs.map(nav).join('');$('mobile-nav').innerHTML=tabs.map(x=>`<button type="button" class="${x.id===state.tab?'active':''}" data-action="nav" data-tab="${x.id}">${I(x.icon)}<span>${x.label}</span></button>`).join('');const p=activeProfile();$('sidebar-current').innerHTML=p?`${globalThis.ParallelOffline?`<button class="sq-avatar-btn" data-action="open-square-home" data-id="@player" title="我的主页">${avatar(p)}</button>`:avatar(p)}<span><span class="subtle" style="font-size:9px">正在扮演</span><br>${esc(p.name)}</span>`:`<span class="mini-avatar empty-dog">${I('paw')}</span><span class="subtle">尚未创建角色</span>`;const mode=$('mode-pill');mode.textContent=getModeLabel(state.settings);mode.classList.toggle('live',state.settings.mode==='live');$('section-title').textContent=tabs.find(x=>x.id===state.tab)?.detail||'Parallel';$('section-eyebrow').textContent=({profile:'YOUR IDENTITY',discover:'DISCOVER ANOTHER WORLD',messages:'CONNECTIONS THAT REMEMBER',square:'EVERYONE HAS A STORY',terminal:'YOUR CREATIVE CONTROL'})[state.tab];const ctx=({profile:[['dog','不同 Profile 可以扮演完全不同的人。'],['shield','原作人物身份与其世界观背景将保持独立。']],discover:[['sparkleheart','每次刷新尝试展示 10 位已有作品角色。'],['clock','重复相遇，记忆不会重置。']],square:[['message','公开动态与互动进入角色正式记忆。'],['heart','没有匹配的角色也可以在广场活动。']],messages:[['letter','消息气泡与面对面小说使用不同预设。'],['book','解除匹配后再次相遇，旧消息仍然存在。']],terminal:[['lock','API Key 仅存放在本机服务的数据目录。'],['sliders','文字 Prompt 可以按模式分开编辑。']]})[state.tab];$('side-info').innerHTML=`<h3>一点关于这里的事</h3>${ctx.map(v=>`<div class="side-fact">${I(v[0])}<span>${v[1]}</span></div>`).join('')}`;updateNavUnread()}
+function renderChrome(){const nav=x=>`<button type="button" class="${x.id===state.tab?'active ':''}nav-link" data-action="nav" data-tab="${x.id}">${I(x.icon)}<span>${x.detail}</span></button>`;$('side-nav').innerHTML=tabs.map(nav).join('');$('mobile-nav').innerHTML=tabs.map(x=>`<button type="button" class="${x.id===state.tab?'active':''}" data-action="nav" data-tab="${x.id}">${I(x.icon)}<span>${x.label}</span></button>`).join('');const p=activeProfile();$('sidebar-current').innerHTML=p?`${globalThis.ParallelOffline?`<button class="sq-avatar-btn" data-action="open-square-home" data-id="@player" title="我的主页">${avatar(p)}</button>`:avatar(p)}<span><span class="subtle" style="font-size:9px">正在扮演</span><br>${esc(p.name)}</span>`:`<span class="mini-avatar empty-dog">${I('paw')}</span><span class="subtle">尚未创建角色</span>`;const mode=$('mode-pill');mode.textContent=getModeLabel(state.settings);mode.classList.toggle('live',state.settings.mode==='live');$('section-title').textContent=tabs.find(x=>x.id===state.tab)?.detail||'Parallel';$('section-eyebrow').textContent=({profile:'YOUR IDENTITY',discover:'DISCOVER ANOTHER WORLD',messages:'CONNECTIONS THAT REMEMBER',square:'EVERYONE HAS A STORY',terminal:'YOUR CREATIVE CONTROL'})[state.tab];const ctx=({profile:[['dog','不同 Profile 可以扮演完全不同的人。'],['shield','原作人物身份与其世界观背景将保持独立。']],discover:[['sparkleheart','每次刷新尝试展示 10 位已有作品角色。'],['clock','重复相遇，记忆不会重置。']],square:[['message','公开动态与互动进入角色正式记忆。'],['heart','没有匹配的角色也可以在广场活动。']],messages:[['letter','消息气泡与面对面小说使用不同预设。'],['book','解除匹配后再次相遇，旧消息仍然存在。']],terminal:[['lock','API Key 仅存放在本机服务的数据目录。'],['sliders','文字 Prompt 可以按模式分开编辑。']]})[state.tab];$('side-info').innerHTML=`<h3>一点关于这里的事</h3>${ctx.map(v=>`<div class="side-fact">${I(v[0])}<span>${v[1]}</span></div>`).join('')}`;updateNavUnread();renderWorldEntry()}
 async function navigate(tab){
   if(liveCallUI)return toast('请先结束当前语音通话');
   const existingInput=$('chat-input');
@@ -3491,6 +3522,7 @@ if(state.profileMenuOpen&&!e.target.closest('#topbar-profile-dropdown')){
 }
 const el=e.target.closest('[data-action]');if(!el)return;const a=el.dataset.action;try{
 
+if(a==='world-anomalies-open')return await openWorldAnomalies();
 if(a==='open-square-home')return await openSquareHome(el.dataset.id);
 if(a==='square-refresh')return await loadSquare();
 if(a==='square-more')return await loadSquare(true);

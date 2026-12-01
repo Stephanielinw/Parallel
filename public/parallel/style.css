@@ -1192,3 +1192,26 @@ html[data-parallel-theme="night"]{
 .theme-swatch span:nth-child(1){background:var(--a)}
 .theme-swatch span:nth-child(2){background:var(--b)}
 .theme-swatch span:nth-child(3){background:var(--c)}
+
+/* World Anomalies: global entry, mode-independent Profile panel. */
+.topbar-title:has(.world-anomaly-entry){display:grid;grid-template-columns:minmax(0,max-content) 32px;align-items:center;column-gap:8px}
+.topbar-title:has(.world-anomaly-entry) .eyebrow{grid-column:1/-1}
+.world-anomaly-entry{width:32px;height:32px;position:relative;display:grid;place-items:center;border:1.5px solid var(--line);border-radius:10px;background:var(--cream);color:var(--muted);cursor:pointer;padding:3px}
+.world-anomaly-entry svg{width:24px;height:24px}
+.world-anomaly-entry.active{background:var(--blush);color:var(--ink);border-color:var(--pink)}
+.world-anomaly-entry[data-count]:not([data-count=""])::after{content:attr(data-count);position:absolute;right:-5px;top:-5px;min-width:15px;height:15px;border-radius:50%;background:var(--pink);color:var(--cream);font-size:10px;font-weight:800;display:grid;place-items:center}
+.world-rule-list{display:grid;gap:8px;margin:16px 0}
+.world-rule{display:flex;gap:12px;align-items:center;border:1px solid var(--line);border-radius:14px;background:var(--bg);padding:12px}
+.world-rule-text{display:grid;gap:5px;min-width:0;flex:1;overflow-wrap:anywhere}
+.world-rule-text b{font-size:13px}
+.world-rule-text small{font-size:12px;color:var(--muted);white-space:pre-wrap;line-height:1.55}
+.world-rule-status{font-size:10px;color:var(--muted)}
+.world-rule:has(.world-switch[aria-checked="true"]) .world-rule-status{color:var(--pink-dark)}
+.world-switch{width:43px;height:25px;border:1px solid var(--line);background:var(--line);border-radius:99px;display:flex;align-items:center;padding:3px;flex:none;cursor:pointer}
+.world-switch span{display:block;width:17px;height:17px;border-radius:50%;background:var(--cream);transition:transform .15s}
+.world-switch[aria-checked="true"]{background:var(--pink);border-color:var(--pink-dark)}
+.world-switch[aria-checked="true"] span{transform:translateX(17px)}
+.world-empty{padding:13px;color:var(--muted);font-size:12px;border:1px dashed var(--line);border-radius:12px}
+.world-create{border-top:1px solid var(--line);padding-top:13px}
+.world-create h3{font-size:14px;color:var(--ink);margin:0}
+.world-create textarea{min-height:90px;resize:vertical}

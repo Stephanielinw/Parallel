@@ -588,6 +588,7 @@
       updated_at:stamp()
     };
     const r=relation(p.id,c.id);let txt,engine='demo',warning='',apiError=null;
+    const turnWorld=worldPlan(p,c.id,simulatedAt);
     let stage='save';
     try{
       save();
@@ -612,6 +613,7 @@
           task_id:taskId,retry_of_task_id:retryOfTaskId,attempt,
           background:Boolean(retryOpts.background),signal:abortCtrl?.signal
         });
+        worldAssertCurrent(turnWorld);
         engine='live';
       }else{
         stage='demo';
@@ -687,6 +689,7 @@
       clearBgError(p.id,c.id,'chat_flush_bg');
       const rows=parseChatReplyRows(txt);
       replies=writeChatReplyRows(p,c,rows,engine,simulatedAt);
+      if(replies.length&&engine==='live')worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));
       reply=replies[replies.length-1]||null;
       const combinedTxt=replies.map(m=>m.text).join(' / ');
       if(reply){recordDepartureNotice(p.id,c.id,departurePlanId,combinedTxt);recordReconnect(p.id,c.id,combinedTxt);}

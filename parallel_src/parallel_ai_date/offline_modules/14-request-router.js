@@ -93,6 +93,8 @@
         save();return {ok:true,relation:r,character:char(c,p.id)};
       }
       case '/bootstrap':episodeStore();try{save();}catch{}return {profiles:db.profiles.slice(),sources:[...new Set([...SOURCES,...Array.from(byId.values(),c=>c.source)])].sort(),settings:pub(),catalog_size:byId.size};
+      case '/world-anomalies':return worldList(getP(data.profileId||params.get('profileId')));
+      case '/world-anomaly':return worldMutate(getP(data.profileId),data);
       case '/square':{
         const p=getP(data.profileId||params.get('profileId'));return squareFeed(p,String(data.author||params.get('author')||''),String(data.before||params.get('before')||''));
       }
@@ -248,6 +250,7 @@
           const first=await firstMessage(p,c,again);
           if(first.bubbles&&first.bubbles.length){
             greetingReplies=writeChatReplyRows(p,c,first.rows||first.bubbles.map(original=>({original,zh:''})),first.engine);
+            if(greetingReplies.length&&first.engine==='live')worldAccept(p,c,first.worldRaw,greetingReplies.map(m=>m.text).join(' / '));
             const lastG=greetingReplies[greetingReplies.length-1];
             if(lastG)recordDialogueEpisode(p,c,[],{...lastG,text:first.bubbles.join(' / ')},'chat');
           }else if(first.apiError){
@@ -465,6 +468,7 @@
             let greetingReplies=[];
             if(first.bubbles&&first.bubbles.length){
               greetingReplies=writeChatReplyRows(p,c,first.rows||first.bubbles.map(original=>({original,zh:''})),first.engine);
+            if(greetingReplies.length&&first.engine==='live')worldAccept(p,c,first.worldRaw,greetingReplies.map(m=>m.text).join(' / '));
               const lastG=greetingReplies[greetingReplies.length-1];
               if(lastG)recordDialogueEpisode(p,c,[],{...lastG,text:first.bubbles.join(' / ')},'chat');
               save();
@@ -963,7 +967,7 @@
         }
         const removedIds=trailingAi.map(m=>m.id);
         const excludeSet=new Set(removedIds);
-        let rawText='',engine='demo';
+        let rawText='',engine='demo';const turnWorld=worldPlan(p,c.id);
         if(curMode==='live'){
           try{
             const ms=prompt(p,c,'chat',[],{entry_point:'chat_continue',excludeMessageIds:removedIds});
@@ -984,9 +988,11 @@
         if(!bubbleTexts.length){
           return {ok:false,replies:[],reply:null,removedIds:[],warning:'模型返回内容为空，已保留原有消息。',apiError:null};
         }
+        worldAssertCurrent(turnWorld);
         db.messages=db.messages.filter(m=>!excludeSet.has(m.id));
         for(const rid of removedIds)invalidateTranslation(rid);
         const replies=writeChatReplyRows(p,c,parseChatReplyRows(rawText),engine);
+        if(replies.length&&engine==='live')worldAccept(p,c,rawText,replies.map(m=>m.text).join(' / '));
         const reply=replies[replies.length-1]||null;
         if(reply){
           r.updated_at=stamp();
@@ -1434,7 +1440,7 @@
     buildCharacterLanguageDirective,
     buildBatchTranslationMessages,
     parseTranslationBatchResponse,
-    buildPromptPreview:(pid,cid,mode='chat',opts={})=>prompt(getP(pid),getC(cid),mode,Array.isArray(opts?.pendingIds)?opts.pendingIds:(queueInfo(pid,cid).pendingIds||[]),opts),
+    buildPromptPreview:(pid,cid,mode='chat',opts={})=>worldAugment(prompt(getP(pid),getC(cid),mode,Array.isArray(opts?.pendingIds)?opts.pendingIds:(queueInfo(pid,cid).pendingIds||[]),opts),worldPlan(getP(pid),cid,opts.simulatedAt||0),'primary'),
     get storageAvailable(){return storageAvailable},
     exportData:()=>{if(mainLoading||mainBootFailed)throw mainError();const copy=JSON.parse(JSON.stringify(db));copy.connection.api_key='';copy.connection.image_api_key='';copy.connection.archive_api_key='';delete copy.systemLogs;return JSON.stringify({format:'parallel-portable-backup',schemaVersion:1,createdAt:stamp(),data:copy},null,2)},
     async exportDataWithPhotos(){
