@@ -1248,11 +1248,20 @@ async function sendChatPhotoItems(items,pid,cid){
   }catch(e){toast(e.message);}
   finally{state.chatBusy=false;buttons.forEach(b=>b.disabled=false);if(isCurrentPair(pid,cid))renderMessages();}
 }
+function singlePhotoDescription(m){
+  const description=String(m?.photo_description||'').trim();
+  if(/[\u3400-\u9fff]/.test(description)||m?.sender!=='ai')return description;
+  // Old saves may contain a useful Chinese companion; display it instead
+  // of the foreign description, never as a second paragraph.
+  const cached=state.translations?.[m.id];
+  const translated=String(cached?.translated_text||'').trim();
+  return cached?.status==='ready'&&cached.content_version===computeContentVersionClient(cleanBodyText(m.text,m.sender))&&/[\u3400-\u9fff]/.test(translated)?translated:description;
+}
 async function openChatPhoto(mid){
   const pid=state.activeId,cid=state.threadId,m=state.messages.find(x=>x.id===mid);
   if(!m?.photo_kind||m.recalled||m.engine==='recalled')return;
   if(m.photo_kind==='virtual'){
-    return modal('<div class="kicker">A PHOTO, IN WORDS</div><h2>'+(m.sender==='user'?'你发送的照片':'对方发送的照片')+'</h2><div class="photo-description-paper"><p style="white-space:pre-wrap">'+esc(m.photo_description||'')+'</p>'+(visibleChatTranslation(m)?'<div class="caption">中文译文</div><p style="white-space:pre-wrap">'+esc(visibleChatTranslation(m))+'</p>':'')+'</div>','<button class="btn primary" data-action="close-modal">关闭</button>');
+    return modal('<div class="kicker">A PHOTO, IN WORDS</div><h2>'+(m.sender==='user'?'你发送的照片':'对方发送的照片')+'</h2><div class="photo-description-paper"><p style="white-space:pre-wrap">'+esc(singlePhotoDescription(m))+'</p></div>','<button class="btn primary" data-action="close-modal">关闭</button>');
   }
   const scope=beginPairModalRequest(pid,cid);
   try{

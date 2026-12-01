@@ -171,9 +171,13 @@
   };
   const splitChatBubbles=raw=>parseChatReplyRows(raw).map(row=>row.original);
   const writeChatReplyRows=(p,c,rows,engine,at=0)=>rows.map(row=>{
-    const m=write(p.id,c.id,'ai','chat',row.original,engine,at);
-    const zh=String(row.zh||'').trim();
-    if(engine==='live'&&db.connection.auto_translate!==false&&zh&&zh!==row.original){
+    const photo=parseChatPhoto(row.original),zh=String(row.zh||'').trim();
+    // Photo descriptions are reader-facing metadata, not spoken dialogue.
+    // Prefer the original Chinese description; rescue a legacy bilingual
+    // response only when its original has no Chinese and its zh is valid.
+    const fallback=photo&&!/[\u3400-\u9fff]/.test(photo)&&/[\u3400-\u9fff]/.test(zh)?parseChatPhoto('[[PHOTO: '+zh+']]'):'';
+    const m=write(p.id,c.id,'ai','chat',fallback?'[[PHOTO: '+fallback+']]':row.original,engine,at);
+    if(!photo&&!m.photo_kind&&engine==='live'&&db.connection.auto_translate!==false&&zh&&zh!==row.original){
       db.translations ||= {};
       db.translations[m.id]={message_id:m.id,profile_id:p.id,character_id:c.id,content_version:computeContentVersion(cleanChatBubbleText(m.text)),target_lang:'zh-CN',translated_text:zh,status:'ready',error_code:'',error_message:'',provider_model:db.connection.model||'',updated_at:stamp(),source:'same_reply'};
     }
