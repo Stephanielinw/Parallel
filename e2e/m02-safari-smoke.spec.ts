@@ -419,3 +419,35 @@ test('Appearance: night palette is optional, persistent and reversible in mobile
   await expect(page.locator('html')).toHaveAttribute('data-parallel-theme','day');
   await expect(page.locator('.main-panel')).toHaveCSS('background-color','rgb(255, 253, 249)');
 });
+
+test('World anomalies: create inactive, switch globally, reload and turn off in mobile WebKit',async({page})=>{
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  await page.evaluate(async()=>{
+    const e=window.ParallelOffline!;
+    const r=await e.request('/profile',{name:'World UI',age:25,gender:'female'}) as {profile:{id:string}};
+    localStorage.setItem('parallel-active-profile',r.profile.id);
+  });
+  await page.reload();
+  const choose=page.locator('#modal-overlay [data-action="choose-api-mode"][data-demo="no"]');
+  await choose.waitFor({state:'visible',timeout:10000});await choose.click();
+  await expect(page.locator('#modal-overlay')).toHaveCount(0);
+  const entry=page.locator('#world-anomaly-entry');
+  await entry.click();
+  await page.locator('#world-name').fill('兽化');
+  await page.locator('#world-description').fill('所有角色长出兽耳兽尾。');
+  await page.locator('#world-create-btn').click();
+  const toggle=page.getByRole('switch',{name:'兽化'});
+  await expect(toggle).toHaveAttribute('aria-checked','false');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-checked','true');
+  await page.reload();
+  await choose.waitFor({state:'visible',timeout:10000});await choose.click();
+  await expect(page.locator('#modal-overlay')).toHaveCount(0);
+  await expect(entry).toHaveAttribute('data-count','1');
+  await entry.click();
+  await expect(toggle).toHaveAttribute('aria-checked','true');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-checked','false');
+  await expect(entry).toHaveAttribute('data-count','');
+});

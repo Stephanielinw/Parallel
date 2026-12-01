@@ -18,13 +18,16 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  assert.equal(w.rules[0].active,true);assert.equal(calls.length,0);
  assert.equal((await e.request('/world-anomalies',{profileId:'other'})).rules.length,0);
  assert(JSON.stringify(e.buildPromptPreview(pid,cid)).includes('突然出现'));
+ const otherCharacter='re-game:carlos:re3';assert(JSON.stringify(e.buildPromptPreview(pid,otherCharacter)).includes('突然出现'));
+ assert(!JSON.stringify(e.buildPromptPreview('other',cid)).includes('兽化'));
  await e.request('/message',{...payload,text:'怎么了？'});
  responses.push({bubbles:[{original:'I have wolf ears.',zh:'我长出了狼耳。'}],__parallel_world:{[id]:'狼耳和狼尾'}});
  let result=await e.request('/chat-flush',{...payload,force:true});
  assert.equal(result.replies[0].text,'I have wolf ears.',JSON.stringify(result));
  let saved=JSON.parse(e.exportData()).data.profiles.find(p=>p.id===pid).world_anomalies;
  assert.equal(saved.actors[cid].seen,1);assert.equal(saved.actors[cid].facts[id],'狼耳和狼尾');
- let prompt=JSON.stringify(e.buildPromptPreview(pid,cid));assert(prompt.includes('狼耳和狼尾'));assert(!prompt.includes('突然出现'));
+ let prompt=JSON.stringify(e.buildPromptPreview(pid,cid));assert(prompt.includes('狼耳和狼尾'));assert(!prompt.includes('突然出现'));assert(prompt.includes('I have wolf ears.'));
+ assert(!JSON.stringify(e.buildPromptPreview(pid,otherCharacter)).includes('狼耳和狼尾'));
  w=await e.request('/world-anomaly',{profileId:pid,action:'toggle',id,active:false,expectedRevision:w.revision});
  prompt=JSON.stringify(e.buildPromptPreview(pid,cid));assert(prompt.includes('突然解除'));assert(prompt.includes('狼耳和狼尾'));
  await e.request('/message',{...payload,text:'现在呢？'});
