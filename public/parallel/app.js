@@ -2006,7 +2006,7 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate=''){
           <div class="surv-slot-top">
             <span class="surv-slot-time">${esc(s.start)}</span>
             <span class="surv-slot-loc">${I('map')}<span>${esc(s.location)}</span></span>
-            ${s.source==='meeting'?'<span class="surv-slot-tag">见面</span>':''}
+            ${s.source==='meeting'?'<span class="surv-slot-tag">见面</span>':s.is_simulated?'<span class="surv-slot-tag">独立生活</span>':s.is_planned?'<span class="surv-slot-tag">计划</span>':''}
           </div>
           <div class="surv-slot-act">${esc(s.activity)}</div>
           ${((!isToday||s.source==='meeting')&&s.scene)?`<div class="surv-slot-scene">${esc(s.scene)}</div>`:''}

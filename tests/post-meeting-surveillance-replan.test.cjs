@@ -41,7 +41,7 @@ function makeEngine(failOnce=false,beforeReply){
     if(!system.includes('你是角色个人日程规划器'))throw Error('Unexpected model call: '+system.slice(0,120));
     calls.push(data);attempted++;
     if(beforeReply)await beforeReply();
-    let content=JSON.stringify({slots:[
+    let content=JSON.stringify({elapsed:[{start:'10:10',end:'11:00',location:'营地',status:'整理',activity:'整理物资',scene:'Carlos安静整理自己的物资。'},{start:'10:20',end:'10:40',location:'街角',status:'约会',activity:'与 Lin 一起喝咖啡',scene:'两人聊天。'}],slots:[
       {start:'13:05',end:'18:00',location:'U.B.C.S.训练区',status:'返回工作',activity:'结束休息准备训练',scene:'Carlos回到自己的工作与队友之间。'},
       {start:'18:00',end:'23:59',location:'营地休息区',status:'休息整理',activity:'与同伴吃饭整理装备',scene:'他处理完今天的工作，回住处休整。'}
     ]});
@@ -80,6 +80,7 @@ function makeEngine(failOnce=false,beforeReply){
   assert(prompt.includes('13:05'),'recovery uses current wall clock, not old 09:51 time');
   assert.equal(actual.current.location,'U.B.C.S.训练区');
   assert.equal(actual.current.is_planned,true,'forecast clearly labeled rather than confirmed movement');
+  const simulated=actual.unlockedSlots.filter(s=>s.source==='life_simulation');assert.equal(simulated.length,1);assert.equal(simulated[0].activity,'整理物资');assert.equal(simulated[0].is_simulated,true);
   assert(actual.unlockedSlots.some(x=>x.source==='meeting'&&x.location==='宿舍外廊露台'),'historic meeting still present');
   const orig=JSON.parse(a.engine.exportData()).data;
   assert.equal(orig.messages.length,messages.length);
@@ -96,6 +97,7 @@ function makeEngine(failOnce=false,beforeReply){
   now=Date.parse('2026-11-22T13:26:00-08:00');
   await a.engine.request('/surveillance',pair);
   assert.equal(a.calls.length,2,'new SMS after cooldown updates remaining itinerary');
+  assert.equal(JSON.parse(a.engine.exportData()).data.surveillance[key].byDate['2026-11-22'].slots.filter(s=>s.source==='life_simulation').length,1,'same elapsed window not regenerated');
   assert(JSON.stringify(a.calls[1].messages).includes('晚上如果要加班'),'new chat included in replan');
   // A provider failure should not be mistaken for a completed replan, nor
   // should repeated modal opens immediately burn tokens.

@@ -2174,7 +2174,7 @@
       return [end>cut?{...slot,end:minToHHMM(cut)}:slot];
     });
     rec.live_override={meeting_id:meetingId,location:loc,started_at:relation(p.id,c.id)?.meeting_started_at||stamp()};
-    delete rec.post_meeting_anchor;delete rec.post_meeting_location;delete rec.post_meeting_id;
+    delete rec.post_meeting_anchor;delete rec.post_meeting_location;delete rec.post_meeting_id;delete rec.post_meeting_simulated_at;
     rec.updated_at=stamp();
     return rec;
   };
@@ -2223,6 +2223,35 @@
   }
   // At most one model call per character while resuming an unfinished replan.
   const pendingPostMeetingPlans=new Map();
+  // Explicit simulated life is separate from witnessed interaction and old forecasts.
+  function personalSimulationRow(p,c,row){
+    if(!row||typeof row!=='object'||incompatibleCharacterSlot(c,row))return false;
+    const body=[row.location,row.status,row.activity,row.scene].map(x=>String(x||'')).join(' ');
+    return Boolean(String(row.activity||'').trim()&&String(row.location||'').trim())&&
+      !/(?:两人|双方|我们俩|共同|约会|相伴|共进|和你|与你|跟你|陪你|用户|玩家|\byou\b|\bplayer\b)/i.test(body)&&
+      !(p?.name&&body.includes(p.name));
+  }
+  const strictLifeMinute=value=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(value||''))?hhmmToMin(value):NaN;
+  function acceptSimulatedElapsed(p,c,rec,rows,from,to,receipt){
+    if(!Array.isArray(rows)||!Number.isFinite(from)||!Number.isFinite(to)||to<=from||!receipt)return [];
+    const protectedRows=rec.slots.filter(s=>['meeting','chat_update','life_simulation'].includes(s.source));
+    const accepted=[];
+    for(const row of rows.slice(0,8)){
+      const a=strictLifeMinute(row?.start),b=strictLifeMinute(row?.end);
+      if(!Number.isFinite(a)||!Number.isFinite(b)||a<from||b>to||b<=a||!personalSimulationRow(p,c,row)||
+        [...protectedRows,...accepted].some(s=>a<hhmmToMin(s.end)&&b>hhmmToMin(s.start)))continue;
+      accepted.push({id:'life_'+receipt+'_'+a+'_'+b,start:minToHHMM(a),end:minToHHMM(b),
+        location:String(row.location).trim().slice(0,40),status:String(row.status||'独立生活').slice(0,16),
+        activity:String(row.activity).trim().slice(0,90),scene:String(row.scene||'').trim().slice(0,170),
+        source:'life_simulation',is_simulated:true,simulation_at:stamp(),simulation_receipt:receipt});
+    }
+    return accepted;
+  }
+  function simulationFloor(p,c,at){
+    const resumed=Date.parse(freezeReconnect(p.id,c.id)?.to||'')||0;
+    const earliest=Math.max(at-6*3600000,resumed);
+    return localDateStr(earliest)===localDateStr(at)?hhmmToMin(fmtHHMM(earliest)):0;
+  }
   async function replanRemainingDayAfterMeeting(p,c,meetingRecord,fromMs=Date.parse(meetingRecord?.ended_at||'')){
     if(characterFrozen(p.id,c.id))return null;
     if(pub().mode!=='live'||!Number.isFinite(fromMs)||!meetingRecord?.id||!meetingRecord.entries?.some(m=>m.sender==='user'))return null;
@@ -2245,6 +2274,8 @@
       const isDelayed=anchor-originalFinish>=10*60000;
       const settleEnd=isDelayed?minute:Math.min(last,minute+15);
       const planFrom=minToHHMM(settleEnd);
+      const elapsedFrom=Math.max(simulationFloor(p,c,anchor),localDateStr(originalFinish)===localDateStr(anchor)?hhmmToMin(fmtHHMM(originalFinish)):0);
+      const canCatchUp=isDelayed&&!rec.post_meeting_simulated_at&&elapsedFrom<minute;
       // A chat can confirm a subsequent location. Such evidence outranks the
       // last meeting room; speculative itinerary does not.
       const observed=rec.slots.filter(x=>x.source==='chat_update'&&hhmmToMin(x.start)<=minute)
@@ -2266,11 +2297,11 @@
       try{
         const rules='你是角色个人日程规划器。按照已经发生的面对面见面、之后的手机聊天，以及角色独立的工作与生活，重排今天剩下尚未发生的日程。'+
           '见面已于 '+fmtHHMM(originalFinish)+' 结束，最近一次确认的地点是「'+lastKnown+'」。'+
-          (isDelayed?'现在已是 '+fmtHHMM(anchor)+'；中间未记录的行动属于未知，不得声称已证实角色这几小时始终停留在见面地点，也不得凭空倒填已经发生的行动。':'见面刚刚结束，后续移动必须有合理的步行、交通或工作衔接。')+
+          (isDelayed?'现在已是 '+fmtHHMM(anchor)+'；中间未记录的行动属于未知，不得声称已证实角色这几小时始终停留在见面地点，也不得把模拟生活冒充亲历事实。':'见面刚刚结束，后续移动必须有合理的步行、交通或工作衔接。')+
           '已说出的计划不等于真的完成；明确取消的计划不应执行。没有发生的约会不能当作事实。'+
           '合理安排角色自己的工作、补给、休息或社交，不得让角色永远停在见面场景，也不要全天围绕对方打转。'+
           '首段开始不早于 '+planFrom+'，连续覆盖至23:59，给出2至4段。它们属于推演的未来安排，不是假装已经亲眼目睹的事实。'+
-          '只输出JSON：{"slots":[{"start":"HH:MM","end":"HH:MM","location":"地点","status":"简短状态","activity":"具体行为","scene":"第三人称画面"}]}。';
+          '只输出JSON：{"slots":[{"start":"HH:MM","end":"HH:MM","location":"地点","status":"简短状态","activity":"具体行为","scene":"第三人称画面"}],"elapsed":[]}。'+(canCatchUp?'elapsed 可补演 '+minToHHMM(elapsedFrom)+' 至 '+minToHHMM(minute)+' 内尚未记录的少量独立低影响日常，字段同 slots。不得代替玩家行动，不得新增共同经历、重大事件或承诺；明确区分模拟和见证，移动交代合理衔接，可留白。':'elapsed 必须为空。')+(remoteContext(relation(p.id,c.id),anchor)||'');
         const raw=await llm([{role:'system',content:rules},
           {role:'user',content:'角色：'+c.name+'；原作时期：'+c.version+'；原作资料：'+String(c.canon||'').slice(0,350)+
             '\n结束见面时间：'+chatClockLabel(originalFinish)+'；现在：'+chatClockLabel(anchor)+
@@ -2317,8 +2348,10 @@
         }];
         // Keep actual chat-derived locations authoritative even if the future
         // planner generated an incompatible location for the same minute.
-        const confirmed=rec.slots.filter(x=>x.source==='chat_update'&&hhmmToMin(x.end)>minute);
-        rec.slots=overlayActualSlots(overlayActualSlots(rec.slots,[...settle,...planned]),confirmed);
+        const confirmed=rec.slots.filter(x=>['chat_update','meeting','life_simulation'].includes(x.source));
+        const elapsed=canCatchUp?acceptSimulatedElapsed(p,c,rec,result.elapsed,elapsedFrom,minute,'meeting_'+meetingId):[];
+        rec.slots=overlayActualSlots(overlayActualSlots(rec.slots,[...elapsed,...settle,...planned]),confirmed);
+        if(canCatchUp)rec.post_meeting_simulated_at=stamp();
         rec.engine='live';
         rec.post_meeting_planned_at=stamp();
         rec.post_meeting_evidence_at=latestChatAt;
@@ -2380,6 +2413,7 @@
     if(idx<0||!isSleepingSlot(slots[idx]))return false;
     const old=slots[idx];
     const observed={...old,id:makeId(),start:hhmm,status:'已醒来发消息',activity:'已醒来查看并发送手机消息，尚未确认再次入睡',scene:characterName+'已经发出手机消息，原先的睡眠安排被打断。',source:'chat_update'};
+    delete observed.is_planned;delete observed.is_unconfirmed;delete observed.is_simulated;delete observed.simulation_at;delete observed.simulation_receipt;
     if(hhmmToMin(old.start)<minute)slots.splice(idx,1,{...old,end:hhmm},observed);
     else slots.splice(idx,1,observed);
     return true;
@@ -2482,7 +2516,7 @@
     if(slot.location===newLoc&&slot.source==='chat_update')return;
     const observed={...slot,id:'slot_chat_'+uid(),start:nowHHMM,location:newLoc,status:'聊天动态同步',activity:`在「${newLoc}」活动（角色亲自提及）`,scene:`${c.name}在消息里提到此刻身处「${newLoc}」。`,source:'chat_update'};
     // A direct current-location report is new evidence, not the prior forecast.
-    delete observed.is_planned;delete observed.is_unconfirmed;delete observed.meeting_id;
+    delete observed.is_planned;delete observed.is_unconfirmed;delete observed.meeting_id;delete observed.is_simulated;delete observed.simulation_at;delete observed.simulation_receipt;
     if(hhmmToMin(slot.start)<nowMin)rec.slots.splice(idx,1,{...slot,end:nowHHMM},observed);
     else rec.slots.splice(idx,1,observed);
     rec.updated_at=stamp();
@@ -2537,6 +2571,7 @@
     // Capture the current scene/ledger authority before a potentially slow model request.
     const authority=()=>JSON.stringify([rec.live_override||null,rec.post_meeting_id||'',rec.post_meeting_anchor||'',relation(p.id,c.id)?.mode||'',relation(p.id,c.id)?.active_meeting_id||'',remoteContext(relation(p.id,c.id),Date.now())||'']);
     const requestedAuthority=authority(),requestedAt=Date.now(),wasLive=rec.engine==='live';
+    const catchUp=dStr===today&&!rec.life_simulated_at,catchFrom=simulationFloor(p,c,requestedAt),catchTo=hhmmToMin(fmtHHMM(requestedAt));
     try{
       const appointmentEvidence=appointmentPlanningEvidence(p,c,dStr);
       const relSummary=relationshipBaselineSummary(p.id,c.id,p.name);
@@ -2547,14 +2582,15 @@
 3. 只输出 JSON 对象，格式严格为：{"slots":[{"start":"00:00","end":"07:00","location":"...","status":"...","activity":"...","scene":"..."}]}`;
       const remoteRule=remoteContext(relation(p.id,c.id),Math.min(Date.now(),Date.parse(dStr+'T23:59:59')||Date.now()));
       const appointmentRules=(remoteRule?'\n'+remoteRule+'\n若目标时段仅限线上，不安排与玩家实际见面、共同出行或虚构共同经历。':'')+'\n已确认的约会优先于普通日程。根据以下带日期的短信往来判断双方是否明确同意，只有已经相互确认、日期匹配的安排才预留相应时间和往返交通；单方面建议、模糊邀约、已经取消的约定不能写成真实计划。必须区分发送日的“明天”与目标日。约好不代表已经发生，实际见面会覆盖计划。';
-      const out=await llm([{role:'system',content:sys+appointmentRules},{role:'user',content:`目标日期 ${dStr}；可供核对的邀约上下文（不一定已经确认）：\n${appointmentEvidence||'无可核对的约会证据'}\n请生成 ${c.name} 的全天足迹 JSON。`}],{json_mode:true,profile:p,character:c,mode:'surveillance',entry_point:'surveillance',worldDate:dStr,background:!forceRefresh});
+      const simulationRule=catchUp?'\n可另返回 elapsed 数组，字段同 slots，独立低影响虚拟日常补演范围仅 '+minToHHMM(catchFrom)+' 至 '+minToHHMM(catchTo)+'，允许留白。只写角色个人行为，不得编造玩家参与、共同经历、重大事件或承诺；不得与实际记录冲突。':'\nelapsed 必须为空。';
+      const out=await llm([{role:'system',content:sys+appointmentRules+simulationRule},{role:'user',content:`目标日期 ${dStr}；可供核对的邀约上下文（不一定已经确认）：\n${appointmentEvidence||'无可核对的约会证据'}\n请生成 ${c.name} 的全天足迹 JSON。`}],{json_mode:true,profile:p,character:c,mode:'surveillance',entry_point:'surveillance',worldDate:dStr,background:!forceRefresh});
       const parsed=JSON.parse(out);
       // Do not apply an obsolete schedule after a new encounter, freeze, restore or date rollover.
       if(characterFrozen(p.id,c.id)||getOrInitSurveillance(p,c,dStr)!==rec||requestedAuthority!==authority()||dStr===today&&(localDateStr()!==today||relation(p.id,c.id)?.mode==='meeting'))return rec;
       if(Array.isArray(parsed?.slots)&&parsed.slots.length>=5){
         const cutoff=dStr===today?hhmmToMin(fmtHHMM(requestedAt)):1439;
         const elapsed=wasLive?rec.slots.flatMap(s=>hhmmToMin(s.start)<cutoff?[hhmmToMin(s.end)>cutoff?{...s,end:minToHHMM(cutoff)}:s]:[]):[];
-        const preserved=rec.slots.filter(s=>['meeting','chat_update','meeting_shift'].includes(s.source));
+        const preserved=rec.slots.filter(s=>['meeting','chat_update','meeting_shift','life_simulation'].includes(s.source));
         const aiSlots=parsed.slots.slice(0,12).map((s,i)=>({
           id:`slot_ai_${i+1}`,
           start:/^\d{2}:\d{2}$/.test(String(s.start||''))?String(s.start):'08:00',
@@ -2565,7 +2601,9 @@
           scene:String(s.scene||'').trim().slice(0,160),
           source:'schedule'
         }));
-        rec.slots=overlayActualSlots(overlayActualSlots(aiSlots.map(slot=>verifiedSlotForDisplay(c,slot)),elapsed),preserved);
+        const simulation=catchUp?acceptSimulatedElapsed(p,c,rec,parsed.elapsed,catchFrom,catchTo,'day_'+dStr):[];
+        rec.slots=overlayActualSlots(overlayActualSlots(overlayActualSlots(aiSlots.map(slot=>verifiedSlotForDisplay(c,slot)),elapsed),simulation),preserved);
+        if(catchUp)rec.life_simulated_at=stamp();
         rec.engine='live';
         rec.updated_at=stamp();
         clearBgError(p.id,c.id,'surveillance');
@@ -4635,7 +4673,7 @@
         batchHint=`\n【连续消息提示】对方${recent?'刚刚连续发来了':'此前陆续发来了'}最后 ${bundledRows.length} 条消息（见下方对话末尾）。你现在拿起手机一并读完，请把握这几条消息之间的递进关系、调侃或话锋转折，像真人聊天一样自然连贯地回应整体意思，不必逐条机械拆解作答。`;
       }
     }
-    const survHint=curSurv&&curSurv.source!=='unverified'?`\n【个人日程草案（不是已发生的事实）】可参考：「${curSurv.location}」·「${curSurv.activity}」。${isSleepingSlot(curSurv)?'原日程为睡眠，但你现在正在回复手机，应当是醒着的。':''}如果与真实见面原文或实际行动冲突，必须以亲历现场为准；不得把预定行程当作已经完成的生活经历。`:'';
+    const survHint=curSurv?.source==='life_simulation'?`\n【已保存的独立虚拟生活】${curSurv.location} · ${curSurv.activity}。这是角色独立模拟活动，不是共同见面或对方亲眼所见；最新真实互动优先。`:curSurv&&curSurv.source!=='unverified'?`\n【个人日程草案（不是已发生的事实）】可参考：「${curSurv.location}」·「${curSurv.activity}」。${isSleepingSlot(curSurv)?'原日程为睡眠，但你现在正在回复手机，应当是醒着的。':''}如果与真实见面原文或实际行动冲突，必须以亲历现场为准；不得把预定行程当作已经完成的生活经历。`:'';
     const langHint='\n'+buildCharacterLanguageDirective(db.connection?.character_language_pref||'natural',db.connection?.character_language_custom||'');
     sys+='\n\n【第四层 · 当前状态 (Current State)】当前必须以真实约会 App 手机聊天气泡发出回复，不写旁白，不要在正文开头添加任何时间或模式标签。紧扣对方刚刚发来的话自然接招（对方开玩笑、吐槽或换话题则以符合角色性格的方式自然互动，不必每轮结尾都强行提问）。像真人聊天一样时长时短：有时只发 1 条简短气泡，有时可分 2–4 条长短交替的气泡连续发出（多条气泡之间用换行符或 ||| 分隔）。'+survHint+batchHint+langHint;
     sys+='\n【照片消息】可以在自然合适的时候自主发送虚拟照片，也可以回应对方索要照片。每张照片必须单独占一个气泡，格式严格为 [[PHOTO: 一段简体中文的镜头内可见照片描写]]，照片是供玩家阅读的视觉描述，不是角色说出口的话，无论角色原作语言或翻译设置均直接使用中文，不生成译文，其中不能包含换行或 |||；普通短信仍按原有格式回复，最多四个气泡。不要把文字说明或分析当成照片，不需要每轮发图。对方照片描写或视觉输入仅作为对方实际发送的照片内容。';
