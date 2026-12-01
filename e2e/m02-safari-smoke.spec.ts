@@ -391,3 +391,27 @@ test('Video call: original square artwork, visual and spoken turns, hangup and a
   await expect(page.locator('.voice-call-archive')).toContainText('对方微微偏头');
   expect(errors).toEqual([]);
 });
+
+test('Appearance: night palette is optional, persistent and reversible in mobile WebKit',async({page})=>{
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  const choose=page.locator('#modal-overlay [data-action="choose-api-mode"][data-demo="no"]');
+  await choose.waitFor({state:'visible',timeout:10000});await choose.click();
+  await page.locator('#mobile-nav [data-tab="terminal"]').click();
+  const day=page.locator('[data-action="ui-theme"][data-theme="day"]'),night=page.locator('[data-action="ui-theme"][data-theme="night"]');
+  await expect(day).toHaveAttribute('aria-pressed','true');
+  await night.click();
+  await expect(page.locator('html')).toHaveAttribute('data-parallel-theme','night');
+  await expect(night).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('.main-panel')).toHaveCSS('background-color','rgb(27, 43, 67)');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content','#121d30');
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-parallel-theme','night');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  if(await choose.isVisible())await choose.click();
+  await page.locator('#mobile-nav [data-tab="terminal"]').click();
+  await expect(night).toHaveAttribute('aria-pressed','true');
+  await day.click();
+  await expect(page.locator('html')).toHaveAttribute('data-parallel-theme','day');
+  await expect(page.locator('.main-panel')).toHaveCSS('background-color','rgb(255, 253, 249)');
+});

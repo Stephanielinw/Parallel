@@ -1,5 +1,19 @@
 /* Parallel — no framework, no tracking, no external UI dependencies. */
 'use strict';
+// Appearance is a device/browser preference, not character or story data.
+const PARALLEL_THEME_KEY='parallel-ui-theme';
+function getParallelTheme(){try{return localStorage.getItem(PARALLEL_THEME_KEY)==='night'?'night':'day';}catch{return 'day';}}
+function applyParallelTheme(theme,persist=false){
+  const value=theme==='night'?'night':'day';
+  document.documentElement.dataset.parallelTheme=value;
+  const meta=document.querySelector('meta[name="theme-color"]');if(meta)meta.content=value==='night'?'#121d30':'#FAF5ED';
+  if(persist){try{localStorage.setItem(PARALLEL_THEME_KEY,value);}catch{}}
+  document.querySelectorAll('[data-action="ui-theme"]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.theme===value)));
+}
+function renderAppearanceSettings(){
+  const night=document.documentElement.dataset.parallelTheme==='night';
+  return '<div class="terminal-card"><div class="kicker">APPEARANCE</div><h3>界面配色</h3><p class="caption">仅改变当前浏览器的界面外观，不影响任何角色或聊天记录。</p><div class="theme-options"><button type="button" class="theme-option" data-action="ui-theme" data-theme="day" aria-pressed="'+String(!night)+'"><span class="theme-swatch day" aria-hidden="true"><span></span><span></span><span></span></span><b>奶油日光</b><small>原版配色</small></button><button type="button" class="theme-option" data-action="ui-theme" data-theme="night" aria-pressed="'+String(night)+'"><span class="theme-swatch night" aria-hidden="true"><span></span><span></span><span></span></span><b>深蓝夜幕</b><small>普鲁士蓝 · 深紫</small></button></div></div>';
+}
 const ICONS={
 globe:'<circle cx="24" cy="24" r="16"/><ellipse cx="24" cy="24" rx="8" ry="16"/><path d="M8 24h32M12 15h24M12 33h24"/>',
 snowflake:'<path d="M24 7.8c.2 10.6.2 21.5 0 32.4M10 16.1c9.4 5.1 18.8 10.7 28 15.8M10.2 32.1c9.2-5.5 18.5-10.9 27.6-16M18.6 11.5l5.4 5.1 5.4-5.1M18.5 36.3l5.5-5.1 5.5 5.2M9.9 22.4l7.2-2.2-1.5-7.2M38 25.7l-7.2 2.1 1.7 7.2M15.5 35.1l1.6-7.3-7.2-2M32.3 13l-1.5 7.2 7.2 2.1"/>',
@@ -2723,7 +2737,7 @@ async function changeMode(){
 function confirmUnmatch(){const t=state.threads.find(x=>x.character.id===state.threadId);if(!t)return;modal(`<h2>要解除与 ${esc(t.character.name)} 的匹配吗？</h2><p>这会把对方从消息列表移除，但不会删除你们的聊天记录或角色的记忆。以后再次匹配时还会认得你。</p>`,`<button class="btn soft" data-action="close-modal">取消</button><button class="btn danger" data-action="confirm-unmatch">解除匹配</button>`)}
 // Terminal
 async function loadTerminal(){const pid=state.activeId,requestSeq=threadRequestSeq;const [a,b,c]=await Promise.all([api('/settings'),api('/presets'),api('/system-logs').catch(()=>({logs:[]}))]);if(state.tab!=='terminal'||pid!==state.activeId||requestSeq!==threadRequestSeq)return;state.settings=a;state.presets=b.entries||[];state.presetDiagnostics=b.diagnostics||{};state.systemLogs=c?.logs||[];state.logEnabled=c?.enabled!==false;state.logStorage=c?.storage||'session';renderChrome();renderTerminal()}
-function renderTerminal(){$('topbar-actions').innerHTML=`<span class="status-pill ${state.settings.mode==='live'?'live':''}">${state.settings.mode==='live'?'LIVE API':(state.settings.mode==='normal'?'NORMAL · 未连接 API':'DEMO MODE')}</span>`;const tabBody=state.terminalTab==='api'?renderApiSettings():(state.terminalTab==='presets'?renderPresets():renderSystemLogs());$('view').innerHTML=`<div class="terminal-screen"><div class="terminal-tabs"><button class="terminal-tab ${state.terminalTab==='api'?'active':''}" data-action="term-tab" data-tab="api">${I('link')} 连接与模型</button><button class="terminal-tab ${state.terminalTab==='presets'?'active':''}" data-action="term-tab" data-tab="presets">${I('book')} 文字预设</button><button class="terminal-tab ${state.terminalTab==='logs'?'active':''}" data-action="term-tab" data-tab="logs">${I('monitor')} 生成日志${state.systemLogs.length?` (${state.systemLogs.length})`:''}</button></div>${tabBody}${globalThis.ParallelOffline&&state.terminalTab==='api'?renderPortableBackup():''}</div>`;if(state.terminalTab==='api'){const form=$('api-settings-form');form.addEventListener('submit',saveSettings);$('api-temperature').addEventListener('input',e=>$('temp-output').textContent=e.target.value);$('api-top-p').addEventListener('input',e=>$('topp-output').textContent=e.target.value);const langSel=$('api-char-lang-pref');if(langSel){langSel.addEventListener('change',e=>{const wrap=$('api-char-lang-custom-wrap');if(wrap)wrap.hidden=e.target.value!=='custom';});}bindModelPickers()} }
+function renderTerminal(){$('topbar-actions').innerHTML=`<span class="status-pill ${state.settings.mode==='live'?'live':''}">${state.settings.mode==='live'?'LIVE API':(state.settings.mode==='normal'?'NORMAL · 未连接 API':'DEMO MODE')}</span>`;const tabBody=state.terminalTab==='api'?renderApiSettings():(state.terminalTab==='presets'?renderPresets():renderSystemLogs());$('view').innerHTML=`<div class="terminal-screen"><div class="terminal-tabs"><button class="terminal-tab ${state.terminalTab==='api'?'active':''}" data-action="term-tab" data-tab="api">${I('link')} 连接与模型</button><button class="terminal-tab ${state.terminalTab==='presets'?'active':''}" data-action="term-tab" data-tab="presets">${I('book')} 文字预设</button><button class="terminal-tab ${state.terminalTab==='logs'?'active':''}" data-action="term-tab" data-tab="logs">${I('monitor')} 生成日志${state.systemLogs.length?` (${state.systemLogs.length})`:''}</button></div>${state.terminalTab==='api'?renderAppearanceSettings():''}${tabBody}${globalThis.ParallelOffline&&state.terminalTab==='api'?renderPortableBackup():''}</div>`;if(state.terminalTab==='api'){const form=$('api-settings-form');form.addEventListener('submit',saveSettings);$('api-temperature').addEventListener('input',e=>$('temp-output').textContent=e.target.value);$('api-top-p').addEventListener('input',e=>$('topp-output').textContent=e.target.value);const langSel=$('api-char-lang-pref');if(langSel){langSel.addEventListener('change',e=>{const wrap=$('api-char-lang-custom-wrap');if(wrap)wrap.hidden=e.target.value!=='custom';});}bindModelPickers()} }
 // M03 backup preflight: intentionally pure/read-only. This function only
 // inspects supplied JSON; it does not access or alter the active game save.
 function inspectParallelBackupFile(raw){
@@ -3768,6 +3782,7 @@ if(a==='toggle-translation')return toggleMessageTranslation(el.dataset.id);
 if(a==='retry-translation')return retryMessageTranslation(el.dataset.id);
 if(a==='unmatch')return confirmUnmatch();
 if(a==='confirm-unmatch'){await api('/unmatch',{profileId:state.activeId,characterId:state.threadId});closeModal();state.threadId='';state.renderedThreadId='';await loadThreads();return toast('已解除匹配，记忆和聊天保留')}
+if(a==='ui-theme'){applyParallelTheme(el.dataset.theme,true);return;}
 if(a==='term-tab'){state.terminalTab=el.dataset.tab;if(state.terminalTab==='logs')refreshSystemLogs();return renderTerminal()}
 if(a==='preset-mode'){state.presetMode=el.dataset.mode;return renderTerminal()}
 if(a==='preset-group-toggle'){const group=el.dataset.group;const key=presetGroupStateKey(state.presetMode,group);return setPresetGroupCollapsed(group,!state.collapsedPresetGroups.has(key));}
@@ -3861,5 +3876,6 @@ document.addEventListener('visibilitychange',()=>{
 });
 window.addEventListener('pagehide',()=>{if(!document.hidden)noteVisible();});
 setInterval(noteVisible,10000);
+applyParallelTheme(getParallelTheme());
 syncVisibleViewport();
 bootstrap();
