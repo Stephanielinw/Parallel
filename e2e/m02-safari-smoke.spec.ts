@@ -350,3 +350,44 @@ test('Voice call: ring, connect, simulated mic, hang up and reopen transcript in
   await expect(page.locator('.voice-call-archive')).toContainText('I’m listening.');
   expect(errors).toEqual([]);
 });
+
+test('Video call: original square artwork, visual and spoken turns, hangup and archive',async({page})=>{
+  const errors:string[]=[];page.on('pageerror',e=>errors.push(String(e)));
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  await page.evaluate(async()=>{
+    const engine=window.ParallelOffline!;await (engine as any).ready;
+    const pack=JSON.parse(engine.exportData()),pid='video-call-ui',cid='re-game:leon:re6';
+    pack.data.profiles=[{id:pid,name:'Video UI',age:25,gender:'female',interested_in:['all'],min_age:18,max_age:65,sources:[],interests:[],bio:'',intent:'',avatar:'',role_character_id:'',created_at:new Date().toISOString()}];
+    pack.data.relations[pid+'|'+cid]={profile_id:pid,character_id:cid,status:'matched',mode:'chat',updated_at:new Date().toISOString()};
+    engine.importData(JSON.stringify(pack));localStorage.setItem('parallel-active-profile',pid);
+  });
+  await page.reload();
+  const choose=page.locator('#modal-overlay [data-action="choose-api-mode"][data-demo="yes"]');
+  await choose.waitFor({state:'visible',timeout:10000});await choose.click();
+  await page.locator('#mobile-nav [data-tab="messages"]').click();
+  await page.locator('.thread-card').first().click();
+  await page.locator('[data-action="toggle-chat-plus"]').click();
+  await page.locator('[data-feature="videocall"]').click();
+  const screen=page.locator('#voice-call-screen');
+  await expect(screen).toHaveClass(/video-call-screen/);
+  const preview=screen.locator('.video-call-frame img');
+  await expect.poll(()=>preview.evaluate((img:HTMLImageElement)=>[img.naturalWidth,img.naturalHeight])).toEqual([1254,1254]);
+  await expect(preview).toHaveCSS('object-fit','contain');
+  await expect(screen).toContainText('正在和 Leon S. Kennedy 视频通话',{timeout:10000});
+  await expect(screen.locator('.video-call-visual').first()).toContainText('镜头接通');
+  await screen.locator('[data-call-action="mic"]').click();
+  await screen.locator('#video-call-visual-input').fill('我举起咖啡。');
+  await screen.locator('#voice-call-input').fill('早上好。');
+  await screen.locator('[data-call-action="send"]').click();
+  await expect(screen.locator('.voice-call-transcript')).toContainText('I’m listening.');
+  await expect(screen.locator('.voice-call-transcript')).toContainText('我举起咖啡。');
+  await expect(screen.locator('.voice-call-transcript')).toContainText('早上好。');
+  await screen.locator('[data-call-action="hangup"]').click();
+  await expect(screen).toHaveCount(0);
+  await expect(page.locator('.voice-call-card')).toContainText('视频通话');
+  await page.locator('.voice-call-card').click();
+  await expect(page.locator('.voice-call-archive')).toContainText('我举起咖啡。');
+  await expect(page.locator('.voice-call-archive')).toContainText('对方微微偏头');
+  expect(errors).toEqual([]);
+});
