@@ -200,6 +200,23 @@
   };
   // Each original bubble is paired with its reading-aid translation in one completion.
   // Legacy providers may still return plain bubbles; missing translations remain manual-only.
+  const safeChatThought=value=>typeof value==='string'&&value.trim()&&value.trim().length<=400&&!/[<>\u0000-\u001f]|\[\[|【应用消息时间|【本轮回复时钟/i.test(value)?value.trim():'';
+  const thoughtVersion=m=>JSON.stringify([m.id,m.text,m.created_at,m.edited_at||'',m.sticker_id||'',m.photo_description||'',m.engine]);
+  function validChatThought(owner,thread){
+    const t=owner?.private_thought;
+    if(owner?.sender!=='ai'||owner.mode!=='chat'||!t||t.version!==1||!safeChatThought(t.text)||!Array.isArray(t.group)||!t.group.length||t.group.length>4||!Array.isArray(t.inputs)||t.inputs.length>32||t.group[0]?.id!==owner.id)return null;
+    const all=[...t.group,...t.inputs];
+    if(new Set(all.map(x=>x?.id)).size!==all.length)return null;
+    for(const [i,s] of all.entries()){
+      const matches=thread.filter(m=>m.id===s?.id),m=matches[0];
+      if(matches.length!==1||m.profile_id!==owner.profile_id||m.character_id!==owner.character_id||m.mode!=='chat'||m.recalled||m.engine==='recalled'||m.sender!==(i<t.group.length?'ai':'user')||thoughtVersion(m)!==s.signature)return null;
+    }
+    return t;
+  }
+  function pruneChatThoughts(p,c){
+    const thread=messagesOf(p.id,c.id);
+    for(const m of thread)if(m.private_thought&&!validChatThought(m,thread))delete m.private_thought;
+  }
   const parseChatReplyRows=raw=>{
     let source=String(raw??'').trim();
     const fenced=source.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
@@ -216,6 +233,7 @@
           if((original.includes('[[PHOTO:')&&!parseChatPhoto(original))||(original.includes('[[VOICE:')&&!parseChatVoice(original))||(original.includes('[[LOCATION:')&&!parseChatLocation(original))||(original.includes('[[STICKER:')&&!parseChatSticker(original)))return [];
           result.push({original,zh});
         }
+        const thought=safeChatThought(data.thought);if(thought)result[0].thought=thought;
         return result;
       }catch{return [];}
     }
@@ -224,7 +242,10 @@
     return splitLegacyChatBubbles(source).map(original=>({original,zh:''}));
   };
   const splitChatBubbles=raw=>parseChatReplyRows(raw).map(row=>row.original);
-  const writeChatReplyRows=(p,c,rows,engine,at=0)=>rows.map(row=>{
+  const writeChatReplyRows=(p,c,rows,engine,at=0)=>{
+    const thread=messagesOf(p.id,c.id).filter(m=>!at||Date.parse(m.created_at)<=at);
+    const inputs=[];for(let i=thread.length-1;i>=0&&inputs.length<32;i--){const m=thread[i];if(m.mode!=='chat'||m.sender!=='user')break;if(!m.recalled&&m.engine!=='recalled')inputs.unshift({id:m.id,signature:thoughtVersion(m)});}
+    const written=rows.map(row=>{
     const photo=parseChatPhoto(row.original),zh=String(row.zh||'').trim();
     // Photo descriptions are reader-facing metadata, not spoken dialogue.
     // Prefer the original Chinese description; rescue a legacy bilingual
@@ -236,7 +257,11 @@
       db.translations[m.id]={message_id:m.id,profile_id:p.id,character_id:c.id,content_version:computeContentVersion(cleanChatBubbleText(m.text)),target_lang:'zh-CN',translated_text:zh,status:'ready',error_code:'',error_message:'',provider_model:db.connection.model||'',updated_at:stamp(),source:'same_reply'};
     }
     return m;
-  });
+    });
+    const thought=engine==='live'&&safeChatThought(rows[0]?.thought);
+    if(thought&&written.length)written[0].private_thought={version:1,text:thought,group:written.map(m=>({id:m.id,signature:thoughtVersion(m)})),inputs};
+    return written;
+  };
   const photoText=c=>{
     const scenes=['靠近窗边的浅色日光','傍晚路口的柔和逆光','安静街角的背景','室内略微虚焦的背景'];
     let h=0;for(const ch of c.id)h=(Math.imul(31,h)+ch.charCodeAt(0))|0;
