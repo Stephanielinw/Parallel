@@ -641,6 +641,7 @@
       case '/mode':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id),m=data.mode;
         if(!['chat','meeting'].includes(m))bodyErr('无效模式');
+        if(m==='meeting'&&remoteOnly(r))bodyErr('当前仅限线上互动');
         // Reject old automatic-transition requests from cached frontends.
         if(Object.prototype.hasOwnProperty.call(data,'autoArrivalId'))return {mode:r.mode,autoRejected:true};
         const proposedLoc=String(data.location||data.meetingLocation||'').trim().slice(0,40);

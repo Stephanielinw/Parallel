@@ -769,6 +769,27 @@
   const getP=id=>db.profiles.find(p=>p.id===id)||bodyErr('请先选择有效的 Profile');
   const getC=id=>byId.get(id)||bodyErr('原作人物目录中不存在此角色');
   const relation=(pid,cid)=>db.relations[pairKey(pid,cid)];
+  // ALIGN-07B: per-Profile, per-character remote-only state; independent of freeze.
+  const remoteOnly=(r)=>r?.remote?.enabled===true;
+  const switchRemote=(r,enabled,id,at)=>{
+    if(!r||typeof enabled!=='boolean'||remoteOnly(r)===enabled||typeof id!=='string'||!id||!Number.isSafeInteger(at)||at<0||r.remote?.events?.some(e=>e.id===id)||r.mode==='meeting')return false;
+    r.remote={enabled,revision:(r.remote?.revision||0)+1,events:[...(r.remote?.events||[]),{id,kind:enabled?'start':'end',at,status:'pending'}]};
+    return true;
+  };
+  const claimRemoteEvent=(r)=>{
+    const s=r?.remote,e=s?.events?.at(-1);if(!s||!e||e.status!=='pending')return null;
+    e.status='attempted';return {id:e.id,revision:s.revision,kind:e.kind};
+  };
+  const recordRemoteEvent=(r,ticket,reason,announcement)=>{
+    const s=r?.remote,e=s?.events?.at(-1);
+    if(!s||!e||!ticket||s.revision!==ticket.revision||e.id!==ticket.id||e.kind!==ticket.kind||e.status!=='attempted'||typeof reason!=='string'||!reason.trim()||reason.length>1000||typeof announcement!=='string'||!announcement.trim()||announcement.length>2000)return false;
+    e.status='confirmed';e.reason=reason.trim();e.announcement=announcement.trim();return true;
+  };
+  const remoteContext=(r)=>{
+    const s=r?.remote,e=s?.events?.at(-1);if(!s||!e)return '';
+    if(s.enabled)return '\n【仅限线上】当前双方只能线上联系，暂时不能实际见面；角色仍正常生活、聊天和通话。不得把未来约定说成已发生的见面。'+(e.status==='confirmed'?'已建立的角色生活事件（资料）：'+JSON.stringify({reason:e.reason,at:e.at}):'阻碍的具体原因尚未确认，不自行编造或替玩家决定。');
+    return e.status==='confirmed'?'\n此前无法见面的限制已结束。角色生活事件（资料）：'+JSON.stringify({reason:e.reason,at:e.at}):'\n此前无法见面的限制已解除；具体回归事件尚未确认，不假定已经见面。';
+  };
   const freezeDue=(rel,now=Date.now())=>Boolean(rel?.freeze_schedule?.at&&Date.parse(rel.freeze_schedule.at)<=now);
   const characterFrozen=(pid,cid)=>{const rel=relation(pid,cid);return Boolean(rel?.frozen_at||freezeDue(rel));};
   const pendingDeparturePlan=(pid,cid)=>{const r=relation(pid,cid),plan=r?.freeze_schedule;return plan&&!plan.farewell_text&&!freezeDue(r)?plan.id:'';};
@@ -4471,6 +4492,7 @@
       sys+=`\n当前见面地点（来自实际互动，不参考监控预排）：「${meetingLoc}」。进入见面模式不代表对方已到、双方已见面或共同活动。`;
     }
     sys+=reconnectDirective(p.id,c.id);
+    sys+=remoteContext(relation(p.id,c.id));
     if(!options.rerollAt)sys+=freezeFarewellDirective(p.id,c.id);
     if(mode==='chat')sys+=recentActualMeetingContext(p,c,querySeed,options.simulatedAt||Date.now());
     sys+='\n【共同经历事实优先级】当前真实互动/实际现场原文 > 带时间戳的角色位置陈述 > 已确认但未发生的约定 > 监控/日程推演。任何预定见面、吃饭、回家、接送，未经现场原文证实均不得用过去时说成双方曾一起做过；不得为对方杜撰对白或自称记得没有证据的共同经历。模型摘要是线索而非证言。';
@@ -6525,6 +6547,7 @@
       case '/mode':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id),m=data.mode;
         if(!['chat','meeting'].includes(m))bodyErr('无效模式');
+        if(m==='meeting'&&remoteOnly(r))bodyErr('当前仅限线上互动');
         // Reject old automatic-transition requests from cached frontends.
         if(Object.prototype.hasOwnProperty.call(data,'autoArrivalId'))return {mode:r.mode,autoRejected:true};
         const proposedLoc=String(data.location||data.meetingLocation||'').trim().slice(0,40);

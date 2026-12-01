@@ -1,0 +1,3 @@
+# ALIGN-07B (draft)
+
+Per-Profile/character independent remote-only switch. Player supplies no reason. This first commit adds shared lifecycle semantics, prompt context, and the browser/offline meeting-entry guard. No production activation UI or model event dispatch yet. Next: durable model-authored start/end events, cancellation and retry handling, phone/surveillance/diary/square integration, imported state validation, explicit UI, and targeted regression. No timeline bug fix or ALIGN-08 in this branch. Server path has not yet been aligned.

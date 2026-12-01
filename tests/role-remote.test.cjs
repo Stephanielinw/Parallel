@@ -1,0 +1,13 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const source=fs.readFileSync(path.join(__dirname,'../public/parallel/offline.js'),'utf8');
+const start=source.indexOf('  // ALIGN-07B: per-Profile'),end=source.indexOf('  const freezeDue=',start);
+assert(start>=0&&end>start);
+const {remoteOnly,switchRemote,claimRemoteEvent,recordRemoteEvent,remoteContext}=vm.runInNewContext(source.slice(start,end)+';({remoteOnly,switchRemote,claimRemoteEvent,recordRemoteEvent,remoteContext})');
+const r={mode:'chat'},other={mode:'chat'};
+assert(switchRemote(r,true,'a',1000));assert(remoteOnly(r));assert(!remoteOnly(other));assert.match(remoteContext(r),/原因尚未确认/);
+const ticket=claimRemoteEvent(r);assert(ticket);assert.equal(claimRemoteEvent(r),null);
+assert(recordRemoteEvent(r,ticket,'临时工作安排','暂时不能见面'));assert.match(remoteContext(r),/临时工作安排/);
+r.frozen_at='2026-12-01';delete r.frozen_at;assert(remoteOnly(r));
+const copy=JSON.parse(JSON.stringify(r));assert(switchRemote(copy,false,'b',2000));assert(!remoteOnly(copy));assert(!recordRemoteEvent(copy,ticket,'旧结果','旧消息'));assert(!switchRemote({mode:'meeting'},true,'c',3000));
+assert(source.includes("if(m==='meeting'&&remoteOnly(r))bodyErr('当前仅限线上互动')"));
+console.log('Remote-only core: isolated state, frozen independence, stale event rejection and meeting route guard passed.');

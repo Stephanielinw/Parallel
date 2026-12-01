@@ -1,6 +1,27 @@
   const getP=id=>db.profiles.find(p=>p.id===id)||bodyErr('请先选择有效的 Profile');
   const getC=id=>byId.get(id)||bodyErr('原作人物目录中不存在此角色');
   const relation=(pid,cid)=>db.relations[pairKey(pid,cid)];
+  // ALIGN-07B: per-Profile, per-character remote-only state; independent of freeze.
+  const remoteOnly=(r)=>r?.remote?.enabled===true;
+  const switchRemote=(r,enabled,id,at)=>{
+    if(!r||typeof enabled!=='boolean'||remoteOnly(r)===enabled||typeof id!=='string'||!id||!Number.isSafeInteger(at)||at<0||r.remote?.events?.some(e=>e.id===id)||r.mode==='meeting')return false;
+    r.remote={enabled,revision:(r.remote?.revision||0)+1,events:[...(r.remote?.events||[]),{id,kind:enabled?'start':'end',at,status:'pending'}]};
+    return true;
+  };
+  const claimRemoteEvent=(r)=>{
+    const s=r?.remote,e=s?.events?.at(-1);if(!s||!e||e.status!=='pending')return null;
+    e.status='attempted';return {id:e.id,revision:s.revision,kind:e.kind};
+  };
+  const recordRemoteEvent=(r,ticket,reason,announcement)=>{
+    const s=r?.remote,e=s?.events?.at(-1);
+    if(!s||!e||!ticket||s.revision!==ticket.revision||e.id!==ticket.id||e.kind!==ticket.kind||e.status!=='attempted'||typeof reason!=='string'||!reason.trim()||reason.length>1000||typeof announcement!=='string'||!announcement.trim()||announcement.length>2000)return false;
+    e.status='confirmed';e.reason=reason.trim();e.announcement=announcement.trim();return true;
+  };
+  const remoteContext=(r)=>{
+    const s=r?.remote,e=s?.events?.at(-1);if(!s||!e)return '';
+    if(s.enabled)return '\n【仅限线上】当前双方只能线上联系，暂时不能实际见面；角色仍正常生活、聊天和通话。不得把未来约定说成已发生的见面。'+(e.status==='confirmed'?'已建立的角色生活事件（资料）：'+JSON.stringify({reason:e.reason,at:e.at}):'阻碍的具体原因尚未确认，不自行编造或替玩家决定。');
+    return e.status==='confirmed'?'\n此前无法见面的限制已结束。角色生活事件（资料）：'+JSON.stringify({reason:e.reason,at:e.at}):'\n此前无法见面的限制已解除；具体回归事件尚未确认，不假定已经见面。';
+  };
   const freezeDue=(rel,now=Date.now())=>Boolean(rel?.freeze_schedule?.at&&Date.parse(rel.freeze_schedule.at)<=now);
   const characterFrozen=(pid,cid)=>{const rel=relation(pid,cid);return Boolean(rel?.frozen_at||freezeDue(rel));};
   const pendingDeparturePlan=(pid,cid)=>{const r=relation(pid,cid),plan=r?.freeze_schedule;return plan&&!plan.farewell_text&&!freezeDue(r)?plan.id:'';};
