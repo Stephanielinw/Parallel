@@ -1872,6 +1872,12 @@ async function tickCharacterFreezes(){
   }catch{}finally{freezeTickBusy=false;}
 }
 setInterval(()=>{void tickCharacterFreezes();},5000);
+let lifeTickBusy=false;
+async function tickSurveillanceLife(){
+  if(lifeTickBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy||state.flushBusy||state.proactiveBusy||state.revealingBubbles||recoveryBusy)return;
+  lifeTickBusy=true;try{await api('/surveillance-life-tick',{profileId:state.activeId,allow:true});}catch{}finally{lifeTickBusy=false;}
+}
+setInterval(()=>{void tickSurveillanceLife();},60000);
 function openCharacterHubModal(editingNick=false){
   const thread=state.threads.find(x=>x.character.id===state.threadId);
   if(!thread)return;
@@ -1983,9 +1989,10 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate=''){
             <input type="date" id="surv-date-input" class="modal-date-input" value="${esc(curDateVal)}" max="${esc(todayStr)}" aria-label="选择监控日期">
           </div>
           ${!isToday?`<button type="button" class="btn soft tiny-btn" data-action="select-surv-date" data-date="${esc(todayStr)}">回到今日</button>`:''}
-          ${state.settings?.mode==='live'?`<button type="button" class="btn soft tiny-btn" data-action="refresh-surveillance" data-date="${esc(curDateVal)}">${I('refresh')} 同步</button>`:''}
+          ${state.settings?.mode==='live'&&isToday?`<button type="button" class="btn soft tiny-btn" data-action="refresh-surveillance" data-date="${esc(curDateVal)}">${I('refresh')} 重新规划（消耗额度）</button>`:''}
         </div>
       </div>
+      ${isToday?`<details class="surv-life-settings"><summary>独立生活设置 · 最近24小时 ${Number(data.lifeUsed||0)}/${Number(data.lifeDailyLimit||4)} 次</summary><p class="caption">开启后，网页在前台时自动为匹配角色安排生活；查看既有记录不重复请求，失败仍占额度。</p><div class="row">${[1,2,4,8,16].map(n=>`<button type="button" class="btn soft tiny-btn" data-action="surv-life-limit" data-limit="${n}" ${n===data.lifeDailyLimit?'disabled':''}>${n}</button>`).join('')}<button type="button" class="btn soft tiny-btn" data-action="surv-life-auto" data-enabled="${data.lifeAuto?'false':'true'}">${data.lifeAuto?'暂停自动安排':'开启自动安排'}</button></div></details>`:''}
       ${data.bgError?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>上次自动生成监控未成功（${esc(data.bgError.error_code)}：${esc(data.bgError.title)}），当前展示已保留的有效日程。</span></div>`:''}
       ${isToday?`<div class="surv-live-card">
         <div class="surv-live-head">
@@ -3785,6 +3792,7 @@ if(a==='open-date-picker'){
 }
 if(a==='open-surveillance')return openSurveillanceModal(false,'');
 if(a==='refresh-surveillance')return openSurveillanceModal(true,el.dataset.date||'');
+    if(a==='surv-life-limit'||a==='surv-life-auto'){try{const result=await api('/settings',a==='surv-life-limit'?{life_daily_limit:Number(el.dataset.limit)}:{life_auto_enabled:el.dataset.enabled==='true'});state.settings=result.settings;return openSurveillanceModal(false);}catch(e){toast(e.message);return;}}
 if(a==='select-surv-date')return openSurveillanceModal(false,el.dataset.date||'');
 if(a==='open-diary')return openDiaryModal('',false);
 if(a==='refresh-diary')return openDiaryModal(el.dataset.date||'',true);
