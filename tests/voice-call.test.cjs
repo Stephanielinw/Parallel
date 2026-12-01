@@ -11,6 +11,16 @@ assert(app.includes('voice-call-screen')&&app.includes('data-call-action="mic"')
 assert(css.includes('.voice-call-screen{position:fixed;inset:0;'));
 assert(app.includes("if(el.dataset.feature==='videocall')return startLiveCall('video');"));
 assert(css.includes('.video-call-frame img{display:block;width:100%;height:100%;object-fit:contain}'));
+// The default provider is deliberately text-only and both published mirrors stay identical.
+for(const [body,start,end] of [[source,'  const voiceProvider=Object.freeze({','  const parseChatVoice='],[app,'const voiceProvider=Object.freeze({','const voiceTranscript=']]){
+  const from=body.indexOf(start),to=body.indexOf(end,from);
+  assert(from>=0&&to>from,'missing simulated voice boundary');
+  const provider=vm.runInNewContext(body.slice(from,to)+'\nvoiceProvider');
+  assert.equal(provider.mode,'simulated');
+  assert.equal(provider.format('（轻声）Hi.\nHow are you?'),'[[VOICE: （轻声）Hi. How are you?]]');
+  assert.equal(provider.parse('[[VOICE: Hi.]]'),'Hi.');
+  for(const invalid of ['','[[PHOTO: x]]','Hi || Bye','a'.repeat(2001)])assert.equal(provider.format(invalid),'');
+}
 const store=new Map(),calls=[],responses=[];
 let release;
 function engine(){

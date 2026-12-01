@@ -829,11 +829,22 @@
     const d=m?.[1]?.trim();
     return d&&d.length<=2000&&!d.includes('[[')&&!d.includes(']]')&&!/\|{2,}/.test(d)?d:'';
   };
-  const parseChatVoice=raw=>{
-    const m=String(raw??'').trim().match(/^\[\[VOICE:\s*([^\r\n]+?)\]\]$/);
-    const t=m?.[1]?.trim();
-    return t&&t.length<=2000&&!t.includes('[[')&&!t.includes(']]')&&!/[|｜]{2,}/.test(t)?t:'';
-  };
+  // ALIGN-06: a provider boundary for the existing simulated text protocol.
+  // Future audio providers are not enabled and must not change stored messages.
+  const voiceProvider=Object.freeze({
+    mode:'simulated',
+    parse(raw){
+      const m=String(raw??'').trim().match(/^\[\[VOICE:\s*([^\r\n]+?)\]\]$/);
+      const t=m?.[1]?.trim();
+      return t&&t.length<=2000&&!t.includes('[[')&&!t.includes(']]')&&!/[|｜]{2,}/.test(t)?t:'';
+    },
+    format(raw){
+      const t=String(raw??'').trim().replace(/\r?\n/g,' ').trim();
+      const marker='[[VOICE: '+t+']]';
+      return voiceProvider.parse(marker)?marker:'';
+    }
+  });
+  const parseChatVoice=raw=>voiceProvider.parse(raw);
   const parseChatLocation=raw=>{
     const m=String(raw??'').trim().match(/^\[\[LOCATION:\s*([^\r\n]+?)\]\]$/);
     const t=m?.[1]?.trim();

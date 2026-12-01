@@ -1024,16 +1024,21 @@ function findOrBuildMeetingRecord(block,c){
   };
 }
 // Simulated voice is stored as an explicit typed transcript, not an audio file.
-const voiceTranscript=raw=>{
-  const m=String(raw??'').trim().match(/^\[\[VOICE:\s*([^\r\n]+?)\]\]$/);
-  const t=m?.[1]?.trim();
-  return t&&t.length<=2000&&!t.includes('[[')&&!t.includes(']]')&&!/[|｜]{2,}/.test(t)?t:'';
-};
-const voiceMessageText=raw=>{
-  const t=String(raw??'').trim().replace(/\r?\n/g,' ').trim();
-  if(!t||t.length>2000||t.includes('[[')||t.includes(']]')||/[|｜]{2,}/.test(t))return '';
-  return '[[VOICE: '+t+']]';
-};
+const voiceProvider=Object.freeze({
+  mode:'simulated',
+  parse(raw){
+    const m=String(raw??'').trim().match(/^\[\[VOICE:\s*([^\r\n]+?)\]\]$/);
+    const t=m?.[1]?.trim();
+    return t&&t.length<=2000&&!t.includes('[[')&&!t.includes(']]')&&!/[|｜]{2,}/.test(t)?t:'';
+  },
+  format(raw){
+    const t=String(raw??'').trim().replace(/\r?\n/g,' ').trim();
+    if(!t||t.length>2000||t.includes('[[')||t.includes(']]')||/[|｜]{2,}/.test(t))return '';
+    return '[[VOICE: '+t+']]';
+  }
+});
+const voiceTranscript=raw=>voiceProvider.parse(raw);
+const voiceMessageText=raw=>voiceProvider.format(raw);
 let voiceComposePair='';
 function renderVoiceMode(){
   const f=$('chat-form');if(!f)return;
