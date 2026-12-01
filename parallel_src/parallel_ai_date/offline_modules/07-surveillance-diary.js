@@ -204,7 +204,7 @@
     }:active;
     const observed={...witnessedSurveillanceSlot(p,c,display),isCurrent:true,isMeetingLive:false};
     const live=currentVoiceCall(p.id,c.id),recCall=live&&callCard(p.id,c.id,live.id)?.call_record;
-    if(recCall?.status==='connected'&&at>=Date.parse(recCall.connected_at))return {...observed,location:recCall.location||observed.location,activity:'与 '+p.name+' 语音通话'+(recCall.activity?' · '+recCall.activity:''),scene:recCall.scene||c.name+' 正在与 '+p.name+' 通话。',status:'语音通话中',isCallLive:true,source:recCall.location?'call_update':observed.source};
+    if(recCall?.status==='connected'&&at>=Date.parse(recCall.connected_at))return {...observed,location:recCall.location||observed.location,activity:'与 '+p.name+' '+callKindLabel(recCall)+(recCall.activity?' · '+recCall.activity:''),scene:recCall.scene||c.name+' 正在与 '+p.name+' 通话。',status:callKindLabel(recCall)+'中',isCallLive:true,source:recCall.location?'call_update':observed.source};
     return observed;
   };
   // Meeting is a live wall-clock interval, not a guessed future schedule.

@@ -39,11 +39,11 @@
     switch(route){
       case '/voice-call-start':{
         const p=getP(data.profileId),c=getC(data.characterId);
-        return startVoiceCall(p,c,String(data.callId||''));
+        return startVoiceCall(p,c,String(data.callId||''),String(data.kind||'voice'));
       }
       case '/voice-call-speak':{
         const p=getP(data.profileId),c=getC(data.characterId);
-        return speakVoiceCall(p,c,String(data.callId||''),String(data.original||'').trim(),data.retry===true);
+        return speakVoiceCall(p,c,String(data.callId||''),String(data.original||'').trim(),data.retry===true,String(data.visual||'').trim());
       }
       case '/voice-call-end':{
         const p=getP(data.profileId),c=getC(data.characterId),id=String(data.callId||''),session=currentVoiceCall(p.id,c.id),card=callCard(p.id,c.id,id);

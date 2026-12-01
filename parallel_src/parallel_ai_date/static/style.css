@@ -739,3 +739,20 @@ html,body,#root{width:100%;height:100%;min-height:0;margin:0;overflow:hidden;ove
 .voice-call-controls{display:flex;justify-content:space-evenly;gap:54px;width:min(100%,420px);flex-shrink:0}.voice-call-control{display:flex;flex-direction:column;align-items:center;gap:6px;border:0;background:none;color:#685747;font:inherit;font-size:12px;font-weight:700;cursor:pointer}.voice-call-round{display:grid;place-items:center;width:62px;height:62px;border:2px solid #49382d;border-radius:50%;box-shadow:2px 3px 0 #49382d;color:white}.voice-call-round .ic{width:32px;height:32px}.voice-call-round.hangup{background:#d96b78;transform:rotate(135deg)}.voice-call-round.mic{background:#64a77e}.voice-call-control:disabled{opacity:.45;cursor:default}.voice-call-control:disabled .voice-call-round{background:#999}.voice-call-warning{font-size:12px;color:#ac534d}.voice-call-retry{flex-shrink:0}
 .voice-call-card{display:flex;align-items:center;gap:10px;text-align:left;border:1.5px solid #bfa88d;background:#f3e1c9;color:#49382d;border-radius:14px;padding:10px 13px;max-width:100%;font:inherit;cursor:pointer}.voice-call-card .ic{width:24px;height:24px;flex-shrink:0}.voice-call-card span{display:flex;flex-direction:column;gap:4px}.voice-call-card small{font-size:11px;color:#8a7666}.voice-call-archive{max-height:50dvh;overflow-y:auto;padding:8px;overscroll-behavior:contain}
 @media(max-height:630px){.voice-call-screen{gap:8px;padding-top:10px;padding-bottom:10px}.voice-call-person .mini-avatar{width:48px;height:48px}.voice-call-header h2{font-size:16px}.voice-call-person{gap:3px}.voice-call-round{width:48px;height:48px}.voice-call-round .ic{width:25px;height:25px}}
+
+/* Simulated video: preserve the complete square illustration, including its lettering. */
+.video-call-screen{gap:10px}
+.video-call-stage{display:flex;flex-direction:column;align-items:center;gap:5px;flex-shrink:0;max-width:100%}
+.video-call-frame{position:relative;width:min(100%,280px,32dvh);aspect-ratio:1;border:1.5px solid #49382d;border-radius:20px;overflow:hidden;background:#d5d5d5;box-shadow:3px 4px 0 #e1d1bc}
+.video-call-frame img{display:block;width:100%;height:100%;object-fit:contain}
+.video-call-frame-tag{position:absolute;top:8px;left:8px;background:#fffaf0ec;border:1px solid #baa792;border-radius:999px;padding:3px 8px;font-size:10px;font-weight:700;color:#685747}
+.video-call-frame-note{font-size:10px;color:#9a8573;text-align:center}
+.video-call-screen .voice-call-person{gap:2px}
+.video-call-screen .voice-call-transcript{min-height:70px}
+.video-call-visual{background:#f5eee2;border-radius:10px;color:#786556;font-size:13px;line-height:1.65;padding:8px 10px;margin:5px 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.video-call-visual span{display:block;color:#a17862;font-size:10px;font-weight:800;margin-bottom:3px;letter-spacing:.04em}
+.video-call-composing .video-call-frame{width:min(100%,132px,18dvh)}
+.video-call-composing .voice-call-compose textarea{max-height:70px;min-height:42px;resize:none}
+.video-call-composing .voice-call-transcript{min-height:44px}
+@media(max-height:630px){.video-call-screen{gap:5px}.video-call-frame{width:min(100%,210px,28dvh);border-radius:14px}.video-call-composing .video-call-frame{width:min(100%,90px,13dvh)}.video-call-frame-note{display:none}.video-call-screen .voice-call-compose{gap:3px}.video-call-composing .voice-call-compose textarea{max-height:52px;min-height:34px;padding:5px 8px}}
+@media(max-height:460px){.video-call-composing .video-call-stage{display:none}.video-call-composing .voice-call-transcript{min-height:30px}.video-call-composing .voice-call-header h2{font-size:14px}}

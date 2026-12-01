@@ -10,10 +10,12 @@ function previewAssets(dir){
   for(const [name,bytes] of Object.entries({user,ai})){
     if(crypto.createHash('sha256').update(bytes).digest('hex')!==expected[name])throw Error('Missing verified full-resolution lossless dog preview: '+name);
   }
-  return {map,user,ai};
+  const video=read('chat-video-call.jpg');
+  if(crypto.createHash('sha256').update(video).digest('hex')!=='268a39b8cb1c0f92763fde4f2e80785c9858712879aa7cd46098d9c00616cc95')throw Error('chat-video-call.jpg must be the supplied 1254×1254 original JPEG');
+  return {map,user,ai,video};
 }
 function previewBootstrap(dir){
   const assets=previewAssets(dir),data=(mime,buf)=>'data:'+mime+';base64,'+buf.toString('base64');
-  return 'globalThis.ParallelLocationPreview='+JSON.stringify(data('image/jpeg',assets.map))+';globalThis.ParallelPhotoPreviews='+JSON.stringify({user:data('image/webp',assets.user),ai:data('image/webp',assets.ai)})+';';
+  return 'globalThis.ParallelLocationPreview='+JSON.stringify(data('image/jpeg',assets.map))+';globalThis.ParallelVideoCallPreview='+JSON.stringify(data('image/jpeg',assets.video))+';globalThis.ParallelPhotoPreviews='+JSON.stringify({user:data('image/webp',assets.user),ai:data('image/webp',assets.ai)})+';';
 }
 module.exports={previewAssets,previewBootstrap};
