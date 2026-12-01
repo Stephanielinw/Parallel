@@ -415,7 +415,8 @@
         const diaryPayload=r.frozen_at?{latestDate:'',availableDates:[],diary:null}:buildDiaryPayload(p,c);
         const meetings=(db.meetings||[]).filter(x=>x.profile_id===p.id&&x.character_id===c.id);
         const ts=getTaskState(p.id,c.id,r.mode||'chat')||getTaskState(p.id,c.id,'chat');
-        const threadMsgs=messagesOf(p.id,c.id);
+        const rawThread=messagesOf(p.id,c.id);
+        const threadMsgs=rawThread.map(m=>m.private_thought&&!validChatThought(m,rawThread)?(({private_thought,...rest})=>rest)(m):m);
         const translations=getMatchedTranslationsForThread(p.id,c.id,threadMsgs);
         // Opening a conversation is a read. Even if quota is exhausted,
         // returning the existing transcript must not depend on a write.
@@ -874,7 +875,7 @@
         const snapshot=JSON.stringify(db);
         try{
           const photo=target.photo_ref;
-          const result=forgetMessages(p,c,[mid]);
+          const result=forgetMessages(p,c,[mid]);pruneChatThoughts(p,c);
           save();
           if(photo){await mainFlush();void removeChatPhotos([photo]).catch(()=>{});}
           return {ok:true,...result};
@@ -912,7 +913,7 @@
           delete targetMsg.photo_ref;delete targetMsg.photo_kind;delete targetMsg.photo_description;
           targetMsg.text='[系统提示：对方撤回了一条消息（你没有看清具体内容）]';
           targetMsg.engine='recalled';
-          targetMsg.recalled=true;
+          targetMsg.recalled=true;pruneChatThoughts(p,c);
           if(targetMsg.mode==='meeting')pruneMeetingCheckpoints(p.id,c.id,targetMsg.meeting_id);
           invalidateTranslation(mid);
           for(const mem of (db.episodicMemories||[])){
@@ -997,7 +998,7 @@
           if(rawTxt.length>2000)bodyErr('照片描写最多 2000 字');
           targetMsg.photo_description=rawTxt;targetMsg.text=photoDescriptionText(targetMsg.sender,rawTxt);
         }else targetMsg.text=targetMsg.sender==='ai'?(cleanChatBubbleText(rawTxt)||rawTxt):rawTxt;
-        targetMsg.edited_at=stamp();
+        targetMsg.edited_at=stamp();pruneChatThoughts(p,c);
         invalidateTranslation(mid);
         save();
         return {ok:true,message:targetMsg,translationInvalidated:true};
@@ -1046,7 +1047,7 @@
           return {ok:false,replies:[],reply:null,removedIds:[],warning:'模型返回内容为空，已保留原有消息。',apiError:null};
         }
         worldAssertCurrent(turnWorld);
-        db.messages=db.messages.filter(m=>!excludeSet.has(m.id));
+        db.messages=db.messages.filter(m=>!excludeSet.has(m.id));pruneChatThoughts(p,c);
         for(const rid of removedIds)invalidateTranslation(rid);
         const replies=writeChatReplyRows(p,c,parseChatReplyRows(rawText),engine);
         if(replies.length&&engine==='live')worldAccept(p,c,rawText,replies.map(m=>m.text).join(' / '));

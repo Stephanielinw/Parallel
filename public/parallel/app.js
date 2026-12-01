@@ -1486,6 +1486,21 @@ function openChatBubbleActions(mid){
   const preview=m.photo_kind?'[照片]':voiceTranscript(m.text)?'[语音] '+voiceTranscript(m.text):locationName(m.text)?'[定位] '+locationName(m.text):cleanBodyText(m.text,m.sender);
   modal('<div class="kicker">MESSAGE ACTIONS</div><h2>消息操作</h2><p class="bubble-action-preview">'+esc(preview.slice(0,180))+'</p>',buttons+'<button type="button" class="btn ghost" data-action="close-modal">取消</button>');
 }
+function chatThoughtFor(mid){
+  const rows=state.messages,selected=rows.find(m=>m.id===mid);
+  if(!selected||selected.sender!=='ai'||selected.profile_id!==state.activeId||selected.character_id!==state.threadId||selected.recalled||selected.engine==='recalled')return null;
+  const signature=m=>JSON.stringify([m.id,m.text,m.created_at,m.edited_at||'',m.sticker_id||'',m.photo_description||'',m.engine]);
+  for(const owner of rows){
+    const t=owner.private_thought;
+    if(!t||t.version!==1||typeof t.text!=='string'||!t.text.trim()||t.text.length>400||/[<>\u0000-\u001f]|\[\[/.test(t.text)||!Array.isArray(t.group)||!Array.isArray(t.inputs)||t.group[0]?.id!==owner.id||!t.group.some(x=>x?.id===mid))continue;
+    if([...t.group,...t.inputs].every((x,i)=>{const m=rows.find(y=>y.id===x?.id);return m&&m.profile_id===selected.profile_id&&m.character_id===selected.character_id&&m.mode==='chat'&&!m.recalled&&m.engine!=='recalled'&&m.sender===(i<t.group.length?'ai':'user')&&signature(m)===x.signature;}))return t;
+  }
+  return null;
+}
+function openChatThought(mid){
+  const thought=chatThoughtFor(mid);if(!thought)return;
+  modal('<div class="kicker">PRIVATE THOUGHT</div><h2>这一轮的心声</h2><p style="white-space:pre-wrap">'+esc(thought.text)+'</p><p class="caption">角色当时的私人想法 · 并未作为消息告诉你</p>','<button type="button" class="btn primary" data-action="close-modal">关闭</button>');
+}
 function renderChatMessagesHtml(c){
   const pendingSet=new Set(state.queue?.pendingIds||[]);
   const charTyping=isCharacterTyping();
@@ -1633,7 +1648,7 @@ function renderChatMessagesHtml(c){
       }
     }
     const time=`<span>${phoneTimeHtml(m.created_at)}${m.edited_at?' · 已编辑':''}${m.engine==='demo'?' · 演示回复':''}</span>${receiptHtml}${translationActionBtn}`;
-    return `<div class="bubble-row ${m.sender==='user'?'mine':''}" data-message-id="${esc(m.id||'')}">${m.sender==='ai'?avatar({...c,avatar:c.portrait}):''}<div><div class="bubble ${m.sticker_id?'sticker-bubble':''} ${translationHtml?'is-bilingual':''} ${isRealMsg?'bubble-tappable':''}" ${isRealMsg?'role="button" tabindex="0" data-action="open-chat-bubble-actions" data-id="'+esc(m.id)+'" aria-label="点击消息查看操作"':''}><div class="bubble-orig">${m.quote?'<div class="chat-quoted-content"><b>引用 '+esc(m.quote.sender==='user'?'自己':displayName(c))+'</b><span>'+esc(m.quote.text||'')+'</span></div>':''}${m.sticker_id?renderChatSticker(m):m.photo_kind?renderChatPhoto(m):voice?renderChatVoice(m,voice):sharedLocation?renderChatLocation(m,sharedLocation):esc(origText)}</div>${voice||sharedLocation?'':translationHtml}</div><div class="chat-time">${time}</div></div></div>`;
+    return `<div class="bubble-row ${m.sender==='user'?'mine':''}" data-message-id="${esc(m.id||'')}">${m.sender==='ai'?(chatThoughtFor(m.id)?`<button type="button" class="mini-avatar" style="border:0;padding:0;background:transparent;cursor:pointer" data-action="open-chat-thought" data-id="${esc(m.id)}" aria-label="查看角色心声">${avatar({...c,avatar:c.portrait})}</button>`:avatar({...c,avatar:c.portrait})):''}<div><div class="bubble ${m.sticker_id?'sticker-bubble':''} ${translationHtml?'is-bilingual':''} ${isRealMsg?'bubble-tappable':''}" ${isRealMsg?'role="button" tabindex="0" data-action="open-chat-bubble-actions" data-id="'+esc(m.id)+'" aria-label="点击消息查看操作"':''}><div class="bubble-orig">${m.quote?'<div class="chat-quoted-content"><b>引用 '+esc(m.quote.sender==='user'?'自己':displayName(c))+'</b><span>'+esc(m.quote.text||'')+'</span></div>':''}${m.sticker_id?renderChatSticker(m):m.photo_kind?renderChatPhoto(m):voice?renderChatVoice(m,voice):sharedLocation?renderChatLocation(m,sharedLocation):esc(origText)}</div>${voice||sharedLocation?'':translationHtml}</div><div class="chat-time">${time}</div></div></div>`;
   }).join('');
 
   const typingHtml=charTyping?`<div class="typing-inline" role="status" aria-live="polite"><span class="typing-label">对方正在输入中</span><span class="typing-ellipsis"><i>.</i><i>.</i><i>.</i></span></div>`:'';
@@ -3861,7 +3876,8 @@ if(a==='export-backup')return exportBackup();
 if(a==='export-text-backup')return await exportBackup(true);
 if(a==='confirm-restore-backup')return confirmRestoreBackup();
 if(a==='continue-reply')return continueReply();
-if(a==='open-chat-bubble-actions')return openChatBubbleActions(el.dataset.id);
+if(a==='open-chat-thought')return openChatThought(el.dataset.id);
+    if(a==='open-chat-bubble-actions')return openChatBubbleActions(el.dataset.id);
 if(a==='quote-chat-message'){
   const m=state.messages.find(x=>x.id===el.dataset.id);
   if(!m||m.mode!=='chat'||m.recalled||m.engine==='recalled')return;
