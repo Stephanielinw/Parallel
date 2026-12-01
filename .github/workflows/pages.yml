@@ -53,6 +53,8 @@ jobs:
           node tests/voice-call.test.cjs
           node tests/chat-stickers.test.cjs
           node tests/world-anomalies.test.cjs
+          node tests/role-remote.test.cjs
+          node tests/role-remote-engine.test.cjs
           node parallel_src/parallel_ai_date/tests/test_episode_archive.cjs
           node tests/auto-episode-archive.test.cjs
           node tests/meeting-reroll.test.cjs
