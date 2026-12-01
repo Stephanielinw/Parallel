@@ -480,13 +480,39 @@
     if(new Date(now).getHours()>=5)return false;
     return /(?:太阳.{0,10}(?:升到头顶|升到正头顶|晒屁股|已经当空|正当空)|(?:都|已经|这都|现在|马上|快)(?:.{0,5})(?:大中午|中午了|早上了|上午了|天亮了)|大白天了|早上好|good morning|good afternoon)/i.test(String(text||''));
   }
+  // Transport-only metadata; saved dialogue and retrieval text stay unchanged.
+  function phoneHistoryStamp(row,previous){
+    const at=Date.parse(row?.created_at||''),before=Date.parse(previous?.created_at||'');
+    if(!Number.isFinite(at))return '【短信发送时间：未知】\n';
+    let gap='';
+    if(Number.isFinite(before)&&at>=before){
+      const minutes=Math.floor((at-before)/60000),dayChanged=localDateStr(at)!==localDateStr(before);
+      if(dayChanged||minutes>=60)gap='；'+(dayChanged?'跨日期；':'')+'距上一条 '+minutes+' 分钟';
+    }
+    return '【短信发送时间：'+chatClockLabel(at)+gap+'】\n';
+  }
+  function phoneHistoryContinuity(history,now){
+    const rows=(history||[]).filter(m=>m&&!m.recalled&&m.engine!=='recalled'&&Number.isFinite(Date.parse(m.created_at||''))&&Date.parse(m.created_at)<=now);
+    const gaps=[];
+    for(let i=1;i<rows.length;i++){
+      const from=Date.parse(rows[i-1].created_at),to=Date.parse(rows[i].created_at);
+      if(to<from)continue;
+      const minutes=Math.floor((to-from)/60000),crossDay=localDateStr(from)!==localDateStr(to);
+      if(crossDay||minutes>=60)gaps.push({from,to,minutes,crossDay});
+    }
+    const lastGap=gaps.at(-1),last=rows.at(-1);
+    const latest=last?'最后一条可核对的历史短信发送于 '+chatClockLabel(last.created_at)+'。':'没有可核对的历史短信时间。';
+    const boundary=lastGap?'最近一次明确的对话间隔：'+chatClockLabel(lastGap.from)+' → '+chatClockLabel(lastGap.to)+'，相隔 '+lastGap.minutes+' 分钟'+(lastGap.crossDay?'（跨日期）':'')+'。不把这个间隔两端的消息视作连续几分钟内发生的交谈。':'';
+    return '\n【短信时间与事实核对】'+latest+boundary+
+      '每条短信前的【短信发送时间】为应用附加的可信元数据，不是说话者正文，也不是话题中所述事件的发生时间；不要在气泡里输出这些标签。根据各条消息自己的发送日期理解“昨天/今天/刚刚/明天”，按当前回复时钟理解现在。一个旧话题可以在第二天继续讨论，最近回复的时间不能证明旧事件刚发生。消息时间戳只证明这条消息在何时发出，不证明消息内描述的事件确实在那一刻发生。角色之前的台词、估计或误解不是系统事实。若对方纠正时间、地点或其他事实，先重新核对原始消息与可信元数据；有证据时自然承认并修正自己先前的错误，证据不足时保留不确定性或自然询问，不虚构时间戳，不为维持面子而把先前错误当证据，不把正常纠正默认理解为狡辩或操控。可以坚持有明确证据的观点，保留原作性格、自主性和幽默，不必无条件同意，也不必每次道歉。';
+  }
   function chatClockContext(history,now=Date.now()){
     const d=new Date(now),offset=-d.getTimezoneOffset(),sign=offset>=0?'+':'-',abs=Math.abs(offset);
     const zone='UTC'+sign+String(Math.floor(abs/60)).padStart(2,'0')+':'+String(abs%60).padStart(2,'0');
     const hours=d.getHours(),period=hours<5?'凌晨':hours<12?'上午':hours<18?'下午':'晚上';
-    const last=[...history].reverse().find(m=>m.sender==='user'&&Number.isFinite(Date.parse(m.created_at)));
+    const last=[...history].reverse().find(m=>m.sender==='user'&&!m.recalled&&m.engine!=='recalled'&&Number.isFinite(Date.parse(m.created_at))&&Date.parse(m.created_at)<=now);
     const previous=last?'最近一条用户消息实际发送于 '+chatClockLabel(last.created_at)+'，距现在约 '+Math.max(0,Math.floor((now-Date.parse(last.created_at))/60000))+' 分钟。':'';
-    return '\n【本次手机回复的当前时间 · 事实优先级最高】'+chatClockLabel(now)+'（'+period+'，'+zone+'，应用本地时钟）。'+previous+'现实时钟与用户最新的明确行动决定当前状态；历史聊天中的“今晚、晚安、睡觉、做梦”仅表示说话时的内容，不是现在已经入夜或正在睡觉的证据。绝不因为当前话题在谈将来的晚上，就把现在改写成夜晚、催对方立即入睡或提前结束对话。只有对方当前明确表示现在要睡/休息、或角色明说是提前祝福时，才在白天自然使用睡前告别。发送前默默检查时间指向：讨论未来的夜晚与此刻的白天必须区分；不要机械报时，不要输出时间元数据，也不要把现实日期改变为原作年份。'+chatTemporalTopicHint(history,now);
+    return '\n【本次手机回复的当前时间 · 事实优先级最高】'+chatClockLabel(now)+'（'+period+'，'+zone+'，应用本地时钟）。'+previous+'现实时钟与用户最新的明确行动决定当前状态；历史聊天中的“今晚、晚安、睡觉、做梦”仅表示说话时的内容，不是现在已经入夜或正在睡觉的证据。绝不因为当前话题在谈将来的晚上，就把现在改写成夜晚、催对方立即入睡或提前结束对话。只有对方当前明确表示现在要睡/休息、或角色明说是提前祝福时，才在白天自然使用睡前告别。发送前默默检查时间指向：讨论未来的夜晚与此刻的白天必须区分；不要机械报时，不要输出时间元数据，也不要把现实日期改变为原作年份。'+chatTemporalTopicHint(history,now)+phoneHistoryContinuity(history,now);
   }
   const syncSurveillanceFromChat=(p,c,userRows,aiText,at=Date.now())=>{
     const txt=String(aiText||'').trim();

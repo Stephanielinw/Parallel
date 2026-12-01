@@ -1572,15 +1572,48 @@ def chat_temporal_topic_hint(history,now=None):
             '对方没有明确表示此刻要睡：不要把话题当作睡前告别，不要直接催其现在洗漱、钻被窝或以“晚安”结束当前聊天。可以自然说“今晚再说”“晚上做个好梦”，但必须保持时间指向正确。')
     return '\n【白天讨论夜晚·情境校准】最近的短信涉及晚上、梦境或睡眠话题，但现在仍是'+('上午' if hour<12 else '下午')+'。这些是谈论中的时间，不表示对方已经准备立刻睡觉或当前已经入夜。'+suffix
 
+def phone_history_time(row):
+    try:
+        return datetime.fromisoformat(str((row or {}).get('created_at') or '').replace('Z','+00:00')).astimezone()
+    except (TypeError,ValueError,OverflowError):return None
+
+def phone_history_stamp(row,previous=None):
+    at,before=phone_history_time(row),phone_history_time(previous)
+    if at is None:return '【短信发送时间：未知】\n'
+    gap=''
+    if before is not None and at>=before:
+        minutes=int((at-before).total_seconds()//60)
+        cross=at.date()!=before.date()
+        if cross or minutes>=60:gap='；'+('跨日期；' if cross else '')+f'距上一条 {minutes} 分钟'
+    return '【短信发送时间：'+at.strftime('%Y-%m-%d %H:%M')+gap+'】\n'
+
+def phone_history_continuity(history,now):
+    rows=[phone_history_time(m) for m in (history or []) if m and not m.get('recalled') and m.get('engine')!='recalled']
+    rows=[t for t in rows if t is not None and t<=now]
+    gaps=[]
+    for start,end in zip(rows,rows[1:]):
+        if end<start:continue
+        minutes=int((end-start).total_seconds()//60)
+        cross=start.date()!=end.date()
+        if cross or minutes>=60:gaps.append((start,end,minutes,cross))
+    latest='最后一条可核对的历史短信发送于 '+rows[-1].strftime('%Y-%m-%d %H:%M')+'。' if rows else '没有可核对的历史短信时间。'
+    boundary=''
+    if gaps:
+        start,end,minutes,cross=gaps[-1]
+        boundary='最近一次明确的对话间隔：'+start.strftime('%Y-%m-%d %H:%M')+' → '+end.strftime('%Y-%m-%d %H:%M')+f'，相隔 {minutes} 分钟'+('（跨日期）' if cross else '')+'。不把这个间隔两端的消息视作连续几分钟内发生的交谈。'
+    return ('\n【短信时间与事实核对】'+latest+boundary+
+        '每条短信前的【短信发送时间】为应用附加的可信元数据，不是说话者正文，也不是话题中所述事件的发生时间；不要在气泡里输出这些标签。根据各条消息自己的发送日期理解“昨天/今天/刚刚/明天”，按当前回复时钟理解现在。一个旧话题可以在第二天继续讨论，最近回复的时间不能证明旧事件刚发生。消息时间戳只证明这条消息在何时发出，不证明消息内描述的事件确实在那一刻发生。角色之前的台词、估计或误解不是系统事实。若对方纠正时间、地点或其他事实，先重新核对原始消息与可信元数据；有证据时自然承认并修正自己先前的错误，证据不足时保留不确定性或自然询问，不虚构时间戳，不为维持面子而把先前错误当证据，不把正常纠正默认理解为狡辩或操控。可以坚持有明确证据的观点，保留原作性格、自主性和幽默，不必无条件同意，也不必每次道歉。')
+
 def chat_clock_context(history,now=None):
     d=(now or datetime.now().astimezone()).astimezone()
     raw=d.strftime('%z');zone='UTC'+raw[:3]+':'+raw[3:]
     h=d.hour;period='凌晨' if h<5 else '上午' if h<12 else '下午' if h<18 else '晚上'
     previous=''
     for m in reversed(history):
-        if m.get('sender')!='user':continue
+        if m.get('sender')!='user' or m.get('recalled') or m.get('engine')=='recalled':continue
         try:
             t=datetime.fromisoformat(str(m.get('created_at')).replace('Z','+00:00')).astimezone()
+            if t>d:continue
             minutes=max(0,int((d-t).total_seconds()//60))
             previous=f"最近一条用户消息实际发送于 {t.strftime('%Y-%m-%d %H:%M')}，距现在约 {minutes} 分钟。"
             break
@@ -1590,7 +1623,7 @@ def chat_clock_context(history,now=None):
             "绝不因为当前话题在谈将来的晚上，就把现在改写成夜晚、催对方立即入睡或提前结束对话。"
             "只有对方当前明确表示现在要睡/休息、或角色明说是提前祝福时，才在白天自然使用睡前告别。"
             "发送前默默检查时间指向：讨论未来的夜晚与此刻的白天必须区分；不要机械报时，不要输出时间元数据，也不要把现实日期改变为原作年份。"
-            +chat_temporal_topic_hint(history,d))
+            +chat_temporal_topic_hint(history,d)+phone_history_continuity(history,d))
 
 def sync_surveillance_from_chat(db,p,c,ai_text='',at=0):
     txt=str(ai_text or '').strip()
@@ -3553,8 +3586,9 @@ def compile_messages(db,p,c,mode='chat',latest=None,through_rowid=None,pending_i
     history_turns=[]
     for idx,msg in enumerate(working_history):
         role='assistant' if msg['sender']=='ai' else 'user'
-        if msg.get('engine')=='recalled':
-            history_turns.append({'role':role,'content':'[系统提示：对方刚刚撤回了一条消息（你看见对方撤回了消息，但不知道具体撤回了什么内容）]'})
+        time_prefix=phone_history_stamp(msg,working_history[idx-1] if idx else None) if mode=='chat' else ''
+        if msg.get('engine')=='recalled' or msg.get('recalled'):
+            history_turns.append({'role':role,'content':time_prefix+'[系统提示：此条消息已撤回（你看见消息被撤回，但不知道具体撤回了什么内容）]'})
         else:
             t_tag=chat_clock_label(msg.get('created_at'))
             m_label='线下见面' if msg['mode']=='meeting' else '线上短信'
@@ -3567,8 +3601,8 @@ def compile_messages(db,p,c,mode='chat',latest=None,through_rowid=None,pending_i
                 clean_body='[引用'+who+'的消息：「'+str(quote.get('text') or '')[:220]+'」]\n'+clean_body
             if mode=='meeting' and msg['sender']=='ai' and msg.get('scene_location') and msg.get('scene_location_signature')==meeting_scene_signature(msg.get('text')):
                 clean_body+='\n【此条角色正文结束时的现场地点】'+str(msg['scene_location'])
-            history_turns.append({'role':role,'content':clean_body})
-    if timeline_lines:
+            history_turns.append({'role':role,'content':time_prefix+clean_body})
+    if mode=='meeting' and timeline_lines:
         system+="\n\n【近期活跃对话时间与模式索引（系统元数据，仅供把握时间跨度与场景，严禁在回复正文中输出时间或模式前缀）】\n"+" ｜ ".join(timeline_lines)
     if core_sys_parts:system+='\n\n'+'\n\n'.join(core_sys_parts)
     if mode=='meeting':
@@ -3609,7 +3643,7 @@ def compile_messages(db,p,c,mode='chat',latest=None,through_rowid=None,pending_i
     conn_cfg=load_connection()
     lang_hint='\n'+build_character_language_directive(conn_cfg.get('character_language_pref','natural'),conn_cfg.get('character_language_custom',''))
     system+='\n\n【第四层 · 当前状态 (Current State)】当前必须以真实约会 App 手机聊天气泡发出回复，不写旁白，不要在正文开头添加任何时间或模式标签。紧扣对方刚刚发来的话自然接招（对方用英文则用英文回复，对方开玩笑、吐槽或换话题则以符合角色性格的方式自然互动，不必每轮结尾都强行提问）。像真人聊天一样时长时短：有时只发 1 条简短气泡，有时可分 2–4 条长短交替的气泡连续发出（多条气泡之间用换行符或 ||| 分隔）。'+surv_hint+batch_hint+lang_hint
-    # Place temporal truth last among chat system rules; user/assistant messages stay unmodified.
+    # Keep source-bound message timestamps and the authoritative clock in the transport only.
     system+='\n'+chat_clock_context(working_history,datetime.fromtimestamp(simulated_at/1000).astimezone() if simulated_at else None)
     messages=[{'role':'system','content':system}]
     for x in post_presets:

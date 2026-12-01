@@ -374,7 +374,7 @@ test('Parallel v0.5 API detection, normal mode vs demo mode, message recall prom
     'Recalled message content must never leak to AI prompt'
   );
   assert.ok(
-    promptAfterRecall.includes('对方刚刚撤回了一条消息'),
+    promptAfterRecall.includes('此条消息已撤回'),
     'AI prompt includes notice that user recalled a message'
   );
 
@@ -620,29 +620,18 @@ test('Parallel v0.5 Daily Mode message bundling (preserving scheduled dueAt & ti
     content: string;
   }>;
   const sysPrompt = promptMessages[0]?.content || '';
-  assert.match(
-    sysPrompt,
-    /【近期活跃对话时间与模式索引（系统元数据，仅供把握时间跨度与场景，严禁在回复正文中输出时间或模式前缀）】/,
-    'System metadata section carries per-message time and mode index'
-  );
-  assert.match(
-    sysPrompt,
-    /#1 \d{4}-\d{2}-\d{2} \d{2}:\d{2}（线上短信·Leon S\. Kennedy）/,
-    'Each message in working history has its real timestamp and mode recorded in system metadata'
-  );
+  assert.match(sysPrompt,/【短信时间与事实核对】/,'System defines timestamp authority and dialogue boundaries');
+  assert.ok(!sysPrompt.includes('近期活跃对话时间与模式索引'),'Do not use a detached phone timeline');
   const nonSystemTurns = promptMessages.filter(
     (m) => m.role === 'user' || m.role === 'assistant'
   );
   assert.ok(nonSystemTurns.length >= 3);
   for (const turn of nonSystemTurns) {
-    assert.ok(
-      !/^\s*(?:\[|【)\s*(?:短信|见面)/.test(turn.content),
-      `Normal user/assistant turn must not be prefixed with protocol header: ${turn.content}`
-    );
+    assert.match(turn.content,/^【短信发送时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?:；[^】]+)?】\n/,'Each live history row carries its own actual timestamp');
   }
   assert.ok(
     nonSystemTurns.some(
-      (t) => t.role === 'user' && t.content === '他说：“请打开[短信 18:37]那条记录。”'
+      (t) => t.role === 'user' && t.content.replace(/^【短信发送时间：[^】]*】\n/,'') === '他说：“请打开[短信 18:37]那条记录。”'
     ),
     'Legitimate user-quoted protocol-style text must not be deleted during prompt serialization'
   );
@@ -1674,10 +1663,10 @@ test('13. ROUND-03A: Mobile chat quality optimization — Leon RE6 baseline vs o
   assert.equal(afterMessages.length, 6, '1 system + 1 initial AI greeting + 4 consecutive user turns (no trailing system message)');
   assert.equal(afterMessages[0].role, 'system');
   assert.equal(afterMessages[1].role, 'assistant');
-  assert.equal(afterMessages[1].content, 'Just wrapped up a long shift. Finally off duty.');
+  assert.match(afterMessages[1].content,/^【短信发送时间：[^】]+】\n/);assert.equal(afterMessages[1].content.replace(/^【短信发送时间：[^】]*】\n/,''), 'Just wrapped up a long shift. Finally off duty.');
   for (let i = 0; i < leonInputs.length; i++) {
     assert.equal(afterMessages[2 + i].role, 'user');
-    assert.equal(afterMessages[2 + i].content, leonInputs[i], `User message #${i + 1} preserved verbatim in order`);
+    assert.match(afterMessages[2 + i].content,/^【短信发送时间：[^】]+】\n/);assert.equal(afterMessages[2 + i].content.replace(/^【短信发送时间：[^】]*】\n/,''), leonInputs[i], `User message #${i + 1} preserved verbatim in order`);
   }
   assert.equal(
     afterMessages[afterMessages.length - 1].role,
@@ -1728,7 +1717,7 @@ test('13. ROUND-03A: Mobile chat quality optimization — Leon RE6 baseline vs o
   assert.equal(lastApiCall.messages.length, 6);
   assert.equal(lastApiCall.messages[lastApiCall.messages.length - 1].role, 'user');
   assert.equal(
-    lastApiCall.messages[lastApiCall.messages.length - 1].content,
+    lastApiCall.messages[lastApiCall.messages.length - 1].content.replace(/^【短信发送时间：[^】]*】\n/,''),
     "by the way I'm Lin, nice to meet you."
   );
 
@@ -1915,7 +1904,7 @@ test('13. ROUND-03A: Mobile chat quality optimization — Leon RE6 baseline vs o
       `${sc.label}: payload ends with user message`
     );
     assert.equal(
-      preview[preview.length - 1].content,
+      preview[preview.length - 1].content.replace(/^【短信发送时间：[^】]*】\n/,''),
       sc.userMessages[sc.userMessages.length - 1],
       `${sc.label}: final message is verbatim latest user input`
     );
@@ -2450,7 +2439,7 @@ test('14. ROUND-03B: API Error Gateway — 13 Mock-based error interception, ret
   assert.equal(manualResumeRes.reply.text, '这三条消息我全都按顺序看到了。');
   assert.equal(manualResumeRes.queue.paused, false);
   assert.equal(manualResumeRes.queue.count, 0);
-  const tailUserContents = capturedResumePayload.messages.slice(-3).map((m: any) => m.content);
+  const tailUserContents = capturedResumePayload.messages.slice(-3).map((m: any) => {assert.match(m.content,/^【短信发送时间：[^】]+】\n/);return m.content.replace(/^【短信发送时间：[^】]*】\n/,'');});
   assert.deepEqual(
     tailUserContents,
     ['测试重试失败与连点去重', '暂停期间补充的第二条消息', '暂停期间补充的第三条消息'],

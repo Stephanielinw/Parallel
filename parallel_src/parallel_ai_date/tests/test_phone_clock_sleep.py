@@ -4,7 +4,7 @@ import pathlib
 import re
 import unittest
 server=pathlib.Path(__file__).resolve().parents[1]/'server.py'
-names={'is_sleeping_slot','wake_slot_from_message','chat_clock_label','chat_clock_context','chat_temporal_topic_hint','active_slot_index','hhmm_to_min','meeting_clock_context','meeting_current_clock_conflict'}
+names={'is_sleeping_slot','wake_slot_from_message','chat_clock_label','chat_clock_context','phone_history_time','phone_history_stamp','phone_history_continuity','chat_temporal_topic_hint','active_slot_index','hhmm_to_min','meeting_clock_context','meeting_current_clock_conflict'}
 nodes=[n for n in ast.parse(server.read_text(encoding='utf-8')).body if isinstance(n,ast.FunctionDef) and n.name in names]
 ns={'re':re,'datetime':dt.datetime}
 exec(compile(ast.Module(body=nodes,type_ignores=[]),str(server),'exec'),ns)
@@ -23,6 +23,20 @@ class PhoneClockSleep(unittest.TestCase):
         self.assertIn('2026-11-18 23:00',text)
         self.assertIn('上午',text)
         self.assertIn('540 分钟',text)
+
+    def test_bound_message_time_and_factual_correction(self):
+        before=dt.datetime(2026,11,30,21,45).astimezone()
+        after=dt.datetime(2026,12,1,10,3).astimezone()
+        now=dt.datetime(2026,12,1,10,42).astimezone()
+        rows=[{'sender':'user','text':'Yesterday I missed dinner.','created_at':before.isoformat()},
+              {'sender':'ai','text':'That was half an hour ago.','created_at':after.isoformat()}]
+        stamp=ns['phone_history_stamp'](rows[1],rows[0])
+        self.assertEqual(stamp,'【短信发送时间：2026-12-01 10:03；跨日期；距上一条 738 分钟】\n')
+        context=ns['chat_clock_context'](rows,now)
+        self.assertIn('相隔 738 分钟',context)
+        self.assertIn('消息时间戳只证明这条消息在何时发出',context)
+        self.assertIn('可以坚持有明确证据的观点',context)
+        self.assertEqual(ns['phone_history_stamp']({'created_at':'invalid'}),'【短信发送时间：未知】\n')
 
     def test_meeting_cross_midnight_and_present_clock(self):
         now=dt.datetime(2026,11,24,13,10).astimezone()
