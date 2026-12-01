@@ -408,7 +408,11 @@ test('Appearance: night palette is optional, persistent and reversible in mobile
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-parallel-theme','night');
   await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
-  if(await choose.isVisible())await choose.click();
+  // A fresh page boot schedules the no-API prompt asynchronously. Wait for
+  // the actual dialog rather than sampling visibility before it is mounted.
+  await choose.waitFor({state:'visible',timeout:10000});
+  await choose.click();
+  await expect(page.locator('#modal-overlay')).toHaveCount(0);
   await page.locator('#mobile-nav [data-tab="terminal"]').click();
   await expect(night).toHaveAttribute('aria-pressed','true');
   await day.click();
