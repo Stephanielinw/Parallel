@@ -212,6 +212,38 @@ function renderProfileDropdownHtml(){
   </div>`;
 }
 const fmtTime=s=>{try{return new Date(s).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}catch{return ''}};
+// Complete local date for message and archive timestamps; schedules retain time-only labels.
+const fmtMessageTime=s=>{
+  if(s===undefined||s===null||s==='')return '时间未知';
+  const d=new Date(s);if(!Number.isFinite(d.getTime()))return '时间未知';
+  const pad=n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes());
+};
+const fmtPhoneTime=(s,reference=Date.now(),list=false)=>{
+  if(s===undefined||s===null||s==='')return '时间未知';
+  const d=new Date(s),n=new Date(reference);
+  if(!Number.isFinite(d.getTime())||!Number.isFinite(n.getTime()))return '时间未知';
+  const ordinal=v=>Date.UTC(v.getFullYear(),v.getMonth(),v.getDate())/86400000;
+  const delta=ordinal(n)-ordinal(d),pad=v=>String(v).padStart(2,'0');
+  const clock=pad(d.getHours())+':'+pad(d.getMinutes());
+  if(delta===0)return clock;
+  if(delta===1||delta===2||delta>=3&&delta<=6){
+    const label=delta===1?'昨天':delta===2?'前天':['星期日','星期一','星期二','星期三','星期四','星期五','星期六'][d.getDay()];
+    return label+(list?'':' '+clock);
+  }
+  return list?d.getFullYear()+'/'+pad(d.getMonth()+1)+'/'+pad(d.getDate()):d.getFullYear()+'年'+(d.getMonth()+1)+'月'+d.getDate()+'日 '+clock;
+};
+function phoneTimeHtml(s,list=false){
+  return '<span data-phone-time="'+esc(s??'')+'"'+(list?' data-phone-time-list="1"':'')+'>'+esc(fmtPhoneTime(s,Date.now(),list))+'</span>';
+}
+function refreshPhoneTimeLabels(){
+  if(document.hidden)return;
+  const at=Date.now();
+  document.querySelectorAll('[data-phone-time]').forEach(el=>{
+    const label=fmtPhoneTime(el.dataset.phoneTime,at,el.dataset.phoneTimeList==='1');
+    if(el.textContent!==label)el.textContent=label;
+  });
+}
 const genderText={male:'男性',female:'女性',nonbinary:'非二元',other:'其他',all:'不限'};
 function getModeLabel(s){
   if(globalThis.ParallelOffline&&!globalThis.ParallelOffline.storageAvailable)return '临时会话 · 未持久化';
@@ -966,7 +998,7 @@ function renderMessagesListItems(){
     const dName=displayName(x.character);
     const snow=Boolean(x.character.frozen||x.character.freeze_schedule),unread=threadHasUnread(x);
     const isPaused=Boolean(x.queue?.paused||x.queue?.status==='paused'||x.taskState?.status==='paused');
-    return `<button class="thread-card ${x.character.id===state.threadId?'active':''} ${isPaused?'is-paused-thread':''}" data-action="select-thread" data-id="${esc(x.character.id)}">${avatar({...x.character,avatar:x.character.portrait})}<span class="thread-text"><b>${esc(dName)}${isPaused?'<span class="thread-paused-pill" title="该对话回复已暂停">已暂停</span>':''}</b><p>${esc(lastTxt)}</p></span><span class="thread-status-slot">${snow?`<span class="thread-freeze-icon ${unread?'has-unread':''}" title="${x.character.frozen?'角色已冻结':'已预约冻结'}${unread?' · 有未读消息':''}" aria-label="${x.character.frozen?'角色已冻结':'已预约冻结'}${unread?'，有未读消息':''}">${I('snowflake')}</span>`:unread?'<span class="thread-unread-badge" title="有新消息" aria-label="有未读消息"></span>':''}</span></button>`;
+    return `<button class="thread-card ${x.character.id===state.threadId?'active':''} ${isPaused?'is-paused-thread':''}" data-action="select-thread" data-id="${esc(x.character.id)}">${avatar({...x.character,avatar:x.character.portrait})}<span class="thread-text"><b>${esc(dName)}${isPaused?'<span class="thread-paused-pill" title="该对话回复已暂停">已暂停</span>':''}</b><p>${esc(lastTxt)}</p></span>${x.last?.created_at?`<small class="thread-date" style="font-size:10px;white-space:nowrap;opacity:.7">${phoneTimeHtml(x.last.created_at,true)}</small>`:''}<span class="thread-status-slot">${snow?`<span class="thread-freeze-icon ${unread?'has-unread':''}" title="${x.character.frozen?'角色已冻结':'已预约冻结'}${unread?' · 有未读消息':''}" aria-label="${x.character.frozen?'角色已冻结':'已预约冻结'}${unread?'，有未读消息':''}">${I('snowflake')}</span>`:unread?'<span class="thread-unread-badge" title="有新消息" aria-label="有未读消息"></span>':''}</span></button>`;
   }).join('')}`;
 }
 function formatNovelParagraphs(text,sender='ai'){
@@ -1073,13 +1105,13 @@ function videoCallStage(ui,connected,dialing){
   return '<div class="video-call-stage"><div class="video-call-frame"><img src="'+esc(videoCallAsset())+'" width="1254" height="1254" alt="坏狗正在努力寻找信号中"><span class="video-call-frame-tag">'+(dialing?'正在连接':connected?'模拟视频画面':'视频已结束')+'</span></div><span class="video-call-frame-note">预制画面 · 实际镜头描述见下方</span></div>';
 }
 function callTranscriptHtml(rec,name){
-  return (rec?.entries||[]).map(e=>'<div class="voice-call-turn '+(e.sender==='user'?'mine':'theirs')+'"><div class="voice-call-turn-meta">'+esc(e.sender==='user'?'我':name)+' · '+esc(fmtTime(e.at))+'</div>'+((rec.kind==='video'?e.visual:e.audio)?'<div class="video-call-visual">'+(e.sender==='user'?'<span>镜头内</span>':'')+esc(rec.kind==='video'?e.visual:e.audio)+'</div>':'')+(e.original?'<div class="voice-call-original">'+esc(e.original)+'</div>':'')+(e.zh&&state.settings.auto_translate!==false?'<div class="voice-call-translation">'+esc(e.zh)+'</div>':'')+'</div>').join('');
+  return (rec?.entries||[]).map(e=>'<div class="voice-call-turn '+(e.sender==='user'?'mine':'theirs')+'"><div class="voice-call-turn-meta">'+esc(e.sender==='user'?'我':name)+' · '+phoneTimeHtml(e.at)+'</div>'+((rec.kind==='video'?e.visual:e.audio)?'<div class="video-call-visual">'+(e.sender==='user'?'<span>镜头内</span>':'')+esc(rec.kind==='video'?e.visual:e.audio)+'</div>':'')+(e.original?'<div class="voice-call-original">'+esc(e.original)+'</div>':'')+(e.zh&&state.settings.auto_translate!==false?'<div class="voice-call-translation">'+esc(e.zh)+'</div>':'')+'</div>').join('');
 }
 function openCallRecord(mid){
   const m=state.messages.find(x=>x.id===mid),c=state.threads.find(x=>x.character.id===state.threadId)?.character;
   if(!m?.call_record||m.recalled||!c)return;
   const rec=m.call_record;
-  modal('<div class="kicker">'+(rec.kind==='video'?'VIDEO CALL':'VOICE CALL')+' · 通话记录</div><h2>'+esc(callRecordLabel(rec))+'</h2><p class="caption">'+esc(displayName(c))+' · '+esc(fmtTime(rec.started_at))+'</p><div class="voice-call-archive">'+(callTranscriptHtml(rec,displayName(c))||'<p class="caption">没有实际通话内容</p>')+'</div>','<button class="btn primary" data-action="close-modal">关闭</button>');
+  modal('<div class="kicker">'+(rec.kind==='video'?'VIDEO CALL':'VOICE CALL')+' · 通话记录</div><h2>'+esc(callRecordLabel(rec))+'</h2><p class="caption">'+esc(displayName(c))+' · '+phoneTimeHtml(rec.started_at)+'</p><div class="voice-call-archive">'+(callTranscriptHtml(rec,displayName(c))||'<p class="caption">没有实际通话内容</p>')+'</div>','<button class="btn primary" data-action="close-modal">关闭</button>');
 }
 function renderLiveCall(ui){
   if(liveCallUI!==ui)return;
@@ -1475,7 +1507,7 @@ function renderChatMessagesHtml(c){
       return `<article class="novel-turn ${isUser?'novel-user':'novel-ai'}" data-message-id="${esc(m.id||'')}">
         <header class="novel-turn-head">
           <span class="novel-speaker">${isUser?`${esc(pName)} · 你的行动与台词`:`${esc(displayName(c))} · 现场描写`}</span>
-          <span class="novel-turn-meta">#${idx+1} · ${fmtTime(m.created_at)}${m.engine==='demo'?' · 演示':''}</span>
+          <span class="novel-turn-meta">#${idx+1} · ${fmtMessageTime(m.created_at)}${m.engine==='demo'?' · 演示':''}</span>
         </header>
         <div class="novel-prose">${formatNovelParagraphs(m.text,m.sender)}</div>
         ${canEditMeeting?`<div class="chat-time"><button type="button" class="msg-action-btn" data-action="edit-message" data-id="${esc(m.id)}" title="编辑你本次见面最新一段发言">编辑我的上一段</button></div>`:''}
@@ -1552,7 +1584,7 @@ function renderChatMessagesHtml(c){
     if(m.engine==='recalled'||m.recalled){
       return `<div class="recall-notice" data-recalled-id="${esc(m.id)}">${I('refresh','recall-ic')}<span>${m.sender==='user'?'你撤回了一条消息':`${esc(displayName(c))} 撤回了一条消息`}</span></div>`;
     }
-    if(m.call_record){return '<div class="bubble-row mine voice-call-card-row" data-message-id="'+esc(m.id)+'"><div><button type="button" class="voice-call-card" data-action="open-call-record" data-id="'+esc(m.id)+'">'+I(m.call_record.kind==='video'?'video':'phone')+'<span><b>'+esc(callRecordLabel(m.call_record))+'</b><small>点击查看通话记录</small></span></button><div class="chat-time">'+esc(fmtTime(m.created_at))+'</div></div></div>';}
+    if(m.call_record){return '<div class="bubble-row mine voice-call-card-row" data-message-id="'+esc(m.id)+'"><div><button type="button" class="voice-call-card" data-action="open-call-record" data-id="'+esc(m.id)+'">'+I(m.call_record.kind==='video'?'video':'phone')+'<span><b>'+esc(callRecordLabel(m.call_record))+'</b><small>点击查看通话记录</small></span></button><div class="chat-time">'+phoneTimeHtml(m.created_at)+'</div></div></div>';}
     const isRealMsg=Boolean(m.id&&m.id!=='pending'&&m.id!=='typing');
     const origText=cleanBodyText(m.text,m.sender),voice=m.mode==='chat'?voiceTranscript(m.text):'',sharedLocation=m.mode==='chat'?locationName(m.text):'';
     let translationHtml='';
@@ -1600,7 +1632,7 @@ function renderChatMessagesHtml(c){
           :`<span class="msg-receipt is-read" title="对方已读">${I('read','receipt-ic')}<em>已读</em></span>`;
       }
     }
-    const time=`<span>${fmtTime(m.created_at)}${m.edited_at?' · 已编辑':''}${m.engine==='demo'?' · 演示回复':''}</span>${receiptHtml}${translationActionBtn}`;
+    const time=`<span>${phoneTimeHtml(m.created_at)}${m.edited_at?' · 已编辑':''}${m.engine==='demo'?' · 演示回复':''}</span>${receiptHtml}${translationActionBtn}`;
     return `<div class="bubble-row ${m.sender==='user'?'mine':''}" data-message-id="${esc(m.id||'')}">${m.sender==='ai'?avatar({...c,avatar:c.portrait}):''}<div><div class="bubble ${m.sticker_id?'sticker-bubble':''} ${translationHtml?'is-bilingual':''} ${isRealMsg?'bubble-tappable':''}" ${isRealMsg?'role="button" tabindex="0" data-action="open-chat-bubble-actions" data-id="'+esc(m.id)+'" aria-label="点击消息查看操作"':''}><div class="bubble-orig">${m.quote?'<div class="chat-quoted-content"><b>引用 '+esc(m.quote.sender==='user'?'自己':displayName(c))+'</b><span>'+esc(m.quote.text||'')+'</span></div>':''}${m.sticker_id?renderChatSticker(m):m.photo_kind?renderChatPhoto(m):voice?renderChatVoice(m,voice):sharedLocation?renderChatLocation(m,sharedLocation):esc(origText)}</div>${voice||sharedLocation?'':translationHtml}</div><div class="chat-time">${time}</div></div></div>`;
   }).join('');
 
@@ -2265,7 +2297,7 @@ function openDailyMessagesModal(memId){
     <p class="caption">${esc(cleanBodyText(mem.summary,mem.source_type==='correction'||mem.source_type==='manual'?'user':'ai'))}</p>
     <div class="daily-modal-messages">
       ${msgs.length?msgs.map(m=>`<div class="daily-msg-row ${m.sender==='user'?'is-user':'is-ai'}">
-        <div class="daily-msg-meta"><b>${esc(m.speaker)}</b><span>${fmtTime(m.created_at)}</span></div>
+        <div class="daily-msg-meta"><b>${esc(m.speaker)}</b><span>${fmtMessageTime(m.created_at)}</span></div>
         <div class="daily-msg-text">${esc(mem.episode?m.text:cleanBodyText(m.text,m.sender))}</div>
       </div>`).join(''):'<p class="caption">暂无当日明细消息。</p>'}
     </div>`;
@@ -3930,6 +3962,9 @@ document.addEventListener('visibilitychange',()=>{
 });
 window.addEventListener('pagehide',()=>{if(!document.hidden)noteVisible();});
 setInterval(noteVisible,10000);
+setInterval(refreshPhoneTimeLabels,15000);
+document.addEventListener('visibilitychange',refreshPhoneTimeLabels);
+window.addEventListener('pageshow',refreshPhoneTimeLabels);
 applyParallelTheme(getParallelTheme());
 syncVisibleViewport();
 bootstrap();
