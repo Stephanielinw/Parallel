@@ -394,7 +394,7 @@ class ParallelAPITest(unittest.TestCase):
         with server.connect() as db:
             compiled=server.compile_messages(db,server.profile_get(db,pid),server.BY_ID[cid],'chat')
         user_turns=[m['content'] for m in compiled if m['role']=='user']
-        self.assertIn('[短信 18:37] 这是用户自己发的原始文字', user_turns)
+        self.assertTrue(any(t.startswith('【短信发送时间：') and t.split('\n',1)[1]=='[短信 18:37] 这是用户自己发的原始文字' for t in user_turns))
 
     def test_10_round02_preset_lifecycle_and_system_logs(self):
         pid=self.__class__.steph['id'];cid='re-game:leon:re2'
