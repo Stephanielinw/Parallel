@@ -5222,7 +5222,7 @@
   const callActive=session=>Boolean(session&&currentVoiceCall(session.pid,session.cid)===session&&relation(session.pid,session.cid)?.status==='matched'&&relation(session.pid,session.cid)?.mode==='chat'&&!characterFrozen(session.pid,session.cid));
   const callSnapshot=card=>JSON.parse(JSON.stringify(card.call_record));
   const callKindLabel=rec=>rec?.kind==='video'?'视频通话':'语音通话';
-  const callEntryBody=e=>(e.visual?'[镜头内：'+e.visual+'] ':'')+(e.original||'');
+  const callEntryBody=e=>(e.visual?(e.sender==='ai'?'[镜头与声音：':'[镜头内：')+e.visual+'] ':'')+(e.audio?'[听觉：'+e.audio+'] ':'')+(e.original||'');
   const callText=(card,p,c)=>{
     const rec=card.call_record,lines=rec.entries.map(e=>(e.sender==='ai'?c.name:p.name)+'：'+callEntryBody(e));
     return '【'+callKindLabel(rec)+'记录 · '+({dialing:'拨打中',connected:'通话中',ended:'已结束',declined:'未接听',cancelled:'已取消',error:'连接失败',interrupted:'连接中断'}[rec.status]||rec.status)+'】'+(lines.length?'\n'+lines.join('\n').slice(-3200):'（没有实际通话内容）');
@@ -5230,8 +5230,8 @@
   const rememberCallEntry=(p,c,card,entry,index)=>{
     appendEpisodicMemory({owner_id:c.id,profile_id:p.id,source_type:'dialogue',source_key:'voice-call:'+card.call_record.id+':'+index,knowledge_mode:'stated',summary:'与 '+p.name+' 的'+(card.call_record.kind==='video'?'视频通话':'电话')+'中，'+(entry.sender==='ai'?c.name:p.name)+'：'+callEntryBody(entry).slice(0,200),importance:3,emotional_weight:3,raw_msg_ids:[card.id],event_at:entry.at});
   };
-  const addVoiceCallEntry=(p,c,card,sender,original,zh='',visual='')=>{
-    const rec=card.call_record,entry={sender,original:String(original).trim(),zh:sender==='ai'&&db.connection.auto_translate!==false?String(zh||'').trim():'',...(rec.kind==='video'?{visual:String(visual||'').trim().slice(0,2000)}:{}),at:stamp()};
+  const addVoiceCallEntry=(p,c,card,sender,original,zh='',visual='',audio='')=>{
+    const rec=card.call_record,entry={sender,original:String(original).trim(),zh:sender==='ai'&&db.connection.auto_translate!==false?String(zh||'').trim():'',...(rec.kind==='video'?{visual:String(visual||'').trim().slice(0,2000)}:sender==='ai'?{audio:String(audio||'').trim().slice(0,2000)}:{}),at:stamp()};
     rec.entries.push(entry);
     card.text=callText(card,p,c);
     rememberCallEntry(p,c,card,entry,rec.entries.length-1);
@@ -5270,12 +5270,21 @@
   const parseVoiceCallResult=(raw,kind='voice')=>{
     const data=JSON.parse(String(raw??'').trim().replace(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i,'$1'));
     if(!data||!['accept','decline','speak','hangup'].includes(data.action)||typeof data.original!=='string'||typeof data.zh!=='string')throw Error('通话返回格式无效，请重试');
-    const original=data.original.trim(),zh=data.zh.trim(),visual=kind==='video'&&typeof data.visual==='string'?data.visual.trim():'';
-    if(visual.length>2000||/<\/?(?:think|analysis|reasoning)>/i.test(visual))throw Error('视频画面描述无效，请重试');
+    let original=data.original.trim(),zh=data.zh.trim(),visual=kind==='video'&&typeof data.visual==='string'?data.visual.trim():'',audio=kind==='voice'&&typeof data.audio==='string'?data.audio.trim():'';
+    // Older call presets/models may still emit a bilingual leading sound cue.
+    // Only move a recognized, paired cue; never strip arbitrary spoken parentheses.
+    const enCue=original.match(/^[（(]([^()（）\n]+)[）)]\s*/),zhCue=zh.match(/^[（(]([^()（）\n]+)[）)]\s*/);
+    if(enCue&&zhCue&&/^(?:(?:very |more )?(?:quietly|softly|gently|slowly|firmly|calmly|warmly|hesitantly|whispers?|sighs?|laughs?|chuckles?|pauses?|clears (?:his|her|their) throat|exhales?|inhales?)\b|(?:a |an |the )?(?:faint |soft |low |brief |quiet )?(?:click|sigh|laugh|chuckle|pause|breath|exhale|inhale|rustle|sound)\b)/i.test(enCue[1])&&/声|语气|呼吸|停顿|笑|叹|咳|沉默|喘|吸气|呼气|清嗓|哽咽/.test(zhCue[1])){
+      const cue=zhCue[1].trim().replace(/[。！？；]+$/,'');
+      const merge=description=>description.includes(cue)?description:[description,cue+'。'].filter(Boolean).join('\n');
+      if(kind==='video')visual=merge(visual);else audio=merge(audio);
+      original=original.slice(enCue[0].length).trim();zh=zh.slice(zhCue[0].length).trim();
+    }
+    if([visual,audio].some(s=>s.length>2000||/<\/?(?:think|analysis|reasoning)>/i.test(s)))throw Error('通话描述无效，请重试');
     if(original.length>4000||zh.length>8000||/\[\[(?:PHOTO|LOCATION|VOICE):/.test(original)||isModelRefusalText(original)||/<\/?(?:think|analysis|reasoning)>/i.test(original))throw Error('通话返回内容无效，请重试');
-    if(['accept','speak'].includes(data.action)&&!original&&!(kind==='video'&&visual))throw Error('通话没有返回内容，请重试');
+    if(['accept','speak'].includes(data.action)&&!original&&!visual&&!audio)throw Error('通话没有返回内容，请重试');
     if(kind==='video'&&['accept','speak'].includes(data.action)&&!visual)throw Error('视频通话没有返回画面描写，请重试');
-    return {action:data.action,original,zh,visual,location:typeof data.location==='string'?data.location.trim().slice(0,100):'',activity:typeof data.activity==='string'?data.activity.trim().slice(0,150):'',scene:typeof data.scene==='string'?data.scene.trim().slice(0,300):''};
+    return {action:data.action,original,zh,visual,audio,location:typeof data.location==='string'?data.location.trim().slice(0,100):'',activity:typeof data.activity==='string'?data.activity.trim().slice(0,150):'',scene:typeof data.scene==='string'?data.scene.trim().slice(0,300):''};
   };
   const voiceCallPrompt=(p,c,card,opening)=>{
     const rec=card.call_record,video=rec.kind==='video',turns=prompt(p,c,'chat',[],{entry_point:video?'video_call':'voice_call',excludeMessageIds:[card.id],latestText:rec.entries.length?callEntryBody(rec.entries.at(-1)):''});
@@ -5285,11 +5294,11 @@
     if(cutoff>=0)turns[0].content=turns[0].content.slice(0,cutoff);
     const slot=getCurrentSurveillanceSlot(p,c);
     const callPresets=(db.presets||[]).filter(x=>x.mode==='call'&&x.enabled&&x.role==='system').sort((a,b)=>a.sort_order-b.sort_order).map(x=>expandPresetMacros(x.content,p,c)).join('\n');
-    turns[0].content+='\n【实时模拟语音通话】现在不是短信、语音留言或面对面小说。你和 '+p.name+' 在不同位置，只能听见彼此的声音、语气与可听背景音，不能看见对方的动作、衣着、表情或读心。括号只写可听见的语气、呼吸、停顿或环境声；其余是实际说出口的自然口语，不写第三人称旁白，不代演玩家。角色根据真实处境和意愿决定是否接听；亲密可以自然接受，不必靠拒绝证明自主性。已经接通后，按当前对话自然回应或在合理情况下主动结束；不必强行延长或终止。当前时间 '+chatClockLabel(Date.now())+'。'+(slot?.location?'日程参考（不一定已发生）：'+slot.location+' · '+(slot.activity||'')+'。':'')+' 已经确认的通话位置：'+(rec.location||'未知')+'。\n'+buildCharacterLanguageDirective(db.connection.character_language_pref||'natural',db.connection.character_language_custom||'')+'\n'+callPresets+'\n【电话最终输出契约，覆盖上方短信格式】只返回 JSON 对象 {"action":"accept|decline|speak|hangup","original":"（可听见的语气或声音）实际说出口的话","zh":"整段对应中文译文","location":"你实际所在的地点，未知则空字符串","activity":"你实际在做什么","scene":"只陈述你实际发生的动作，不替玩家编造现场"}。'+(opening?'首次拨打 action 只可 accept 或 decline；拒接时 original 与 zh 必须为空，玩家听不到未接电话的台词。':'接通后 action 只可 speak 或 hangup；hangup 可以有告别台词，也可以为空。')+(db.connection.auto_translate!==false?' 非中文 original 同次生成完整中文 zh；已经是中文则 zh 填空。':' zh 填空。')+' 不要虚构位置或把计划当事实，不要在 JSON 外附加解释。';
+    turns[0].content+='\n【实时模拟语音通话】现在不是短信、语音留言或面对面小说。你和 '+p.name+' 在不同位置，只能听见彼此的声音、语气与可听背景音，不能看见对方的动作、衣着、表情或读心。把可听见的语气、呼吸、停顿或环境声写成独立的简体中文听觉描述 audio；original 只写实际说出口的自然口语，zh 只翻译对白，不在台词中插入任何动作、语气、音效或旁白，不代演玩家。角色根据真实处境和意愿决定是否接听；亲密可以自然接受，不必靠拒绝证明自主性。已经接通后，按当前对话自然回应或在合理情况下主动结束；不必强行延长或终止。当前时间 '+chatClockLabel(Date.now())+'。'+(slot?.location?'日程参考（不一定已发生）：'+slot.location+' · '+(slot.activity||'')+'。':'')+' 已经确认的通话位置：'+(rec.location||'未知')+'。\n'+buildCharacterLanguageDirective(db.connection.character_language_pref||'natural',db.connection.character_language_custom||'')+'\n'+callPresets+'\n【电话最终输出契约，覆盖上方短信格式】只返回 JSON 对象 {"action":"accept|decline|speak|hangup","audio":"简体中文听觉描述，语气、停顿、呼吸及可听背景声自然合并，无则空字符串","original":"只写实际说出口的话","zh":"仅实际对白的中文译文","location":"你实际所在的地点，未知则空字符串","activity":"你实际在做什么","scene":"只陈述你实际发生的动作，不替玩家编造现场"}。'+(opening?'首次拨打 action 只可 accept 或 decline；拒接时 audio、original 与 zh 必须为空，玩家听不到未接电话的台词。':'接通后 action 只可 speak 或 hangup；hangup 可以有告别台词，也可以为空。')+(db.connection.auto_translate!==false?' 非中文 original 同次生成完整对白中文 zh；已经是中文则 zh 填空。':' zh 填空。')+' audio 始终使用简体中文，与角色语言和翻译开关无关。不要把任何叙述或语气提示放进 original 或 zh，包括括号内提示。实际说出的括号内容可保留。不要虚构位置或把计划当事实，不要在 JSON 外附加解释。';
     if(video){
       const start=turns[0].content.indexOf('【实时模拟语音通话】'),end=turns[0].content.indexOf('角色根据真实处境和意愿决定是否接听',start);
-      if(start>=0&&end>start)turns[0].content=turns[0].content.slice(0,start)+'【实时模拟视频通话】现在不是短信或面对面小说。你与 '+p.name+' 通过摄像头和声音交流。只能看到对方明确提供的镜头内画面，听见其真实发言和声音；看不到镜头外、不能读心、不能替玩家说话行动或擅自描述玩家的表情和环境。你自己的镜头可以自然显示此刻真实可见的表情、视线、神态、衣着、动作、光线、环境；以当前已确认状态为准，不要把预定行程当事实，不要凭空换地点。只写当前镜头能见到的内容，不做小说旁白。原文括号仅写可听语气、呼吸、停顿或背景声。'+turns[0].content.slice(end);
-      turns[0].content+='\n【视频专属输出契约 · 优先于语音规则】保留前述 JSON 字段，并增加 "visual":"一段简体中文的角色镜头内可见画面描述，独立于台词，不需要译文"。accept 或 speak 时 visual 必填（可简短）；如果仅沉默或做可见动作，original 与 zh 可填空字符串；拒接时 visual、original、zh 均为空。视觉描写永远中文，与角色语言和翻译开关无关；original 只放原作语言口语及可听语气，zh 仅翻译 original。不要把 visual 写入 original 或 zh，不要为了视频每轮刻意改变环境。用户提供的 [镜头内：...] 是用户实际提供的画面，不代表可读取其真实摄像头。';
+      if(start>=0&&end>start)turns[0].content=turns[0].content.slice(0,start)+'【实时模拟视频通话】现在不是短信或面对面小说。你与 '+p.name+' 通过摄像头和声音交流。只能看到对方明确提供的镜头内画面，听见其真实发言和声音；看不到镜头外、不能读心、不能替玩家说话行动或擅自描述玩家的表情和环境。你自己的镜头可以自然显示此刻真实可见的表情、视线、神态、衣着、动作、光线、环境；以当前已确认状态为准，不要把预定行程当事实，不要凭空换地点。将当前镜头内的环境、动作、神态、视线与实际可听见的语气、呼吸、停顿、背景声自然融合为同一段简体中文描述；只写摄像头和麦克风能感知的内容，不做全知小说旁白。'+turns[0].content.slice(end);
+      turns[0].content+='\n【视频专属输出契约 · 优先于语音规则】保留前述 JSON 字段，但 audio 填空，将所有可听描述与镜头描述合并进新增的 "visual":"一段连贯的简体中文描述，融合镜头、环境、动作、神态、视线、语气和可听声音，独立于台词"。accept 或 speak 时 visual 必填（可简短）；如果仅沉默或做可见动作，original 与 zh 可填空字符串；拒接时 visual、audio、original、zh 均为空。描述永远中文，与角色语言和翻译开关无关；original 只放实际说出口的原作语言对白，zh 只翻译该对白，两个对白字段都不能包含括号内的语气、动作或音效提示。不要把 visual 写入 original 或 zh，不要机械标注语气或动作，不要为了视频每轮刻意改变环境。用户提供的 [镜头内：...] 是用户实际提供的画面，不代表可读取其真实摄像头。';
     }
     for(const e of rec.entries.slice(-24))turns.push({role:e.sender==='ai'?'assistant':'user',content:callEntryBody(e)});
     if(opening)turns.push({role:'user',content:'【系统事件】'+p.name+' 正在拨打你的'+(video?'视频':'语音')+'电话。判断是否接听；若接听，自然开始通话。'});
@@ -5300,9 +5309,9 @@
     session.controller=typeof AbortController!=='undefined'?new AbortController():null;
     try{
       let response;
-      if(pub().mode==='demo')response={action:opening?'accept':'speak',original:opening?'（语气轻松）Hey, what’s up?':'（稍微停顿）I’m listening.',zh:opening?'（语气轻松）嘿，怎么了？':'（稍微停顿）我在听。',location:'',activity:'语音通话',scene:''};
+      if(pub().mode==='demo')response={action:opening?'accept':'speak',original:opening?'Hey, what’s up?':'I’m listening.',zh:opening?'嘿，怎么了？':'我在听。',audio:opening?'他的语气很轻松。':'他稍稍停顿。',location:'',activity:'语音通话',scene:''};
       else response=parseVoiceCallResult(await llm(voiceCallPrompt(p,c,card,opening),{profile:p,character:c,mode:'call',entry_point:card.call_record.kind==='video'?(opening?'video_call_open':'video_call_turn'):(opening?'voice_call_open':'voice_call_turn'),json_mode:true,omit_response_format:true,signal:session.controller?.signal}),card.call_record.kind||'voice');
-      if(pub().mode==='demo'&&card.call_record.kind==='video'){response.visual=opening?'镜头接通，对方看向屏幕，轻轻笑了笑。':'对方微微偏头，专注地看着屏幕。';response.activity='视频通话';}
+      if(pub().mode==='demo'&&card.call_record.kind==='video'){response.visual=opening?'镜头接通，对方看向屏幕，轻轻笑了笑，语气轻松。':'对方微微偏头，专注地看着屏幕，稍稍停顿。';response.audio='';response.activity='视频通话';}
       if(opening){const remaining=2500-(Date.now()-Date.parse(card.call_record.started_at));if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));}
       if(!callActive(session)||callCard(p.id,c.id,session.id)!==card)return {discarded:true};
       if(opening&&!['accept','decline'].includes(response.action)||!opening&&!['speak','hangup'].includes(response.action))throw Error('通话状态与模型返回不一致');
@@ -5313,7 +5322,7 @@
       rec.activity=response.activity;rec.scene=response.scene;
       // A connected call is actual phone activity, but never a face-to-face visit.
       reconcilePhoneActivity(p.id,c.id,Date.now());
-      if(response.original||(rec.kind==='video'&&response.visual))addVoiceCallEntry(p,c,card,'ai',response.original,response.zh,response.visual);
+      if(response.original||response.visual||response.audio)addVoiceCallEntry(p,c,card,'ai',response.original,response.zh,response.visual,response.audio);
       card.text=callText(card,p,c);save();
       if(response.action==='hangup')return {call:finishVoiceCall(session,'ended','对方已挂断')};
       return {call:callSnapshot(card)};

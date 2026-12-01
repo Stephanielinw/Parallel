@@ -1023,7 +1023,7 @@ function videoCallStage(ui,connected,dialing){
   return '<div class="video-call-stage"><div class="video-call-frame"><img src="'+esc(videoCallAsset())+'" width="1254" height="1254" alt="坏狗正在努力寻找信号中"><span class="video-call-frame-tag">'+(dialing?'正在连接':connected?'模拟视频画面':'视频已结束')+'</span></div><span class="video-call-frame-note">预制画面 · 实际镜头描述见下方</span></div>';
 }
 function callTranscriptHtml(rec,name){
-  return (rec?.entries||[]).map(e=>'<div class="voice-call-turn '+(e.sender==='user'?'mine':'theirs')+'"><div class="voice-call-turn-meta">'+esc(e.sender==='user'?'我':name)+' · '+esc(fmtTime(e.at))+'</div>'+(rec.kind==='video'&&e.visual?'<div class="video-call-visual"><span>镜头内</span>'+esc(e.visual)+'</div>':'')+(e.original?'<div class="voice-call-original">'+esc(e.original)+'</div>':'')+(e.zh&&state.settings.auto_translate!==false?'<div class="voice-call-translation">'+esc(e.zh)+'</div>':'')+'</div>').join('');
+  return (rec?.entries||[]).map(e=>'<div class="voice-call-turn '+(e.sender==='user'?'mine':'theirs')+'"><div class="voice-call-turn-meta">'+esc(e.sender==='user'?'我':name)+' · '+esc(fmtTime(e.at))+'</div>'+((rec.kind==='video'?e.visual:e.audio)?'<div class="video-call-visual">'+(e.sender==='user'?'<span>镜头内</span>':'')+esc(rec.kind==='video'?e.visual:e.audio)+'</div>':'')+(e.original?'<div class="voice-call-original">'+esc(e.original)+'</div>':'')+(e.zh&&state.settings.auto_translate!==false?'<div class="voice-call-translation">'+esc(e.zh)+'</div>':'')+'</div>').join('');
 }
 function openCallRecord(mid){
   const m=state.messages.find(x=>x.id===mid),c=state.threads.find(x=>x.character.id===state.threadId)?.character;

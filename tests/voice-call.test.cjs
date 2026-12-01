@@ -25,7 +25,7 @@ function engine(){
   return win.ParallelOffline;
 }
 const pid='p-call',cid='re-game:leon:re6',payload={profileId:pid,characterId:cid};
-const response=(action,original,zh='')=>({action,original,zh,location:'公寓',activity:'坐在沙发上通话',scene:'正在接听电话。'});
+const response=(action,original,zh='',audio='')=>({action,original,zh,audio,location:'公寓',activity:'坐在沙发上通话',scene:'正在接听电话。'});
 (async()=>{
  let e=engine(),pack=JSON.parse(e.exportData());
  pack.data.profiles=[{id:pid,name:'Call fixture',age:25,gender:'female',interested_in:['all'],min_age:18,max_age:65,sources:[],interests:[],bio:'',intent:'',avatar:'',role_character_id:'',created_at:new Date().toISOString()}];
@@ -43,16 +43,16 @@ const response=(action,original,zh='')=>({action,original,zh,location:'公寓',a
  await assert.rejects(e.request('/mode',{...payload,mode:'meeting'}),/结束当前语音通话/);
  const begin=await pending;assert.equal(begin.call?.status,'connected',JSON.stringify(begin));
  assert(Date.parse(begin.call.connected_at)-Date.parse(begin.call.started_at)>=2400);
- assert.equal(begin.call.entries[0].original,'(quietly) Hey.');assert.equal(begin.call.entries[0].zh,'（轻声）嘿。');
+ assert.equal(begin.call.entries[0].original,'Hey.');assert.equal(begin.call.entries[0].zh,'嘿。');assert.equal(begin.call.entries[0].audio,'轻声。');
  assert.equal(calls.length,1);assert(calls[0].messages[0].content.includes('CALL_PRESET_SENTINEL'));
- assert(calls[0].messages[0].content.includes('不能看见对方的动作'));
- responses.push(response('speak','(laughs) Dinner tomorrow?','（笑）明天一起吃晚饭？'));
+ assert(calls[0].messages[0].content.includes('不能看见对方的动作'));assert(calls[0].messages[0].content.includes('"audio":"简体中文听觉描述'));
+ responses.push(response('speak','Dinner tomorrow? (If you’re free.)','明天一起吃晚饭？（如果你有空。）','他轻轻笑了一声。'));
  const spoken=await e.request('/voice-call-speak',{...payload,callId:id,original:'（轻声）想你了。'});
  assert.equal(spoken.call?.entries.length,3,JSON.stringify(spoken));
- assert.equal(spoken.call.entries[1].original,'（轻声）想你了。');assert.equal(spoken.call.entries[2].zh,'（笑）明天一起吃晚饭？');
+ assert.equal(spoken.call.entries[1].original,'（轻声）想你了。');assert.equal(spoken.call.entries[2].zh,'明天一起吃晚饭？（如果你有空。）');assert.equal(spoken.call.entries[2].audio,'他轻轻笑了一声。');
  assert.equal(calls.length,2);
  const serialized=JSON.stringify(calls[1].messages);
- assert(serialized.includes('(quietly) Hey.'));assert(!serialized.includes('（轻声）嘿。'),'translation must stay out of history');
+ assert(serialized.includes('[听觉：轻声。] Hey.'));assert(!serialized.includes('（轻声）嘿。'),'translation must stay out of history');
  const thread=await e.request('/thread?profileId='+pid+'&characterId='+encodeURIComponent(cid));
  assert.equal(thread.relation.mode,'chat');assert.equal(thread.surveillance.current.isCallLive,true);
  const ended=await e.request('/voice-call-end',{...payload,callId:id});
@@ -74,17 +74,17 @@ const response=(action,original,zh='')=>({action,original,zh,location:'公寓',a
  assert.equal(JSON.parse(e.exportData()).data.messages.find(m=>m.call_record?.id==='call_test_cancel').call_record.entries.length,0);
  e=engine();e.importData(JSON.stringify(backup));
  const restored=await e.request('/thread?profileId='+pid+'&characterId='+encodeURIComponent(cid));
- assert.equal(restored.messages.find(m=>m.call_record?.id===id).call_record.entries[2].original,'(laughs) Dinner tomorrow?');
+ assert.equal(restored.messages.find(m=>m.call_record?.id===id).call_record.entries[2].original,'Dinner tomorrow? (If you’re free.)');assert.equal(restored.messages.find(m=>m.call_record?.id===id).call_record.entries[2].audio,'他轻轻笑了一声。');
  assert.equal(restored.surveillance.current.isCallLive,undefined);
  // Backup deliberately excludes API credentials; reconfigure the mock after restore.
  await e.request('/settings',{base_url:'https://example.com/v1',api_key:'fake-key',model:'mock',auto_translate:true});
  const videoId='video_test_one',videoResponse=(action,original,zh,visual)=>({...response(action,original,zh),visual});
- responses.push(videoResponse('accept','(softly) Hey.','（轻声）嘿。','他坐在沙发上，朝镜头微笑。'));
+ responses.push(videoResponse('accept','(A faint click of metal setting down on the desk, followed by a low exhale) Hey.','（桌面传来一声轻响，随后是低缓的呼气声）嘿。','他坐在沙发上，朝镜头微笑。'));
  const video=await e.request('/voice-call-start',{...payload,callId:videoId,kind:'video'});
  assert.equal(video.call?.status,'connected',JSON.stringify(video));assert.equal(video.call.kind,'video');
- assert.equal(video.call.entries[0].visual,'他坐在沙发上，朝镜头微笑。');
+ assert.equal(video.call.entries[0].visual,'他坐在沙发上，朝镜头微笑。\n桌面传来一声轻响，随后是低缓的呼气声。');assert.equal(video.call.entries[0].original,'Hey.');assert.equal(video.call.entries[0].zh,'嘿。');
  assert(calls.at(-1).messages[0].content.includes('【实时模拟视频通话】'));
- assert(calls.at(-1).messages[0].content.includes('不能替玩家说话行动'));
+ assert(calls.at(-1).messages[0].content.includes('不能替玩家说话行动'));assert(calls.at(-1).messages[0].content.includes('两个对白字段都不能包含括号内的语气、动作或音效提示'));
  responses.push(videoResponse('speak','','','他看着屏幕，轻轻点头。'));
  const visualTurn=await e.request('/voice-call-speak',{...payload,callId:videoId,original:'',visual:'我举起一杯热咖啡。'});
  assert.equal(visualTurn.call?.entries.length,3,JSON.stringify(visualTurn));assert.equal(visualTurn.call.entries[1].visual,'我举起一杯热咖啡。');
@@ -100,6 +100,6 @@ const response=(action,original,zh='')=>({action,original,zh,location:'公寓',a
  e=engine();e.importData(JSON.stringify(vp));
  const vr=await e.request('/thread?profileId='+pid+'&characterId='+encodeURIComponent(cid));
  assert.equal(vr.messages.find(m=>m.call_record?.id===videoId).call_record.entries[2].visual,'他看着屏幕，轻轻点头。');
- assert.equal(vr.surveillance.current.isCallLive,undefined);
+ assert.equal(vr.surveillance.current.isCallLive,undefined);assert(app.includes('rec.kind===\'video\'?e.visual:e.audio'));
  console.log('Voice/video calls: bilingual dialogue, separate Chinese camera description, silent gestures, queue pause, live monitor, memory, cancellation and backup passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
