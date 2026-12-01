@@ -8,10 +8,12 @@ const index=read(base+'index.html');
 const css=read(base+'style.css');
 const offline=read(base+'offline.js');
 const app=read(base+'app.js');
-const {previewAssets,previewBootstrap}=require('../parallel_src/parallel_ai_date/chat-preview-assets.cjs');
+const {previewAssets,previewBootstrap,stickerNames,stickerPreviewAssets}=require('../parallel_src/parallel_ai_date/chat-preview-assets.cjs');
 const previews=previewBootstrap(path.join(root,base));
 const sourcePreviews=previewAssets(path.join(root,base)),publicPreviews=previewAssets(path.join(root,'public/parallel')),distPreviews=previewAssets(path.join(root,'dist/parallel'));
 for(const key of ['map','user','ai']){assert(sourcePreviews[key].equals(publicPreviews[key]),'Source/public preview bytes differ: '+key);assert(sourcePreviews[key].equals(distPreviews[key]),'Source/dist preview bytes differ: '+key);}
+const stickerSource=stickerPreviewAssets(path.join(root,base)),stickerPublic=stickerPreviewAssets(path.join(root,'public/parallel')),stickerDist=stickerPreviewAssets(path.join(root,'dist/parallel'));
+for(const id of stickerNames){assert(stickerSource[id].equals(stickerPublic[id]),'Source/public sticker differs: '+id);assert(stickerSource[id].equals(stickerDist[id]),'Source/dist sticker differs: '+id);}
 const expected=index
   .replace('<title>Parallel — 跨世界心动</title><link rel="stylesheet" href="/style.css">',
     '<title>Parallel — 跨世界心动 (单文件直开版)</title><style>'+css+'</style>')

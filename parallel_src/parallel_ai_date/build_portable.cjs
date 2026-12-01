@@ -3,10 +3,8 @@ const path = require('path');
 
 const baseDir = __dirname;
 const staticDir = path.join(baseDir, 'static');
-const {previewBootstrap}=require('./chat-preview-assets.cjs');
-const stickerNames=["dog-shock","dog-happy","dog-sleep","dog-confused","dog-stars","dog-smug","dog-angry","dog-cover"];
-const stickerAssets=Object.fromEntries(stickerNames.map(id=>[id,'data:image/png;base64,'+fs.readFileSync(path.join(staticDir,'sticker-'+id+'.png')).toString('base64')]));
-const previews=previewBootstrap(staticDir)+';globalThis.ParallelStickerAssets='+JSON.stringify(stickerAssets)+';';
+const {previewBootstrap,stickerNames}=require('./chat-preview-assets.cjs');
+const previews=previewBootstrap(staticDir);
 // Preview bytes are canonical in static/. Copy the verified original into Pages without re-encoding.
 const publicStatic=path.resolve(baseDir,'..','..','public','parallel');
 fs.mkdirSync(publicStatic,{recursive:true});

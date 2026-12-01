@@ -1,6 +1,10 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const mapHash='15e41cd050dbd72b4ddcb7566264e83a2fba45e495183edaf04075da1d1cbf25';
+const stickerNames=Object.freeze(["dog-shock","dog-happy","dog-sleep","dog-confused","dog-stars","dog-smug","dog-angry","dog-cover"]);
+function stickerPreviewAssets(dir){
+  return Object.fromEntries(stickerNames.map(id=>{const bytes=fs.readFileSync(path.join(dir,'sticker-'+id+'.png'));if(bytes.length<24||bytes.subarray(0,8).toString('hex')!=='89504e470d0a1a0a')throw Error('Invalid sticker PNG: '+id);return [id,bytes];}));
+}
 function previewAssets(dir){
   const read=name=>fs.readFileSync(path.join(dir,name));
   const map=read('chat-location.jpg');
@@ -16,6 +20,6 @@ function previewAssets(dir){
 }
 function previewBootstrap(dir){
   const assets=previewAssets(dir),data=(mime,buf)=>'data:'+mime+';base64,'+buf.toString('base64');
-  return 'globalThis.ParallelLocationPreview='+JSON.stringify(data('image/jpeg',assets.map))+';globalThis.ParallelVideoCallPreview='+JSON.stringify(data('image/jpeg',assets.video))+';globalThis.ParallelPhotoPreviews='+JSON.stringify({user:data('image/webp',assets.user),ai:data('image/webp',assets.ai)})+';';
+  return 'globalThis.ParallelLocationPreview='+JSON.stringify(data('image/jpeg',assets.map))+';globalThis.ParallelVideoCallPreview='+JSON.stringify(data('image/jpeg',assets.video))+';globalThis.ParallelPhotoPreviews='+JSON.stringify({user:data('image/webp',assets.user),ai:data('image/webp',assets.ai)})+';globalThis.ParallelStickerAssets='+JSON.stringify(Object.fromEntries(Object.entries(stickerPreviewAssets(dir)).map(([id,bytes])=>[id,data('image/png',bytes)])))+';';
 }
-module.exports={previewAssets,previewBootstrap};
+module.exports={previewAssets,previewBootstrap,stickerNames,stickerPreviewAssets};

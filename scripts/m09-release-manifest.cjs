@@ -11,11 +11,13 @@ const ROOT=path.resolve(__dirname,'..');
 const OUT=path.join(ROOT,'dist');
 const PUBLIC=path.join(ROOT,'public/parallel');
 const MANIFEST='parallel/release-manifest.json';
-const SCRIPT_ASSETS=Object.freeze(['offline.js','app.js','style.css','chat-location.jpg','chat-photo-user.webp','chat-photo-ai.webp']);
+const stickerFiles=["sticker-dog-shock.png","sticker-dog-happy.png","sticker-dog-sleep.png","sticker-dog-confused.png","sticker-dog-stars.png","sticker-dog-smug.png","sticker-dog-angry.png","sticker-dog-cover.png"];
+const SCRIPT_ASSETS=Object.freeze(['offline.js','app.js','style.css','chat-location.jpg','chat-photo-user.webp','chat-photo-ai.webp',...stickerFiles]);
 const RELEASE_ASSETS=Object.freeze([
   'index.html','parallel/index.html',
   'parallel/offline.js','parallel/app.js','parallel/style.css',
   'parallel/chat-location.jpg','parallel/chat-photo-user.webp','parallel/chat-photo-ai.webp',
+  ...stickerFiles.map(name=>'parallel/'+name),
   'Parallel_v0.5_直接打开.html',
   'Parallel_v0.5_HTML与源码_修复版.zip'
 ]);
