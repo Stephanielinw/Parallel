@@ -12,7 +12,7 @@ function start(){
   const ctx={window:win,localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},crypto:webcrypto,Date:Clock,JSON,Math,URLSearchParams,TextEncoder,AbortController,console,setTimeout,clearTimeout,fetch:async(url,init)=>{
     const body=JSON.parse(init.body);calls.push(body);inflight++;peak=Math.max(peak,inflight);
     await new Promise(resolve=>setTimeout(resolve,8));inflight--;
-    const user=body.messages.find(m=>m.role==='user'&&String(m.content).replace(/^【短信发送时间：[^】]*】\n/,'').startsWith('fixture:'))?.content||'';
+    const user=body.messages.find(m=>m.role==='user'&&String(m.content).replace(/^【短信发送时间：[^】]*】\n/,'').startsWith('fixture:'))?.content?.replace(/^【短信发送时间：[^】]*】\n/,'')||'';
     if(user==='fixture:failed'&&failOnce){failOnce=false;return {ok:false,status:503,text:async()=>JSON.stringify({error:{message:'mock unavailable'}})}}
     if(user==='fixture:failed'&&leakOnce){leakOnce=false;return {ok:true,status:200,json:async()=>({choices:[{message:{content:leak,reasoning_content:''},finish_reason:'stop'}]})};}
     return {ok:true,status:200,json:async()=>({choices:[{message:{content:user==='fixture:due'?'<think>draft|||candidate</think>Recovered reply.|||Second bubble.':'Recovered reply.|||Second bubble.',reasoning_content:'private analysis'},finish_reason:'stop'}]})};
