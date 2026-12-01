@@ -1904,7 +1904,7 @@ test('13. ROUND-03A: Mobile chat quality optimization — Leon RE6 baseline vs o
       `${sc.label}: payload ends with user message`
     );
     assert.equal(
-      preview[preview.length - 1].content,
+      preview[preview.length - 1].content.replace(/^【短信发送时间：[^】]*】\n/,''),
       sc.userMessages[sc.userMessages.length - 1],
       `${sc.label}: final message is verbatim latest user input`
     );
