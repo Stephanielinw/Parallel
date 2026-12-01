@@ -1717,7 +1717,7 @@ test('13. ROUND-03A: Mobile chat quality optimization — Leon RE6 baseline vs o
   assert.equal(lastApiCall.messages.length, 6);
   assert.equal(lastApiCall.messages[lastApiCall.messages.length - 1].role, 'user');
   assert.equal(
-    lastApiCall.messages[lastApiCall.messages.length - 1].content,
+    lastApiCall.messages[lastApiCall.messages.length - 1].content.replace(/^【短信发送时间：[^】]*】\n/,''),
     "by the way I'm Lin, nice to meet you."
   );
 

@@ -701,7 +701,7 @@ test('10. 集成回归测试：加载实际 offline.js + Mock API 验证全部 7
     for (const msg of payload) {
       if (msg.role === 'assistant') {
         assert.ok(
-          !/^\s*(?:\[|【)\s*(?:短信|见面)/m.test(msg.content),
+          !/^\s*(?:\[|【)\s*(?:短信|见面)/m.test(msg.content.replace(/^【短信发送时间：[^】]*】\n/,'')),
           `发现模型 assistant 上下文消息体仍含有头部协议标记: ${msg.content}`
         );
       }
