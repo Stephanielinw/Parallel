@@ -34,12 +34,13 @@ const initialSurv={byDate:{'2026-11-22':{
     {id:'slot_meeting_shift_'+meetingId+'_591',start:'09:51',end:'23:59',location:'宿舍外廊露台',status:'见面后安排待定',activity:'刚结束见面，尚未确认离开当前地点',scene:'角色仍在露台',source:'meeting_shift',meeting_id:meetingId}
   ]
 }}};
-function makeEngine(failOnce=false){
+function makeEngine(failOnce=false,beforeReply){
   const calls=[],storage=new Map(),win={};let attempted=0;
   const fetchMock=async(url,opts)=>{
     const data=JSON.parse(opts.body),system=data.messages.find(x=>x.role==='system')?.content||'';
     if(!system.includes('你是角色个人日程规划器'))throw Error('Unexpected model call: '+system.slice(0,120));
     calls.push(data);attempted++;
+    if(beforeReply)await beforeReply();
     let content=JSON.stringify({slots:[
       {start:'13:05',end:'18:00',location:'U.B.C.S.训练区',status:'返回工作',activity:'结束休息准备训练',scene:'Carlos回到自己的工作与队友之间。'},
       {start:'18:00',end:'23:59',location:'营地休息区',status:'休息整理',activity:'与同伴吃饭整理装备',scene:'他处理完今天的工作，回住处休整。'}
@@ -113,6 +114,12 @@ function makeEngine(failOnce=false){
   assert.equal(recovered.current.is_planned,true);
   assert.equal(recovered.current.location,'U.B.C.S.训练区');
   assert(!recovered.bgError,'successful replan clears its background error');
+  now=Date.parse('2026-11-22T23:50:00-08:00');
+  const delayed=makeEngine(false,()=>{now=Date.parse('2026-11-23T00:05:00-08:00');});
+  await delayed.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
+  await delayed.engine.request('/surveillance',pair);
+  const old=JSON.parse(delayed.engine.exportData()).data.surveillance[key].byDate['2026-11-22'];
+  assert(!old.slots.some(s=>String(s.id).startsWith('slot_replanned_')),'a result from yesterday must not rewrite yesterday after rollover');
   assert(ui.includes('当前动态')&&ui.includes('今日足迹')&&!ui.includes('尚未现场确认')&&!ui.includes('当前地点未确认 · 请先在聊天中约定'),'daily surveillance uses clean presentation');
   assert(ui.includes('!cur.is_planned&&!cur.is_unconfirmed'),'unconfirmed location still cannot offer a direct meeting action');
   console.log('Post-meeting surveillance: old stuck save recovers, scene+SMS grounding, cooldown/retry, independent schedule, safe archive and simplified daily display passed.');

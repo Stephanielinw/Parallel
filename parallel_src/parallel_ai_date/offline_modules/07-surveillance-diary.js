@@ -328,7 +328,7 @@
         if(!rows.length)throw Error('见面后日程生成未提供有效时间段');
         // Ignore obsolete replies if a new meeting began while the model was busy.
         const fresh=getOrInitSurveillance(p,c,localDateStr(anchor));
-        if(fresh!==rec||relation(p.id,c.id)?.mode==='meeting'||
+        if(fresh!==rec||characterFrozen(p.id,c.id)||relation(p.id,c.id)?.mode==='meeting'||localDateStr(anchor)!==localDateStr()||
           rec.post_meeting_id!==meetingId||rec.post_meeting_anchor!==meetingAnchor)return rec;
         let cursor=settleEnd;
         const planned=[];
@@ -374,7 +374,7 @@
       }catch(e){
         // Do not silently freeze at "just ended meeting" for the entire day.
         const stillCurrent=getOrInitSurveillance(p,c,localDateStr(anchor));
-        if(stillCurrent===rec&&rec.post_meeting_id===meetingId){
+        if(stillCurrent===rec&&!characterFrozen(p.id,c.id)&&relation(p.id,c.id)?.mode!=='meeting'&&rec.post_meeting_id===meetingId&&rec.post_meeting_anchor===meetingAnchor){
           const attempts=Math.min(8,Number(rec.post_meeting_attempts||0)+1);
           rec.post_meeting_attempts=attempts;
           rec.post_meeting_retry_at=Date.now()+Math.min(20*60000,(2**Math.min(attempts-1,4))*2*60000);
@@ -525,6 +525,8 @@
     const slot=rec.slots[idx];
     if(slot.location===newLoc&&slot.source==='chat_update')return;
     const observed={...slot,id:'slot_chat_'+uid(),start:nowHHMM,location:newLoc,status:'聊天动态同步',activity:`在「${newLoc}」活动（角色亲自提及）`,scene:`${c.name}在消息里提到此刻身处「${newLoc}」。`,source:'chat_update'};
+    // A direct current-location report is new evidence, not the prior forecast.
+    delete observed.is_planned;delete observed.is_unconfirmed;delete observed.meeting_id;
     if(hhmmToMin(slot.start)<nowMin)rec.slots.splice(idx,1,{...slot,end:nowHHMM},observed);
     else rec.slots.splice(idx,1,observed);
     rec.updated_at=stamp();
@@ -576,6 +578,9 @@
       return rec;
     }
     if(rec.engine==='live'&&!forceRefresh)return rec;
+    // Capture the current scene/ledger authority before a potentially slow model request.
+    const authority=()=>JSON.stringify([rec.live_override||null,rec.post_meeting_id||'',rec.post_meeting_anchor||'',relation(p.id,c.id)?.mode||'',relation(p.id,c.id)?.active_meeting_id||'',remoteContext(relation(p.id,c.id),Date.now())||'']);
+    const requestedAuthority=authority(),requestedAt=Date.now(),wasLive=rec.engine==='live';
     try{
       const appointmentEvidence=appointmentPlanningEvidence(p,c,dStr);
       const relSummary=relationshipBaselineSummary(p.id,c.id,p.name);
@@ -588,7 +593,11 @@
       const appointmentRules=(remoteRule?'\n'+remoteRule+'\n若目标时段仅限线上，不安排与玩家实际见面、共同出行或虚构共同经历。':'')+'\n已确认的约会优先于普通日程。根据以下带日期的短信往来判断双方是否明确同意，只有已经相互确认、日期匹配的安排才预留相应时间和往返交通；单方面建议、模糊邀约、已经取消的约定不能写成真实计划。必须区分发送日的“明天”与目标日。约好不代表已经发生，实际见面会覆盖计划。';
       const out=await llm([{role:'system',content:sys+appointmentRules},{role:'user',content:`目标日期 ${dStr}；可供核对的邀约上下文（不一定已经确认）：\n${appointmentEvidence||'无可核对的约会证据'}\n请生成 ${c.name} 的全天足迹 JSON。`}],{json_mode:true,profile:p,character:c,mode:'surveillance',entry_point:'surveillance',worldDate:dStr,background:!forceRefresh});
       const parsed=JSON.parse(out);
+      // Do not apply an obsolete schedule after a new encounter, freeze, restore or date rollover.
+      if(characterFrozen(p.id,c.id)||getOrInitSurveillance(p,c,dStr)!==rec||requestedAuthority!==authority()||dStr===today&&(localDateStr()!==today||relation(p.id,c.id)?.mode==='meeting'))return rec;
       if(Array.isArray(parsed?.slots)&&parsed.slots.length>=5){
+        const cutoff=dStr===today?hhmmToMin(fmtHHMM(requestedAt)):1439;
+        const elapsed=wasLive?rec.slots.flatMap(s=>hhmmToMin(s.start)<cutoff?[hhmmToMin(s.end)>cutoff?{...s,end:minToHHMM(cutoff)}:s]:[]):[];
         const preserved=rec.slots.filter(s=>['meeting','chat_update','meeting_shift'].includes(s.source));
         const aiSlots=parsed.slots.slice(0,12).map((s,i)=>({
           id:`slot_ai_${i+1}`,
@@ -600,7 +609,7 @@
           scene:String(s.scene||'').trim().slice(0,160),
           source:'schedule'
         }));
-        rec.slots=overlayActualSlots(aiSlots.map(slot=>verifiedSlotForDisplay(c,slot)),preserved);
+        rec.slots=overlayActualSlots(overlayActualSlots(aiSlots.map(slot=>verifiedSlotForDisplay(c,slot)),elapsed),preserved);
         rec.engine='live';
         rec.updated_at=stamp();
         clearBgError(p.id,c.id,'surveillance');
