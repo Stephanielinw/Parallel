@@ -306,7 +306,7 @@
     else if(urgent)mins=paceRange(seed,1,3);
     else if(activity.kind==='work')mins=paceRange(seed,20,90);
     else if(activity.kind==='errand')mins=paceRange(seed,5,30);
-    else if(lastUser&&lastReply&&lastReply.reply_to&&Date.parse(lastUser.created_at)>=Date.parse(lastReply.created_at)&&Date.parse(lastUser.created_at)-Date.parse(lastReply.created_at)<=180000)mins=paceRange(seed,1,3);
+    else if(lastUser&&lastReply&&rows.slice(0,rows.lastIndexOf(lastReply)).some(m=>m.sender==='user')&&Date.parse(lastUser.created_at)>=Date.parse(lastReply.created_at)&&Date.parse(lastUser.created_at)-Date.parse(lastReply.created_at)<=180000)mins=paceRange(seed,1,3);
     else if(activity.kind==='idle')mins=paceRange(seed,1,20);
     else mins=paceRange(seed,5,35);
     const label={idle:'空闲',work:'工作或学习',errand:'日常事务',sleep:'睡眠',occupied:'暂时不便看手机',unknown:'日常联系'}[activity.kind];
