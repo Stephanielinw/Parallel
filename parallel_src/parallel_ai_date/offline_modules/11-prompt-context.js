@@ -520,7 +520,9 @@
       sys+=`【第一层 · 身份记忆 (Identity Memory)】\n你的身份：${c.name}（原作：${c.source} · ${c.version}）。背景设定：${c.canon}\n当前聊天对象资料：${profileMeta}。（注：尊重对方最新自称和话题；理解其使用的语言，但不要因此改变自身原作语言。）`;
     }
     const userCanon=profileCanonContext(p);if(userCanon)sys+='\n'+userCanon;
-    sys+=squareRecentContext(p,c,8,options.simulatedAt||0);
+    const squareRecallKeys=new Set(recalled.filter(m=>m.source_type==='square').map(m=>m.source_key));
+    const squareBackground=squareRecentContext(p,c,4,options.simulatedAt||0,squareRecallKeys);
+    sys+=squareBackground||(squareRecallKeys.size?'\n'+squareConversationGuidance:'');
     sys+=`\n\n【第二层 · 关系记忆基线 (Relationship Memory)】\n${relSummary}`;
     if(mode==='chat'){
       if(relSummary.includes('再次重逢'))sys+='\n关系阶段提示：你们曾解除匹配后重新匹配，你清楚记得过往相处经历，不必装作初次认识。';

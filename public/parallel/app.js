@@ -2000,6 +2000,8 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
     const isToday=data.isToday!==false;
     const cur=data.current||{};
     const unlocked=data.unlockedSlots||[];
+    const squareEvents=Array.isArray(data.socialEvents)?data.socialEvents:[];
+    const timeline=squareEvents.length?[...unlocked,...squareEvents.map(e=>({source:'square',start:fmtTime(e.at),activity:e.summary}))].sort((a,b)=>String(b.start).localeCompare(String(a.start))):unlocked;
     const lockedCount=Number(data.lockedCount||0);
     const todayStr=data.today||localDateStr();
     const curDateVal=data.date||todayStr;
@@ -2032,10 +2034,10 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
       </div>`:''}
       <div class="surv-section-head">
         <h3>${isToday?'今日足迹':`${esc(curDateVal)} 行踪记录回溯`}</h3>
-        <span class="caption">${unlocked.length} 条足迹</span>
+        <span class="caption">${unlocked.length} 条足迹${squareEvents.length?` · ${squareEvents.length} 条广场互动`:''}</span>
       </div>
       <div class="surv-timeline">
-        ${unlocked.map(s=>`<div class="surv-slot ${s.isCurrent?'is-current':''} ${s.source==='meeting'?'is-meeting':''}">
+        ${timeline.map(s=>s.source==='square'?`<div class="surv-slot"><div class="surv-slot-top"><span class="surv-slot-time">${esc(s.start)}</span><span class="surv-slot-tag">广场 · 公开互动</span></div><div class="surv-slot-act">${esc(s.activity)}</div></div>`:`<div class="surv-slot ${s.isCurrent?'is-current':''} ${s.source==='meeting'?'is-meeting':''}">
           <div class="surv-slot-top">
             <span class="surv-slot-time">${esc(s.start)}</span>
             <span class="surv-slot-loc">${I('map')}<span>${esc(s.location)}</span></span>
