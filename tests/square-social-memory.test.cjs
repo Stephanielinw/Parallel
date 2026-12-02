@@ -3,7 +3,12 @@ const src=fs.readFileSync(path.join(__dirname,'../public/parallel/offline.js'),'
 const store=new Map(),blobs=new Map(),calls=[];let answer='',count=0;
 const indexedDB={open(){const req={};Promise.resolve().then(()=>{req.result={objectStoreNames:{contains:()=>true},transaction(){const tx={objectStore:()=>({put:(v,k)=>blobs.set(k,v),delete:k=>blobs.delete(k),get:k=>{const rr={result:blobs.get(k)};Promise.resolve().then(()=>rr.onsuccess?.());return rr;}})};Promise.resolve().then(()=>tx.oncomplete?.());return tx;}};req.onsuccess?.();});return req;}};
 const deterministic=Object.create(Math);deterministic.random=()=>0;
-function boot(){const window={};vm.runInNewContext(src,{window,indexedDB,localStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v)},crypto:{randomUUID:()=>String(++count)},URLSearchParams,Date,JSON,Math:deterministic,TextEncoder,AbortController,setTimeout,clearTimeout,console,fetch:async(url,options)=>{const payload=JSON.parse(options.body);calls.push(payload);const content=typeof answer==='function'?answer(payload):answer;return {ok:true,status:200,json:async()=>({choices:[{message:{content},finish_reason:'stop'}]})};}});return window.ParallelOffline}
+let clockOverride=null;
+class FixtureDate extends Date {
+ constructor(...args){super(...(args.length?args:clockOverride===null?[]:[clockOverride]));}
+ static now(){return clockOverride===null?Date.now():clockOverride;}
+}
+function boot(){const window={};vm.runInNewContext(src,{window,indexedDB,localStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v)},crypto:{randomUUID:()=>String(++count)},URLSearchParams,Date:FixtureDate,JSON,Math:deterministic,TextEncoder,AbortController,setTimeout,clearTimeout,console,fetch:async(url,options)=>{const payload=JSON.parse(options.body);calls.push(payload);const content=typeof answer==='function'?answer(payload):answer;return {ok:true,status:200,json:async()=>({choices:[{message:{content},finish_reason:'stop'}]})};}});return window.ParallelOffline}
 (async()=>{
  let app=boot(),p=(await app.request('/profile',{name:'Lin',age:25,gender:'female'})).profile;
  store.set('parallel-active-profile',p.id);
@@ -120,5 +125,24 @@ function boot(){const window={};vm.runInNewContext(src,{window,indexedDB,localSt
  assert(calls[1].messages.some(m=>String(m.content).includes('author_identity')&&String(m.content).includes('published_at')),'public peer identities and timestamps on wire');
  assert(check({type:'post',text:'出来走走。',context:{mode:'meeting',location:'海边步道'}},primary));
  assert(!check({type:'post',text:'还在喝咖啡。',context:{mode:'meeting',location:'咖啡馆'}},primary));
- console.log('Square: same-request social memories, photo posts and full backup, scene authority and Profile isolation passed.');
+ const monitor=await app.request('/surveillance',{profileId:p.id,characterId:cid,readOnly:true});
+ assert(monitor.socialEvents.some(e=>e.summary.includes('窗边的咖啡和海景')),'accepted square interaction appears in actual footprint data');
+ assert(monitor.socialEvents.every(e=>!e.location),'public posts never manufacture physical locations');
+ assert(monitor.unlockedSlots.every(s=>s.source!=='square'),'online interaction must stay separate from physical slots');
+ clockOverride=new Date(2026,11,1,21,0,0).getTime();
+ const evening=(await app.request('/profile',{name:'Evening test',age:25,gender:'female'})).profile;
+ store.set('parallel-active-profile',evening.id);
+ await app.request('/swipe',{profileId:evening.id,characterId:cid,direction:'left'});
+ answer=req=>{assert(req.messages.some(m=>String(m.content).includes('"time":"21:00"')),'actual local evening timestamp sent');
+   return JSON.stringify({matches:[],__parallel_square:{type:'post',text:'刚出门晨跑。'}});};
+ await app.request('/identify',{name:'Unknown'});
+ assert.equal((await app.request('/square',{profileId:evening.id})).posts.length,0,'evening morning-run claim rejected before commit');
+ answer=JSON.stringify({matches:[],__parallel_square:{type:'post',text:'今天早上晨跑的时候拍的。'}});
+ await app.request('/identify',{name:'Unknown'});
+ assert.equal((await app.request('/square',{profileId:evening.id})).posts.length,1,'explicit earlier-time recollection allowed');
+ answer=JSON.stringify({matches:[],__parallel_square:{type:'none'}});
+ await app.request('/identify',{name:'Unknown'});
+ assert.equal((await app.request('/square',{profileId:evening.id})).posts.length,1,'optional silence does not create a post');
+ clockOverride=null;
+ console.log('Square: same-request social memories, canon identity, local clock, photo posts, footprints, backup, scene authority and Profile isolation passed.');
 })().catch(e=>{console.error(e);process.exitCode=1});
