@@ -42,6 +42,7 @@ function start(store,calls){
  seed.data.relations[pair].diary_created_at=past(3);
  for(const age of [1,2])seed.data.messages.push({id:'budget-user-'+age,profile_id:profile.id,character_id:cid,mode:'chat',sender:'user',engine:'human',text:'有效互动',created_at:past(age)});
  e.importData(JSON.stringify(seed));
+ await e.request('/settings',{base_url:'https://example.com/v1',api_key:'fake-test-key',model:'mock',task_max_tokens:{diary:6000,meeting:30000}});
  assert.equal((await e.request('/diary',{profileId:profile.id,characterId:cid,refresh:true})).diary,null);
  assert.equal((await e.request('/diary-tick',{profileId:profile.id,allow:true})).generated,true);
  const sur=calls.find(x=>x.messages[0].content.includes('日程与世界线生成引擎'));
