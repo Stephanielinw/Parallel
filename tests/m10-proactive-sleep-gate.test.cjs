@@ -93,3 +93,20 @@ function harness(clock,rows=[]){
  assert(runtime.includes("skipped:'conversation-changed'"),'Browser must drop stale background responses');
  console.log('M10: overnight + user bedtime + clock mismatch + stale-response gates verified, no model calls or personal data.');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+const paceFrom=runtime.indexOf('  const paceActivityKind='),paceTo=runtime.indexOf('  const TASK_LABELS=',paceFrom);
+assert(paceFrom>=0&&paceTo>paceFrom);
+const pace=new Function('fmtHHMM',runtime.slice(paceFrom,paceTo)+';return {computePersonaDelay,paceActivityKind}')(()=> '12:00');
+const character={id:'fixture'},anchor=local(12);
+const idle=pace.computePersonaDelay(character,'普通消息',null,anchor,{kind:'idle',key:'i',until:0});
+const work=pace.computePersonaDelay(character,'普通消息',null,anchor,{kind:'work',key:'w',until:0});
+assert(idle.delayMinutes>=1&&idle.delayMinutes<=20);
+assert(work.delayMinutes>=20&&work.delayMinutes<=90);
+assert.equal(pace.computePersonaDelay(character,'快回',null,anchor,{kind:'sleep',key:'s',until:anchor+3600000}).delayMinutes,61);
+assert.equal(pace.paceActivityKind('开会'),'occupied');
+
+const history=[{id:'opening',mode:'chat',sender:'ai',created_at:new Date(anchor-1000).toISOString()},{id:'first-user',mode:'chat',sender:'user',created_at:new Date(anchor).toISOString()}];
+const recent=new Function('fmtHHMM','messagesOf',runtime.slice(paceFrom,paceTo)+';return computePersonaDelay')(()=> '12:00',()=>history);
+assert(recent(character,'你好',{id:'p'},anchor,{kind:'unknown',key:'u',until:0}).delayMinutes>=5,'initial greeting is not an existing exchange');
+history.push({id:'reply',mode:'chat',sender:'ai',created_at:new Date(anchor+60000).toISOString()},{id:'follow-up',mode:'chat',sender:'user',created_at:new Date(anchor+61000).toISOString()});
+assert(recent(character,'继续刚才的话题',{id:'p'},anchor+61000,{kind:'idle',key:'i',until:0}).delayMinutes<=3,'recent two-way exchange allows a quick reply');

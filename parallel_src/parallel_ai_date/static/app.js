@@ -2565,7 +2565,7 @@ async function tickChatQueue(){
       const isHot=Boolean(state.hotChat||q.paceMode==='hot');
       const effectiveDue=isHot?Math.max(Number(q.dueAt||0),(state.lastSendAt||0)+60000):Number(q.dueAt||0);
       if(effectiveDue>0&&now>=effectiveDue){
-        await flushChat(true);
+        await flushChat(false);
         return;
       }
     }

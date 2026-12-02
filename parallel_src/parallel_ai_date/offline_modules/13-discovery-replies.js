@@ -564,6 +564,7 @@
   async function produceProactiveMessage(p,c,reason='idle',unresolvedMem=null,isBackground=true){
     if(currentVoiceCall(p.id,c.id))return {replies:[],skipped:'voice-call-active'};
     if(characterFrozen(p.id,c.id))return {replies:[],skipped:'character-frozen'};
+    if(isBackground&&!proactiveActivityAllows(p,c))return {replies:[],skipped:'role-busy'};
     const departurePlanId=pendingDeparturePlan(p.id,c.id);
     const farewellPlan=reason==='freeze_farewell'?relation(p.id,c.id)?.freeze_schedule:null;
     if(reason==='freeze_farewell'&&(!farewellPlan||!farewellPlan.farewell||farewellPlan.farewell_text))return {replies:[],skipped:'farewell-unavailable'};
@@ -607,7 +608,7 @@
     const currentRel=relation(p.id,c.id);
     if(!currentRel||characterFrozen(p.id,c.id)||epoch!==freezeEpoch(p.id,c.id)||currentRel.status!=='matched'||currentRel.mode!=='chat'||(farewellPlan&&currentRel.freeze_schedule?.id!==farewellPlan.id))
       return {replies:[],skipped:'relation-changed'};
-    if(isBackground&&proactiveQuietReason(latestRows,Date.now()))
+    if(isBackground&&(!proactiveActivityAllows(p,c,Date.now())||proactiveQuietReason(latestRows,Date.now())))
       return {replies:[],skipped:'quiet-hours'};
     if(proactiveTimeContradiction(splitChatBubbles(txt).join('\n'),Date.now())){
       // Rate-limit a bad provider completion; do not commit its impossible

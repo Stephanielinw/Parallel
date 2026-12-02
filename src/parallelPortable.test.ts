@@ -597,7 +597,8 @@ test('Parallel v0.5 Daily Mode message bundling (preserving scheduled dueAt & ti
   assert.equal(msg1.queue.hotChat, false);
   assert.equal(msg1.queue.count, 1);
   const firstDueAt = msg1.queue.dueAt;
-  assert.ok(firstDueAt > Date.now() + 5 * 60 * 1000, 'Daily Mode schedules reply several minutes in the future');
+  assert.ok(msg1.queue.delayMinutes >= 5 && msg1.queue.delayMinutes <= 35, 'Unknown activity uses a 5–35 minute daily fallback, not hot chat');
+  assert.ok(firstDueAt >= Date.now() + 4 * 60 * 1000, 'Daily reply is scheduled for the future');
 
   // 2. Sending a second message in Daily Mode bundles into the same batch WITHOUT postponing dueAt
   const msg2 = await engine.request('/message', {
