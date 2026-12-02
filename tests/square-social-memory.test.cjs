@@ -107,6 +107,17 @@ function boot(){const window={};vm.runInNewContext(src,{window,indexedDB,localSt
  const grounding=src.slice(src.indexOf('  const squareSceneKey='),src.indexOf('  function squarePrepare('));
  const check=new Function(`const squareScene=()=>({meeting:true,meeting_id:'m',location:'咖啡馆',activity:'喝咖啡',scene:'',planned:false,unconfirmed:false,latest_turn:'a'});const squareText=(x,n)=>String(x||'').slice(0,n);const squareNormalizePhotos=()=>[];const identityNorm=x=>String(x||'');const isPendingMeetingPlace=()=>false;const parseMeetingSceneTurn=JSON.parse;const resolveMeetingSceneTurnLocation=(p,c,t)=>({location:t.location});`+grounding+`return (action,primary)=>squareGroundedAction({}, {},{sceneKey:squareSceneKey(squareScene()),primaryMeeting:true},action,primary);`)();
  const primary=JSON.stringify({structured:true,location:'海边步道',activity:'散步'});
+ const timeGuard=new Function(grounding+'return squareTemporalConflict;')();
+ assert(timeGuard('刚出门晨跑。',{hour:21},true),'evening cannot be current morning run');
+ assert(!timeGuard('今天早上晨跑的时候拍的。',{hour:21},true),'explicit retrospective allowed');
+ assert(!timeGuard('明天打算晨跑。',{hour:21},true),'future plan allowed');
+ assert(!timeGuard('刚出门晨跑。',{hour:7},true),'morning run at seven allowed');
+ assert(!timeGuard('刚结束夜跑。',{hour:21},true),'night run in evening allowed');
+ const activityGuard=new Function(grounding+'return squareActivityConflict;')();
+ assert(activityGuard('我现在正在跑步。',{location:'家里',activity:'读书',scene:'坐在沙发上'}));
+ assert(!activityGuard('上次跑步真舒服。',{location:'家里',activity:'读书',scene:'坐在沙发上'}));
+ assert(calls[0].messages.some(m=>String(m.content).includes('UTC')&&String(m.content).includes('原作关系是初始基准')),'local clock and canon contract on wire');
+ assert(calls[1].messages.some(m=>String(m.content).includes('author_identity')&&String(m.content).includes('published_at')),'public peer identities and timestamps on wire');
  assert(check({type:'post',text:'出来走走。',context:{mode:'meeting',location:'海边步道'}},primary));
  assert(!check({type:'post',text:'还在喝咖啡。',context:{mode:'meeting',location:'咖啡馆'}},primary));
  console.log('Square: same-request social memories, photo posts and full backup, scene authority and Profile isolation passed.');

@@ -768,6 +768,7 @@
       characterName:c.name,
       current,
       unlockedSlots:unlocked.slice().reverse(),
+      socialEvents:squareDailyEvents(p,c,selDate).filter(e=>Date.parse(e.at)<=Date.now()).slice(-30).reverse(),
       totalSlots:rec.slots.length,
       totalSlotsCount:rec.slots.length,
       lockedCount,
@@ -808,7 +809,8 @@
     const messages=messagesOf(p.id,c.id).filter(m=>m.created_at&&localDateStr(m.created_at)===dateStr&&
       m.engine!=='recalled'&&!m.recalled&&(!Number.isFinite(created)||Date.parse(m.created_at)>=created));
     const ownLife=all.filter(s=>s?.source==='life_simulation'&&s.is_simulated===true&&!s.is_planned&&!s.is_unconfirmed&&s.simulation_receipt);
-    return {actual,projected:projected.filter(s=>!ownLife.includes(s)),meetingRecords,messages,ownLife};
+    const socialEvents=squareDailyEvents(p,c,dateStr).filter(e=>!Number.isFinite(created)||Date.parse(e.at)>=created);
+    return {actual,projected:projected.filter(s=>!ownLife.includes(s)),meetingRecords,messages,ownLife,socialEvents};
   };
   const diaryRows=slots=>slots.map(s=>String(s.start||'')+'-'+String(s.end||'')+
     ' 【'+String(s.location||'地点未知')+'】'+String(s.activity||'')+
@@ -837,6 +839,7 @@
     }else{
       paras.push('今天留给自己的时间也很重要。工作、休息和生活都应按实际情况调整；没有记录的部分暂且不下结论。');
     }
+    if(evidence.socialEvents.length)paras.push('今天在广场有真实记录的公开互动：'+evidence.socialEvents.slice(-3).map(e=>e.summary).join('；')+'。动态中提及的线下事件并不因此得到确认。');
     if(dayMeetings.length||actual.some(s=>s.source==='meeting')){
       const mLoc=dayMeetings[0]?.location||actual.find(s=>s.source==='meeting')?.location||'约定的地方';
       title='《在'+mLoc+'相见的一天》';
@@ -855,7 +858,7 @@
       intimacy_stage:intimacy.stage,intimacyStage:intimacy.stage,
       intimacy_label:intimacy.label,intimacy_score:intimacy.score,
       content:paras.join('\n\n'),
-      footprints:actual.slice(0,4).map(s=>s.start+' '+s.location+'（'+s.activity+'）'),
+      footprints:[...actual.slice(0,4).map(s=>s.start+' '+s.location+'（'+s.activity+'）'),...evidence.socialEvents.slice(-4).map(e=>fmtHHMM(e.at)+' 广场 · '+e.summary.slice(0,80))],
       sourceLocations:actual.slice(0,4).map(s=>s.location),
       engine:'demo',created_at:stamp()
     };
@@ -874,7 +877,7 @@
     const userMessage=e.messages.some(m=>m.sender==='user'&&(!r.diary_created_at||Date.parse(m.created_at)>=Date.parse(r.diary_created_at)));
     const connectedCall=messagesOf(p.id,c.id).some(m=>{const call=m.call_record;if(!call?.connected_at||m.recalled||m.engine==='recalled')return false;const start=Date.parse(call.connected_at),end=Date.parse(call.ended_at||'')||now;return Number.isFinite(start)&&start<=end&&localDateStr(start)<=dateStr&&localDateStr(end)>=dateStr&&(!r.diary_created_at||start>=Date.parse(r.diary_created_at));});
     if(userMessage||connectedCall||e.meetingRecords.some(m=>(m.entries||[]).some(row=>row.sender==='user'&&localDateStr(row.created_at||m.started_at)===dateStr)))return true;
-    return diaryMode(r)==='daily'&&Boolean(r.diary_mode_since)&&dateStr>=r.diary_mode_since&&e.ownLife.length>0;
+    return diaryMode(r)==='daily'&&Boolean(r.diary_mode_since)&&dateStr>=r.diary_mode_since&&(e.ownLife.length>0||e.socialEvents.length>0);
   }
   async function ensureLiveDiary(p,c,dStr){
     const r=relation(p.id,c.id),key=pairKey(p.id,c.id);
@@ -895,6 +898,7 @@
       const slotsTxt=diaryRows(evidence.actual)||'未取得可确认的现场地点记录';
       const planTxt=diaryRows(evidence.projected)||'无';
       const ownLifeTxt=diaryRows(evidence.ownLife)||'无';
+      const socialTxt=evidence.socialEvents.map(e=>chatClockLabel(e.at)+' '+e.summary).join('\n')||'无';
       const meetingTxt=evidence.meetingRecords.map(m=>{
         const turns=(m.entries||[]).filter(e=>e.sender==='user'||e.sender==='ai').slice(-4);
         return '已发生的见面 '+String(m.started_at||'')+' 至 '+String(m.ended_at||m.finished_at||'')+'，最后确认地点：'+String(m.location||'未知')+'；末尾原文：'+turns.map(e=>(e.sender==='user'?p.name:c.name)+'：'+String(e.text||'').replace(/\s+/g,' ').slice(0,180)).join(' / ');
@@ -910,7 +914,7 @@
    - 只有当阶段为 deep_love（爱到不行了）时，才会在记录日常之余流露出对 ${p.name} 浓烈的爱意与反复回味。
 3. 严禁使用任何 emoji 表情符号！文风必须符合 ${c.name} 的性格（第一人称“我”，分 3 个自然段，段与段之间用 \\n\\n 分隔）。
 4. 只输出 JSON 对象，格式为：{"title":"《...》","weather":"纯文字天气（如：夜风微凉）","mood":"纯文字心情（如：平静专注）","content":"第一人称日记正文（3段）"}`;
-      const out=await llm([{role:'system',content:sys},{role:'user',content:`【${dStr} 已确认的现场足迹（可以作为事实）】：\n${slotsTxt}\n\n【已发生的线下见面与末尾原文】：\n${meetingTxt}\n\n【${dStr} 已执行并保存的角色独立生活模拟（角色私人生活，不能据此断言用户参与或目击）】：\n${ownLifeTxt}\n\n【${dStr} 计划与模型推演（未证实发生，禁止倒填为事实）】：\n${planTxt}\n\n【${dStr} 与 ${p.name} 的真实消息（消息中的主张或未来计划不自动成为客观事实）】：\n${chatTxt}\n\n请严格区分已发生事实与推测，生成该日日记 JSON。`}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:dStr,background:true});
+      const out=await llm([{role:'system',content:sys},{role:'user',content:`【${dStr} 已确认的现场足迹（可以作为事实）】：\n${slotsTxt}\n\n【已发生的线下见面与末尾原文】：\n${meetingTxt}\n\n【${dStr} 已执行并保存的角色独立生活模拟（角色私人生活，不能据此断言用户参与或目击）】：\n${ownLifeTxt}\n\n【${dStr} 本人已发生的广场公开互动（只证明发布、评论或点赞；内容不是线下事实）】：\n${socialTxt}\n\n【${dStr} 计划与模型推演（未证实发生，禁止倒填为事实）】：\n${planTxt}\n\n【${dStr} 与 ${p.name} 的真实消息（消息中的主张或未来计划不自动成为客观事实）】：\n${chatTxt}\n\n请严格区分已发生事实与推测，生成该日日记 JSON。`}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:dStr,background:true});
       const parsed=JSON.parse(out);
       if(!valid()){attempt.status='invalidated';save();return null;}
       if(parsed&&parsed.content&&String(parsed.content).trim().length>=30){
