@@ -795,7 +795,8 @@ html[data-parallel-theme="night"]{
 :where(html[data-parallel-theme="night"]) ::-webkit-scrollbar-thumb{background:#233650;border:1.5px solid #40536d}
 :where(html[data-parallel-theme="night"]) ::selection{background:#233650;color:#ef9ca9}
 :where(html[data-parallel-theme="night"]) .backdrop{background-color:#121d30;background-image:radial-gradient(#202f46 1.35px,transparent 1.35px)}
-:where(html[data-parallel-theme="night"]) .glass{border:2px solid var(--night-edge)}
+/* Retint existing glass frames without restoring the mobile main-panel border. */
+:where(html[data-parallel-theme="night"]) .glass{border-color:var(--night-edge)}
 :where(html[data-parallel-theme="night"]) .sidebar{background:#1b2b43}
 :where(html[data-parallel-theme="night"]) .brand-logo{background:#1b2b43;border:2px solid var(--night-edge);box-shadow:3px 3px 0 var(--night-shadow)}
 :where(html[data-parallel-theme="night"]) .sidebar-label,:where(html[data-parallel-theme="night"]) .overline{color:#a9b6ce}
@@ -1101,12 +1102,11 @@ html[data-parallel-theme="night"]{
 @media(prefers-reduced-motion:reduce){
 :where(html[data-parallel-theme="night"]) .meeting-finalize-spinner{border-color:#a15c76}
 }
-:where(html[data-parallel-theme="night"]) .sq-post,:where(html[data-parallel-theme="night"]) .sq-composer,:where(html[data-parallel-theme="night"]) .sq-empty{border:1px solid #40536d;background:#1b2b43}
+:where(html[data-parallel-theme="night"]) .sq-composer,:where(html[data-parallel-theme="night"]) .sq-empty{border:1px solid #40536d;background:#1b2b43}
 :where(html[data-parallel-theme="night"]) .sq-composer{background:#1b2b43;border:2px solid var(--night-edge)}
 :where(html[data-parallel-theme="night"]) .sq-post-author small,:where(html[data-parallel-theme="night"]) .sq-comment small,:where(html[data-parallel-theme="night"]) .sq-notice small{color:#a9b6ce}
 :where(html[data-parallel-theme="night"]) .sq-like.is-liked{color:#ef9ca9}
 :where(html[data-parallel-theme="night"]) .sq-likers{color:#a9b6ce}
-:where(html[data-parallel-theme="night"]) .sq-comments{background:#1b2b43}
 :where(html[data-parallel-theme="night"]) .sq-reply{color:#ef9ca9}
 :where(html[data-parallel-theme="night"]) .sq-composer textarea,:where(html[data-parallel-theme="night"]) #sq-comment-text{border:1px solid #40536d;background:#1b2b43}
 :where(html[data-parallel-theme="night"]) .sq-empty{color:#a9b6ce}
@@ -1120,7 +1120,7 @@ html[data-parallel-theme="night"]{
 :where(html[data-parallel-theme="night"]) .sq-notice-entry.has-unread{background:#1b2b43}
 :where(html[data-parallel-theme="night"]) .sq-post{border-bottom:1px solid #40536d}
 :where(html[data-parallel-theme="night"]) .sq-meta>small{color:#a9b6ce}
-:where(html[data-parallel-theme="night"]) .sq-interactions{background:#1b2b43}
+:where(html[data-parallel-theme="night"]) .sq-interactions{background:var(--night-raised)}
 :where(html[data-parallel-theme="night"]) .sq-likers{color:#ef9ca9}
 :where(html[data-parallel-theme="night"]) .sq-likers+.sq-comments{border-top:1px solid #40536d}
 :where(html[data-parallel-theme="night"]) .sq-comment .sq-name,:where(html[data-parallel-theme="night"]) .sq-likers .sq-name{color:#ef9ca9}
@@ -1152,7 +1152,6 @@ html[data-parallel-theme="night"]{
 :where(html[data-parallel-theme="night"]) .video-call-visual{background:#1b2b43;color:#d9dfed}
 :where(html[data-parallel-theme="night"]) .video-call-visual span{color:#ef9ca9}
 /* Deliberate exceptions: the old ink token served both text and outlines. */
-:where(html[data-parallel-theme="night"]) .glass{border-color:var(--night-edge)}
 :where(html[data-parallel-theme="night"]) .bubble{background:#21334e;border-color:#40536d;box-shadow:2px 2px 0 #0a1120}
 :where(html[data-parallel-theme="night"]) .bubble-row.mine .bubble{background:#392e4d;border-color:#66547d;box-shadow:2px 2px 0 #0a1120}
 :where(html[data-parallel-theme="night"]) .chat-view.meeting-mode .bubble{background:#21334e}
