@@ -878,7 +878,7 @@
   }
   async function ensureLiveDiary(p,c,dStr){
     const r=relation(p.id,c.id),key=pairKey(p.id,c.id);
-    if(pub().mode!=='live'||!diaryDateEligible(p,c,dStr))return null;
+    if(pub().mode!=='live'||!diaryDateEligible(p,c,dStr)||!archiveStoredCurrent())return null;
     db.diaries||={};const diaryStore=db.diaries[key]||={byDate:{}};
     diaryStore.byDate||={};diaryStore.attempts||={};
     if(diaryStore.byDate[dStr]||diaryStore.attempts[dStr])return diaryStore.byDate[dStr]||null;
@@ -887,7 +887,7 @@
     const entry=buildDefaultDiary(p,c,dStr,survRec);
     const attempt=diaryStore.attempts[dStr]={status:'sent',at:stamp()};
     save();await mainFlush();
-    const valid=()=>db.diaries?.[key]===diaryStore&&relation(p.id,c.id)===r&&freezeEpoch(p.id,c.id)===revision&&diaryDateEligible(p,c,dStr)&&!diaryStore.byDate[dStr]&&JSON.stringify(diarySourceEvidence(p,c,dStr,db.surveillance?.[key]?.byDate?.[dStr]))===snapshot;
+    const valid=()=>archiveStoredCurrent()&&db.diaries?.[key]===diaryStore&&relation(p.id,c.id)===r&&freezeEpoch(p.id,c.id)===revision&&diaryDateEligible(p,c,dStr)&&!diaryStore.byDate[dStr]&&JSON.stringify(diarySourceEvidence(p,c,dStr,db.surveillance?.[key]?.byDate?.[dStr]))===snapshot;
     if(!valid()){attempt.status='invalidated';save();return null;}
     try{
       const intimacy=computeIntimacyInfo(p,c);

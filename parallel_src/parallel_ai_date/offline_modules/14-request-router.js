@@ -577,19 +577,27 @@
       }
       case '/diary-tick':{
         if(data.allow!==true||pub().mode!=='live')return {generated:false};
-        const p=getP(data.profileId),today=localDateStr();
-        for(const r of Object.values(db.relations)){
-          if(r.profile_id!==p.id||r.status!=='matched'||r.mode!=='chat'||currentVoiceCall(p.id,r.character_id))continue;
-          const c=byId.get(r.character_id);if(!c)continue;
-          const q=queueInfo(p.id,c.id);if(q.count||q.status==='inflight'||q.paused)continue;
-          for(let age=1;age<=7;age++){
-            const day=offsetDateStr(today,-age),store=db.diaries?.[pairKey(p.id,c.id)];
-            if(store?.byDate?.[day]||store?.attempts?.[day]||!diaryDateEligible(p,c,day))continue;
-            const entry=await ensureLiveDiary(p,c,day);
-            return {generated:Boolean(entry),characterId:c.id,date:day};
+        const current=getP(data.profileId),today=localDateStr();
+        // Share the existing cross-tab archive lease; only one paid archive/diary
+        // task can be claimed at a time, even when several profiles are eligible.
+        const result=await withArchiveLease(async()=>{
+          if(!archiveStoredCurrent()||archiveChatBusy())return {generated:false};
+          for(const p of [current,...db.profiles.filter(x=>x.id!==current.id)]){
+            for(const r of Object.values(db.relations)){
+              if(r.profile_id!==p.id||r.status!=='matched'||r.mode!=='chat'||currentVoiceCall(p.id,r.character_id))continue;
+              const c=byId.get(r.character_id);if(!c)continue;
+              const q=queueInfo(p.id,c.id);if(q.count||q.status==='inflight'||q.paused)continue;
+              for(let age=1;age<=7;age++){
+                const day=offsetDateStr(today,-age),store=db.diaries?.[pairKey(p.id,c.id)];
+                if(store?.byDate?.[day]||store?.attempts?.[day]||!diaryDateEligible(p,c,day))continue;
+                const entry=await ensureLiveDiary(p,c,day);
+                return {generated:Boolean(entry),profileId:p.id,characterId:c.id,date:day};
+              }
+            }
           }
-        }
-        return {generated:false};
+          return {generated:false};
+        });
+        return result?.generated===true?result:{generated:false};
       }
       case '/diary-mode':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
