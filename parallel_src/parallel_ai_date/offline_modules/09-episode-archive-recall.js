@@ -207,7 +207,7 @@
   const retrieveRelevantMemories=(pid,cid,queryText='',excludeMsgIds=new Set(),limit=4,maxChars=1200,asOf=0,discardedIds=null,activeMeetingId='')=>{
     const generatedTypes=new Set(['meeting_summary','episode-summary','daily-summary']);
     const sourceEvidenceValid=item=>{
-      if(item.source_type==='square')return squareMemoryVisible(item);
+      if(item.source_type==='square')return !item.disputed&&squareMemoryVisible(item)&&Number.isFinite(Date.parse(item.event_at))&&Date.parse(item.event_at)<=(asOf||Date.now());
       if(!generatedTypes.has(item.source_type))return true;
       const ids=item.raw_msg_ids||[];
       // A generated summary without extant primary-source messages is only a
@@ -236,6 +236,7 @@
     }
     const qTerms=new Set(extractQueryTerms(queryText));
     const asksPast=['昨天','上次','之前','以前','记得','那天','第一次','上次见','聊过','说过','晒太阳','去过'].some(w=>String(queryText).includes(w));
+    const asksSquare=/(?:广场|朋友圈|动态|发帖|帖子|点赞|评论|social feed|social post|\bposts?\b|\bcomments?\b|\blikes?\b)/i.test(String(queryText));
     const scored=[];
     for(const item of allItems){
       if(blockedMemoryIds.has(item.id)||blockedMemoryIds.has(item.clarifies_id))continue;
@@ -252,7 +253,9 @@
       else if(item.source_type==='meeting_summary'||item.source_type==='milestone')score=overlapScore+(asksPast?5.5:2.0);
       else if(['daily-summary','episode-summary'].includes(item.source_type))score=overlapScore+(asksPast?6:1);
       else score=overlapScore+item.importance*1.1+(item.unresolved?2.5:0);
-      if(overlapScore===0&&item.source_type!=='correction'&&!item.unresolved&&!(asksPast&&['daily-summary','episode-summary','milestone','meeting_summary'].includes(item.source_type)))continue;
+      // Explicit social questions may recall older owned square memories even when the wording differs.
+      if(item.source_type==='square'&&asksSquare)score+=8;
+      if(overlapScore===0&&item.source_type!=='correction'&&!item.unresolved&&!(item.source_type==='square'&&asksSquare)&&!(asksPast&&['daily-summary','episode-summary','milestone','meeting_summary'].includes(item.source_type)))continue;
       scored.push({score,overlapScore,item});
     }
     scored.sort((a,b)=>b.score-a.score||b.item.event_at.localeCompare(a.item.event_at));
@@ -294,6 +297,7 @@
       if(entry.correction_note)line+=` -> [最新澄清] ${entry.correction_note}`;
       return line;
     }
+    if(entry.source_type==='square')return '- '+chatClockLabel(entry.event_at)+' [本人广场公开互动·可选背景] '+entry.summary+'（线上记录，不证明线下事实。）';
     let line=`- ${datePart} ${modeTag} ${entry.summary}`;
     if(entry.disputed_original)line+=`（针对旧说法「${entry.disputed_original.slice(0,80)}」的更正）`;
     if(entry.raw_excerpt)line+=`（原文片段：${entry.raw_excerpt}）`;

@@ -96,7 +96,7 @@
     const p=db.profiles.find(x=>x.id===m.profile_id);
     if(!p||!squareParticipant(p,m.owner_id))return false;
     const a=squareWorld(p.id).actions.find(x=>'square:'+x.id===m.source_key);
-    return !!a&&squareVisibleAction(p,a);
+    return !!a&&(a.actor_id===m.owner_id||a.target_id===m.owner_id||a.post_author_id===m.owner_id)&&squareVisibleAction(p,a);
   }
   function squareActor(p,id){
     if(id===SQUARE_USER)return {id,name:p.name,avatar:p.avatar||'',bio:p.bio||'',source:p.canon_identity?.source||'',version:p.canon_identity?.version||'',age:p.age,matched:false,user:true};
@@ -165,15 +165,13 @@
     try{save();}catch(e){world.posts=previousPosts;world.actions=previousActions;db.episodicMemories=previousMemories;if(priorWorld===undefined)delete p.world_anomalies;else p.world_anomalies=priorWorld;throw e;}
     return action;
   }
-  function squareRecentContext(p,c,limit=8,asOf=0){
-    const w=squareWorld(p.id);
-    const rows=w.actions.filter(a=>squareVisibleAction(p,a)&&(!asOf||Date.parse(a.at)<=asOf)&&(a.actor_id===c.id||a.target_id===c.id||a.post_author_id===c.id)&&
-      db.episodicMemories.some(m=>m.profile_id===p.id&&m.owner_id===c.id&&m.source_key==='square:'+a.id&&!m.disputed)).slice(-limit);
+  const squareConversationGuidance='广场记忆是普通生活背景，不是本轮行为任务。优先回应对方现在的话题；只有话题自然相关、本人确实参与过的互动值得分享，或本人真想提起时，才可自然延续；无关时完全不提，不需要解释为什么不提。主动联系也可以自然想到这些互动，但不增加联系次数，不必把它当成理由。已经在现有聊天中谈过的事情不要无故重复；对方主动询问时可以正常回忆，证据不足就诚实保留不确定性。绝不能假装看过没有本人参与记录的帖子。公开发帖、点赞和评论只证明线上行为，不能证明线下经历、私下关系或对方看到过某条动态。';
+  function squareRecentContext(p,c,limit=8,asOf=0,excludeKeys=new Set()){
+    const cutoff=asOf||Date.now();
+    const memories=new Map(db.episodicMemories.filter(m=>m.profile_id===p.id&&m.owner_id===c.id&&m.source_type==='square'&&!m.disputed&&!m.isolated_error&&!m.archive_stale&&!excludeKeys.has(m.source_key)&&Number.isFinite(Date.parse(m.event_at))&&Date.parse(m.event_at)<=cutoff).map(m=>[m.source_key,m]));
+    const rows=squareWorld(p.id).actions.filter(a=>Number.isFinite(Date.parse(a.at))&&Date.parse(a.at)<=cutoff&&squareVisibleAction(p,a)&&(a.actor_id===c.id||a.target_id===c.id||a.post_author_id===c.id)&&memories.has('square:'+a.id)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).slice(-limit);
     if(!rows.length)return '';
-    return '\n【广场公开互动 · 已发生的本人记忆】\n'+rows.map(a=>{
-      const m=db.episodicMemories.find(x=>x.profile_id===p.id&&x.owner_id===c.id&&x.source_key==='square:'+a.id);
-      return '['+a.at+'] '+m.summary;
-    }).join('\n')+'\n仅这些公开互动确实发生过；帖子中的主张不是已验证的线下事实。不要从公开点赞推断恋爱关系。';
+    return '\n【广场公开互动 · 已发生的本人记忆（可选背景）】\n'+rows.map(a=>'['+chatClockLabel(a.at)+'] '+memories.get('square:'+a.id).summary).join('\n')+'\n'+squareConversationGuidance;
   }
   function squareScope(options){
     if(options.profile?.id)return db.profiles.find(p=>p.id===options.profile.id)||null;

@@ -36,6 +36,10 @@ function boot(){const window={};vm.runInNewContext(src,{window,indexedDB,localSt
  const pack=JSON.parse(app.exportData()).data;
  assert(pack.episodicMemories.filter(m=>m.source_type==='square'&&m.owner_id===cid).length>=4,'actor/recipient memory persisted');
  assert(JSON.stringify(app.buildPromptPreview(p.id,cid,'chat')).includes('我也喜欢咖啡'),'chat knows public memory');
+ const ordinary=app.buildPromptPreview(p.id,cid,'chat',{latestText:'今天忙什么呢？'})[0].content;
+ assert(ordinary.includes('优先回应对方现在的话题')&&ordinary.includes('无关时完全不提')&&ordinary.includes('不要无故重复'),'social context is optional, not a speech quota');
+ const proactive=app.buildPromptPreview(p.id,cid,'chat',{entry_point:'chat_proactive'})[0].content;
+ assert(proactive.includes('主动联系也可以自然想到这些互动')&&proactive.includes('不增加联系次数'),'same shared memory policy applies to proactive calls');
  const p2=(await app.request('/profile',{name:'Other',age:26,gender:'male'})).profile;
  assert.equal((await app.request('/square',{profileId:p2.id})).posts.length,0);
  // A generated deck (including built-ins with completed bios) is not an encounter.
@@ -143,6 +147,18 @@ function boot(){const window={};vm.runInNewContext(src,{window,indexedDB,localSt
  answer=JSON.stringify({matches:[],__parallel_square:{type:'none'}});
  await app.request('/identify',{name:'Unknown'});
  assert.equal((await app.request('/square',{profileId:evening.id})).posts.length,1,'optional silence does not create a post');
+ // Push a real older comment outside recent background; explicit recall must find it.
+ const eveningPost=(await app.request('/square',{profileId:evening.id})).posts[0];
+ const requestCount=calls.length;
+ await app.request('/square-action',{profileId:evening.id,type:'comment',post_id:eveningPost.id,text:'紫藤书店的绝版地图'});
+ for(let i=0;i<10;i++){clockOverride+=60000;await app.request('/square-action',{profileId:evening.id,type:'comment',post_id:eveningPost.id,text:'今天的普通问候 '+i});}
+ const generic=app.buildPromptPreview(evening.id,cid,'chat',{latestText:'晚安'})[0].content;
+ assert(!generic.includes('紫藤书店的绝版地图'),'unrelated old event not forced into ordinary chat');
+ const explicit=app.buildPromptPreview(evening.id,cid,'chat',{latestText:'还记得我之前在广场评论的紫藤书店绝版地图吗？'})[0].content;
+ assert(explicit.includes('紫藤书店的绝版地图')&&explicit.includes('本人广场公开互动·可选背景'),'older relevant square event recalled from main memory');
+ const isolated=app.buildPromptPreview(p2.id,cid,'chat',{latestText:'广场上紫藤书店的地图'})[0].content;
+ assert(!isolated.includes('紫藤书店的绝版地图'),'explicit recall never crosses profiles');
+ assert.equal(calls.length,requestCount,'ordinary background and old memory lookup do not add model requests');
  clockOverride=null;
- console.log('Square: same-request social memories, canon identity, local clock, photo posts, footprints, backup, scene authority and Profile isolation passed.');
+ console.log('Square: same-request social memories, optional chat recall, proactive guidance, canon identity, local clock, photo posts, footprints, backup, scene authority and Profile isolation passed.');
 })().catch(e=>{console.error(e);process.exitCode=1});

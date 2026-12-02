@@ -1759,7 +1759,7 @@
     const p=db.profiles.find(x=>x.id===m.profile_id);
     if(!p||!squareParticipant(p,m.owner_id))return false;
     const a=squareWorld(p.id).actions.find(x=>'square:'+x.id===m.source_key);
-    return !!a&&squareVisibleAction(p,a);
+    return !!a&&(a.actor_id===m.owner_id||a.target_id===m.owner_id||a.post_author_id===m.owner_id)&&squareVisibleAction(p,a);
   }
   function squareActor(p,id){
     if(id===SQUARE_USER)return {id,name:p.name,avatar:p.avatar||'',bio:p.bio||'',source:p.canon_identity?.source||'',version:p.canon_identity?.version||'',age:p.age,matched:false,user:true};
@@ -1828,15 +1828,13 @@
     try{save();}catch(e){world.posts=previousPosts;world.actions=previousActions;db.episodicMemories=previousMemories;if(priorWorld===undefined)delete p.world_anomalies;else p.world_anomalies=priorWorld;throw e;}
     return action;
   }
-  function squareRecentContext(p,c,limit=8,asOf=0){
-    const w=squareWorld(p.id);
-    const rows=w.actions.filter(a=>squareVisibleAction(p,a)&&(!asOf||Date.parse(a.at)<=asOf)&&(a.actor_id===c.id||a.target_id===c.id||a.post_author_id===c.id)&&
-      db.episodicMemories.some(m=>m.profile_id===p.id&&m.owner_id===c.id&&m.source_key==='square:'+a.id&&!m.disputed)).slice(-limit);
+  const squareConversationGuidance='广场记忆是普通生活背景，不是本轮行为任务。优先回应对方现在的话题；只有话题自然相关、本人确实参与过的互动值得分享，或本人真想提起时，才可自然延续；无关时完全不提，不需要解释为什么不提。主动联系也可以自然想到这些互动，但不增加联系次数，不必把它当成理由。已经在现有聊天中谈过的事情不要无故重复；对方主动询问时可以正常回忆，证据不足就诚实保留不确定性。绝不能假装看过没有本人参与记录的帖子。公开发帖、点赞和评论只证明线上行为，不能证明线下经历、私下关系或对方看到过某条动态。';
+  function squareRecentContext(p,c,limit=8,asOf=0,excludeKeys=new Set()){
+    const cutoff=asOf||Date.now();
+    const memories=new Map(db.episodicMemories.filter(m=>m.profile_id===p.id&&m.owner_id===c.id&&m.source_type==='square'&&!m.disputed&&!m.isolated_error&&!m.archive_stale&&!excludeKeys.has(m.source_key)&&Number.isFinite(Date.parse(m.event_at))&&Date.parse(m.event_at)<=cutoff).map(m=>[m.source_key,m]));
+    const rows=squareWorld(p.id).actions.filter(a=>Number.isFinite(Date.parse(a.at))&&Date.parse(a.at)<=cutoff&&squareVisibleAction(p,a)&&(a.actor_id===c.id||a.target_id===c.id||a.post_author_id===c.id)&&memories.has('square:'+a.id)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).slice(-limit);
     if(!rows.length)return '';
-    return '\n【广场公开互动 · 已发生的本人记忆】\n'+rows.map(a=>{
-      const m=db.episodicMemories.find(x=>x.profile_id===p.id&&x.owner_id===c.id&&x.source_key==='square:'+a.id);
-      return '['+a.at+'] '+m.summary;
-    }).join('\n')+'\n仅这些公开互动确实发生过；帖子中的主张不是已验证的线下事实。不要从公开点赞推断恋爱关系。';
+    return '\n【广场公开互动 · 已发生的本人记忆（可选背景）】\n'+rows.map(a=>'['+chatClockLabel(a.at)+'] '+memories.get('square:'+a.id).summary).join('\n')+'\n'+squareConversationGuidance;
   }
   function squareScope(options){
     if(options.profile?.id)return db.profiles.find(p=>p.id===options.profile.id)||null;
@@ -3872,7 +3870,7 @@
   const retrieveRelevantMemories=(pid,cid,queryText='',excludeMsgIds=new Set(),limit=4,maxChars=1200,asOf=0,discardedIds=null,activeMeetingId='')=>{
     const generatedTypes=new Set(['meeting_summary','episode-summary','daily-summary']);
     const sourceEvidenceValid=item=>{
-      if(item.source_type==='square')return squareMemoryVisible(item);
+      if(item.source_type==='square')return !item.disputed&&squareMemoryVisible(item)&&Number.isFinite(Date.parse(item.event_at))&&Date.parse(item.event_at)<=(asOf||Date.now());
       if(!generatedTypes.has(item.source_type))return true;
       const ids=item.raw_msg_ids||[];
       // A generated summary without extant primary-source messages is only a
@@ -3901,6 +3899,7 @@
     }
     const qTerms=new Set(extractQueryTerms(queryText));
     const asksPast=['昨天','上次','之前','以前','记得','那天','第一次','上次见','聊过','说过','晒太阳','去过'].some(w=>String(queryText).includes(w));
+    const asksSquare=/(?:广场|朋友圈|动态|发帖|帖子|点赞|评论|social feed|social post|\bposts?\b|\bcomments?\b|\blikes?\b)/i.test(String(queryText));
     const scored=[];
     for(const item of allItems){
       if(blockedMemoryIds.has(item.id)||blockedMemoryIds.has(item.clarifies_id))continue;
@@ -3917,7 +3916,9 @@
       else if(item.source_type==='meeting_summary'||item.source_type==='milestone')score=overlapScore+(asksPast?5.5:2.0);
       else if(['daily-summary','episode-summary'].includes(item.source_type))score=overlapScore+(asksPast?6:1);
       else score=overlapScore+item.importance*1.1+(item.unresolved?2.5:0);
-      if(overlapScore===0&&item.source_type!=='correction'&&!item.unresolved&&!(asksPast&&['daily-summary','episode-summary','milestone','meeting_summary'].includes(item.source_type)))continue;
+      // Explicit social questions may recall older owned square memories even when the wording differs.
+      if(item.source_type==='square'&&asksSquare)score+=8;
+      if(overlapScore===0&&item.source_type!=='correction'&&!item.unresolved&&!(item.source_type==='square'&&asksSquare)&&!(asksPast&&['daily-summary','episode-summary','milestone','meeting_summary'].includes(item.source_type)))continue;
       scored.push({score,overlapScore,item});
     }
     scored.sort((a,b)=>b.score-a.score||b.item.event_at.localeCompare(a.item.event_at));
@@ -3959,6 +3960,7 @@
       if(entry.correction_note)line+=` -> [最新澄清] ${entry.correction_note}`;
       return line;
     }
+    if(entry.source_type==='square')return '- '+chatClockLabel(entry.event_at)+' [本人广场公开互动·可选背景] '+entry.summary+'（线上记录，不证明线下事实。）';
     let line=`- ${datePart} ${modeTag} ${entry.summary}`;
     if(entry.disputed_original)line+=`（针对旧说法「${entry.disputed_original.slice(0,80)}」的更正）`;
     if(entry.raw_excerpt)line+=`（原文片段：${entry.raw_excerpt}）`;
@@ -4752,7 +4754,9 @@
       sys+=`【第一层 · 身份记忆 (Identity Memory)】\n你的身份：${c.name}（原作：${c.source} · ${c.version}）。背景设定：${c.canon}\n当前聊天对象资料：${profileMeta}。（注：尊重对方最新自称和话题；理解其使用的语言，但不要因此改变自身原作语言。）`;
     }
     const userCanon=profileCanonContext(p);if(userCanon)sys+='\n'+userCanon;
-    sys+=squareRecentContext(p,c,8,options.simulatedAt||0);
+    const squareRecallKeys=new Set(recalled.filter(m=>m.source_type==='square').map(m=>m.source_key));
+    const squareBackground=squareRecentContext(p,c,4,options.simulatedAt||0,squareRecallKeys);
+    sys+=squareBackground||(squareRecallKeys.size?'\n'+squareConversationGuidance:'');
     sys+=`\n\n【第二层 · 关系记忆基线 (Relationship Memory)】\n${relSummary}`;
     if(mode==='chat'){
       if(relSummary.includes('再次重逢'))sys+='\n关系阶段提示：你们曾解除匹配后重新匹配，你清楚记得过往相处经历，不必装作初次认识。';
@@ -6040,7 +6044,7 @@
     if(curMode==='live'){
       try{
         const ms=prompt(p,c,'chat',[],{entry_point:'chat_proactive'});
-        const memHint=farewellPlan?'你刚刚突然收到一条符合原作身份的消息、电话或通知，因此即将在 '+chatClockLabel(Date.parse(farewellPlan.at))+' 起因自身事务暂时无法联系。用自然的1至2条消息提前说明原因、简单道别，仍给对方回应空间。不许编造共同经历、提及系统、分手、索取承诺或要求见面。':reconnecting?'你最近有自己的事务，未能联系对方。先自然交代自身原因，再简单问候。':unresolvedMem?`你翻看手机时，想起你们之前未聊完的话题或约定：「${unresolvedMem.summary}」。`:'你在自己的世界里刚忙完手头的事，或者偶然看到某样东西，突然想起了对方。';
+        const memHint=farewellPlan?'你刚刚突然收到一条符合原作身份的消息、电话或通知，因此即将在 '+chatClockLabel(Date.parse(farewellPlan.at))+' 起因自身事务暂时无法联系。用自然的1至2条消息提前说明原因、简单道别，仍给对方回应空间。不许编造共同经历、提及系统、分手、索取承诺或要求见面。':reconnecting?'你最近有自己的事务，未能联系对方。先自然交代自身原因，再简单问候。':unresolvedMem?`你翻看手机时，想起你们之前未聊完的话题或约定：「${unresolvedMem.summary}」。`:'你在自己的世界里想自然联系对方：可以是自身生活、偶然联想、确实参与过且值得分享的广场互动或任何符合当下的理由；不必提广场，不必重复之前聊过的话题，不编造刚做完的事情。';
         ms.push({role:'user',content:`【系统事件：角色主动发消息（${reason==='promise'?'记得约定与未完话题':'日常主动破冰'}）】当前手机本地时刻是 ${chatClockLabel(Date.now())}。距离你们上次联系已经过了一段时间，${p.name} 还没有发来新消息。${memHint}必须遵守当前钟点：凌晨绝不是上午或中午；不要推断对方已经醒来、已起床或睡到了中午。不要把旧约定当成已经发生的共同经历。请以完全符合 ${c.name} 原作性格与当前关系状态的方式，主动给 ${p.name} 发 1～2 条自然的手机消息（按系统规定的 JSON 气泡格式返回，不要写旁白，不要像客服问候）。`});
         txt=await llm(ms,{profile:p,character:c,mode:'chat',entry_point:'chat_proactive',background:isBackground});
         engine='live';
