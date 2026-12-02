@@ -1043,16 +1043,55 @@
       return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
     }catch{return ''}
   };
-  const computePersonaDelay=(c,msgText='')=>{
-    const txt=String(msgText||'');
-    if(/到了|在门口|出来|急|快回|见一面|你在哪|抬头|等你/.test(txt)){
-      return {delayMinutes:3,reason:'感知到你可能有急事或已在附近，很快拿起手机'};
-    }
-    let h=0;const seed=(c?.id||'')+new Date().toISOString().slice(0,13);
-    for(const ch of seed)h=(Math.imul(31,h)+ch.charCodeAt(0))|0;
-    const base=12+((h>>>0)%24); // 12 to 35 minutes
-    return {delayMinutes:base,reason:`日常模式 · ${c?.name||'对方'}正在忙手头的事，预计 ${fmtHHMM(Date.now()+base*60000)} 左右看手机并统一回复`};
+  // Pure local pacing. Only committed independent-life rows can impose an activity wait.
+  const paceActivityKind=text=>{
+    if(/睡觉|睡眠|熟睡|\bsleep\b|\basleep\b/i.test(text))return 'sleep';
+    if(/开会|会议|上课|手术|驾驶|开车|\bmeeting\b|\bclass\b|\bdriv(?:e|ing)\b|\btravel\b|途中/i.test(text))return 'occupied';
+    if(/工作|学习|办公|\bwork\b|\bstudy\b|\bpractice\b/i.test(text))return 'work';
+    if(/吃饭|购物|散步|\b(?:eat|walk|shop)\b/i.test(text))return 'errand';
+    if(/休息|空闲|阅读|咖啡|闲聊|\b(?:rest|read|drink|social)\b/i.test(text))return 'idle';
+    return 'unknown';
   };
+  function currentPaceActivity(pid,cid,at=Date.now()){
+    const day=localDateStr(at),minute=hhmmToMin(fmtHHMM(at));
+    const rows=db.surveillance?.[pairKey(pid,cid)]?.byDate?.[day]?.slots||[];
+    const slot=rows.filter(s=>s&&s.source==='life_simulation'&&s.is_simulated===true&&!s.is_planned&&!s.is_unconfirmed&&s.simulation_receipt&&
+      Number.isFinite(Date.parse(s.simulation_at))&&Date.parse(s.simulation_at)<=at&&
+      /^\d{2}:\d{2}$/.test(s.start||'')&&/^\d{2}:\d{2}$/.test(s.end||'')&&hhmmToMin(s.start)<=minute&&minute<hhmmToMin(s.end)).at(-1);
+    if(!slot)return {kind:'unknown',key:'unknown',until:0};
+    const kind=paceActivityKind([slot.status,slot.activity].join(' ')),d=new Date(at);
+    const end=hhmmToMin(slot.end);d.setHours(Math.floor(end/60),end%60,0,0);
+    return {kind,key:kind+':'+slot.id+':'+slot.end,until:d.getTime()};
+  }
+  const paceRange=(seed,min,max)=>{let h=0;for(const ch of seed)h=(Math.imul(31,h)+ch.charCodeAt(0))|0;return min+((h>>>0)%(max-min+1));};
+  const computePersonaDelay=(c,msgText='',p=null,at=Date.now(),activity=p?currentPaceActivity(p.id,c.id,at):{kind:'unknown',key:'unknown',until:0})=>{
+    const txt=String(msgText||''),urgent=/急事|紧急|快回|在门口|我到了|等你|urgent|emergency/i.test(txt);
+    const rows=p?messagesOf(p.id,c.id).filter(m=>m.mode==='chat'&&!m.recalled&&m.engine!=='recalled'&&!m.call_record&&Date.parse(m.created_at)<=at):[];
+    const lastUser=rows.filter(m=>m.sender==='user').at(-1),lastReply=rows.filter(m=>m.sender==='ai').at(-1);
+    const seed=(c?.id||'')+'|'+(lastUser?.id||txt+'|'+new Date(at).toISOString().slice(0,13))+'|'+activity.key;
+    let mins;
+    if(activity.kind==='sleep'||activity.kind==='occupied')mins=Math.max(1,Math.ceil((activity.until-at)/60000)+1);
+    else if(urgent)mins=paceRange(seed,1,3);
+    else if(activity.kind==='work')mins=paceRange(seed,20,90);
+    else if(activity.kind==='errand')mins=paceRange(seed,5,30);
+    else if(lastUser&&lastReply&&rows.slice(0,rows.lastIndexOf(lastReply)).some(m=>m.sender==='user')&&Date.parse(lastUser.created_at)>=Date.parse(lastReply.created_at)&&Date.parse(lastUser.created_at)-Date.parse(lastReply.created_at)<=180000)mins=paceRange(seed,1,3);
+    else if(activity.kind==='idle')mins=paceRange(seed,1,20);
+    else mins=paceRange(seed,5,35);
+    const label={idle:'空闲',work:'工作或学习',errand:'日常事务',sleep:'睡眠',occupied:'暂时不便看手机',unknown:'日常联系'}[activity.kind];
+    return {delayMinutes:mins,key:activity.key,reason:'日常模式 · '+label+' · 预计 '+fmtHHMM(at+mins*60000)+' 左右回复'};
+  };
+  function refreshQueuePace(p,c,q,at=Date.now()){
+    if(!q?.pending?.length||q.status==='inflight'||q.paused||q.blocked||q.userPaused||relation(p.id,c.id)?.hot_chat||q.paceMode==='hot')return false;
+    const activity=currentPaceActivity(p.id,c.id,at);
+    // Preserve legacy deadlines if there is no new trusted state; avoid rerolling on every timer.
+    if(q.paceActivityKey===activity.key||q.paceActivityKey===undefined&&activity.key==='unknown')return false;
+    const last=db.messages.find(m=>m.id===q.pending.at(-1)),sched=computePersonaDelay(c,last?.text||'',p,at,activity);
+    const released=/^(?:sleep|occupied|work):/.test(q.paceActivityKey||'')&&['idle','unknown'].includes(activity.kind);
+    const target=at+sched.delayMinutes*60000;
+    q.paceActivityKey=sched.key;q.delayMinutes=sched.delayMinutes;q.dueAt=released&&q.dueAt?Math.min(q.dueAt,target):target;
+    q.targetTimeLabel=fmtHHMM(q.dueAt);q.scheduleReason=sched.reason;return true;
+  }
+  const proactiveActivityAllows=(p,c,at=Date.now())=>!['work','occupied','sleep'].includes(currentPaceActivity(p.id,c.id,at).kind);
   const TASK_LABELS={
     chat:'手机聊天回复',
     chat_flush:'手机聊天回复',
@@ -1338,7 +1377,8 @@
     }else{
       q.paceMode='daily';
       if(wasEmpty||!q.dueAt||q.dueAt<=now){
-        const sched=computePersonaDelay(c,msgText);
+        const profile=db.profiles.find(p=>p.id===pid),sched=computePersonaDelay(c,msgText,profile,now);
+        q.paceActivityKey=sched.key;
         q.delayMinutes=sched.delayMinutes;
         q.dueAt=now+sched.delayMinutes*60000;
         q.targetTimeLabel=fmtHHMM(q.dueAt);
@@ -1379,6 +1419,7 @@
     if((q.userPaused||ts?.userPaused)&&!retryOpts.manualResume){
       return {reply:null,replies:[],queued:true,paused:true,queue:queueInfo(p.id,c.id),taskState:ts};
     }
+    if(!force&&refreshQueuePace(p,c,q))save();
     if(!force&&(q.paused||ts?.status==='paused'||q.blocked||Date.now()<q.dueAt)){
       return {reply:null,replies:[],queued:true,paused:Boolean(q.paused||ts?.status==='paused'),queue:queueInfo(p.id,c.id),taskState:ts};
     }
@@ -1588,6 +1629,7 @@
         if(!c||r?.frozen_at||r?.status!=='matched'||r.mode!=='chat'||!q?.pending?.length||q.status==='inflight'||ts?.status==='inflight'||q.userPaused||ts?.userPaused)continue;
         const failed=Boolean(q.paused||q.blocked||ts?.status==='paused');
         const recoverable=Boolean(ts?.interrupted||ts?.last_error);
+        if(!failed&&refreshQueuePace(p,c,q,openedAt))save();
         const due=Number(q.dueAt||q.scheduledDueAt||ts?.scheduled_due_at||0);
         if(failed&&!recoverable)continue;
         if(manual&&!failed)continue;
@@ -1605,9 +1647,11 @@
     for(const [k,q] of Object.entries(db.queue)){
       if(!k.startsWith(p.id+'|'))continue;
       const cid=k.slice(p.id.length+1),ts=getTaskState(p.id,cid,'chat');
-      if(!q||!q.pending?.length||q.status==='inflight'||q.paused||q.userPaused||ts?.userPaused||ts?.status==='paused'||ts?.status==='inflight'||q.blocked||!q.dueAt||q.dueAt>now)continue;
+      if(!q||!q.pending?.length||q.status==='inflight'||q.paused||q.userPaused||ts?.userPaused||ts?.status==='paused'||ts?.status==='inflight'||q.blocked||!q.dueAt)continue;
       const c=byId.get(cid),r=relation(p.id,cid);
       if(!c||!r||r.frozen_at||r.status!=='matched'||r.mode!=='chat')continue;
+      if(refreshQueuePace(p,c,q,now))save();
+      if(q.dueAt>now)continue;
       jobs.push({p,c,force:false});
     }
     return runQueueBatch(jobs,p.id,activeCid,null,1);
@@ -2779,14 +2823,17 @@
     Boolean(slot)&&!slot.is_planned&&!slot.is_unconfirmed&&
     (slot.source==='meeting'||slot.source==='chat_update');
   const diarySourceEvidence=(p,c,dateStr,survRec)=>{
-    const all=Array.isArray(survRec?.slots)?survRec.slots:[];
+    const created=Date.parse(relation(p.id,c.id)?.diary_created_at||'');
+    const floor=Number.isFinite(created)&&localDateStr(created)===dateStr?hhmmToMin(fmtHHMM(created)):0;
+    const all=(Array.isArray(survRec?.slots)?survRec.slots:[]).filter(s=>s&&hhmmToMin(s.start)>=floor);
     const actual=all.filter(isDiaryObservedSlot);
     const projected=all.filter(s=>s&&!isDiaryObservedSlot(s));
     const meetingRecords=(db.meetings||[]).filter(m=>m.profile_id===p.id&&m.character_id===c.id&&Array.isArray(m.entries)&&m.entries.some(e=>e.sender==='user')&&
       m.started_at&&(localDateStr(m.started_at)===dateStr||localDateStr(m.ended_at||m.finished_at||m.started_at)===dateStr));
     const messages=messagesOf(p.id,c.id).filter(m=>m.created_at&&localDateStr(m.created_at)===dateStr&&
-      m.engine!=='recalled'&&!m.recalled);
-    return {actual,projected,meetingRecords,messages};
+      m.engine!=='recalled'&&!m.recalled&&(!Number.isFinite(created)||Date.parse(m.created_at)>=created));
+    const ownLife=all.filter(s=>s?.source==='life_simulation'&&s.is_simulated===true&&!s.is_planned&&!s.is_unconfirmed&&s.simulation_receipt);
+    return {actual,projected:projected.filter(s=>!ownLife.includes(s)),meetingRecords,messages,ownLife};
   };
   const diaryRows=slots=>slots.map(s=>String(s.start||'')+'-'+String(s.end||'')+
     ' 【'+String(s.location||'地点未知')+'】'+String(s.activity||'')+
@@ -2838,52 +2885,46 @@
       engine:'demo',created_at:stamp()
     };
   };
-  const ensureDiariesUpToDate=(p,c)=>{
-    db.diaries ||= {};
-    const key=pairKey(p.id,c.id);
-    if(!db.diaries[key]||typeof db.diaries[key].byDate!=='object'){
-      db.diaries[key]={byDate:{}};
-    }
-    const diaryStore=db.diaries[key];
-    const survStore=getSurveillanceStore(p,c);
-    const today=localDateStr();
-    let newlyGenerated=[];
-    const pastDates=Object.keys(survStore.byDate).filter(d=>d<today).sort((a,b)=>a.localeCompare(b));
-    for(const dStr of pastDates){
-      if(!diaryStore.byDate[dStr]){
-        diaryStore.byDate[dStr]=buildDefaultDiary(p,c,dStr,survStore.byDate[dStr]);
-        newlyGenerated.push(dStr);
-      }
-    }
-    return {diaryStore,newlyGenerated};
-  };
-  async function ensureLiveDiary(p,c,targetDate='',forceRefresh=false){
-    if(characterFrozen(p.id,c.id))return null;
-    const {diaryStore}=ensureDiariesUpToDate(p,c);
-    const today=localDateStr();
-    const yesterday=offsetDateStr(today,-1);
-    const avail=Object.keys(diaryStore.byDate).sort((a,b)=>b.localeCompare(a));
-    const dStr=(targetDate&&/^\d{4}-\d{2}-\d{2}$/.test(targetDate)&&targetDate<today)?targetDate:(avail[0]||yesterday);
-    const survRec=getOrInitSurveillance(p,c,dStr);
-    if(!diaryStore.byDate[dStr]||(forceRefresh&&pub().mode!=='live')){
-      diaryStore.byDate[dStr]=buildDefaultDiary(p,c,dStr,survRec);
-    }
-    const entry=diaryStore.byDate[dStr];
-    delete entry._lastApiError;
-    // Existing diaries remain intact until explicit refresh; no surprise paid rewrite.
-    if(pub().mode!=='live')return entry;
-    if(entry.stale_after_recovery&&!forceRefresh)return entry;
-    if(entry.engine==='live'&&!forceRefresh)return entry;
+  // Reading archives never creates an entry or paid task.
+  const ensureDiariesUpToDate=(p,c)=>({diaryStore:db.diaries?.[pairKey(p.id,c.id)]||{byDate:{}},newlyGenerated:[]});
+  const diaryMode=r=>['active','daily','off'].includes(r?.diary_mode)?r.diary_mode:'active';
+  function diaryDateEligible(p,c,dateStr,now=Date.now()){
+    const r=relation(p.id,c.id),today=localDateStr(now);
+    if(!r||r.status!=='matched'||diaryMode(r)==='off'||characterFrozen(p.id,c.id)||!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)||dateStr>=today||
+       !Number.isFinite(Date.parse(dateStr+'T00:00:00Z'))||new Date(dateStr+'T00:00:00Z').toISOString().slice(0,10)!==dateStr)return false;
+    if(r.diary_created_at&&dateStr<localDateStr(r.diary_created_at))return false;
+    const gap=freezeReconnect(p.id,c.id);
+    if(gap?.from&&gap?.to&&dateStr>=localDateStr(gap.from)&&dateStr<=localDateStr(gap.to))return false;
+    const rec=db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[dateStr],e=diarySourceEvidence(p,c,dateStr,rec);
+    const userMessage=e.messages.some(m=>m.sender==='user'&&(!r.diary_created_at||Date.parse(m.created_at)>=Date.parse(r.diary_created_at)));
+    const connectedCall=messagesOf(p.id,c.id).some(m=>{const call=m.call_record;if(!call?.connected_at||m.recalled||m.engine==='recalled')return false;const start=Date.parse(call.connected_at),end=Date.parse(call.ended_at||'')||now;return Number.isFinite(start)&&start<=end&&localDateStr(start)<=dateStr&&localDateStr(end)>=dateStr&&(!r.diary_created_at||start>=Date.parse(r.diary_created_at));});
+    if(userMessage||connectedCall||e.meetingRecords.some(m=>(m.entries||[]).some(row=>row.sender==='user'&&localDateStr(row.created_at||m.started_at)===dateStr)))return true;
+    return diaryMode(r)==='daily'&&Boolean(r.diary_mode_since)&&dateStr>=r.diary_mode_since&&e.ownLife.length>0;
+  }
+  async function ensureLiveDiary(p,c,dStr){
+    const r=relation(p.id,c.id),key=pairKey(p.id,c.id);
+    if(pub().mode!=='live'||!diaryDateEligible(p,c,dStr)||!archiveStoredCurrent())return null;
+    db.diaries||={};const diaryStore=db.diaries[key]||={byDate:{}};
+    diaryStore.byDate||={};diaryStore.attempts||={};
+    if(diaryStore.byDate[dStr]||diaryStore.attempts[dStr])return diaryStore.byDate[dStr]||null;
+    const survRec=db.surveillance?.[key]?.byDate?.[dStr];
+    const snapshot=JSON.stringify(diarySourceEvidence(p,c,dStr,survRec)),revision=freezeEpoch(p.id,c.id);
+    const entry=buildDefaultDiary(p,c,dStr,survRec);
+    const attempt=diaryStore.attempts[dStr]={status:'sent',at:stamp()};
+    save();await mainFlush();
+    const valid=()=>archiveStoredCurrent()&&db.diaries?.[key]===diaryStore&&relation(p.id,c.id)===r&&freezeEpoch(p.id,c.id)===revision&&diaryDateEligible(p,c,dStr)&&!diaryStore.byDate[dStr]&&JSON.stringify(diarySourceEvidence(p,c,dStr,db.surveillance?.[key]?.byDate?.[dStr]))===snapshot;
+    if(!valid()){attempt.status='invalidated';save();return null;}
     try{
       const intimacy=computeIntimacyInfo(p,c);
       const evidence=diarySourceEvidence(p,c,dStr,survRec);
       const slotsTxt=diaryRows(evidence.actual)||'未取得可确认的现场地点记录';
       const planTxt=diaryRows(evidence.projected)||'无';
+      const ownLifeTxt=diaryRows(evidence.ownLife)||'无';
       const meetingTxt=evidence.meetingRecords.map(m=>{
         const turns=(m.entries||[]).filter(e=>e.sender==='user'||e.sender==='ai').slice(-4);
         return '已发生的见面 '+String(m.started_at||'')+' 至 '+String(m.ended_at||m.finished_at||'')+'，最后确认地点：'+String(m.location||'未知')+'；末尾原文：'+turns.map(e=>(e.sender==='user'?p.name:c.name)+'：'+String(e.text||'').replace(/\s+/g,' ').slice(0,180)).join(' / ');
       }).join('\n')||'没有确认的线下见面';
-      const dayMsgs=messagesOf(p.id,c.id).filter(m=>m.created_at&&localDateStr(m.created_at)===dStr&&m.engine!=='recalled');
+      const dayMsgs=evidence.messages;
       const chatTxt=dayMsgs.length?dayMsgs.slice(-8).map(m=>`${m.sender==='user'?p.name:c.name}：${m.text.slice(0,80)}`).join('\n'):'当日无手机聊天';
       const sys=`你是 ${c.name}（来自《${c.source}》· ${c.version}，设定：${c.canon}）。现在是午夜 00:00 之后，请根据你【${dStr} 全天的监控行踪记录】写一篇你自己的第一人称私密日记。现实日历日期仅用于应用调度与记录；原作时期、人物年龄、历史事件与技术水平保持对应版本，不因现实年份改变。
 核心铁律（必须严格遵守）：
@@ -2894,8 +2935,9 @@
    - 只有当阶段为 deep_love（爱到不行了）时，才会在记录日常之余流露出对 ${p.name} 浓烈的爱意与反复回味。
 3. 严禁使用任何 emoji 表情符号！文风必须符合 ${c.name} 的性格（第一人称“我”，分 3 个自然段，段与段之间用 \\n\\n 分隔）。
 4. 只输出 JSON 对象，格式为：{"title":"《...》","weather":"纯文字天气（如：夜风微凉）","mood":"纯文字心情（如：平静专注）","content":"第一人称日记正文（3段）"}`;
-      const out=await llm([{role:'system',content:sys},{role:'user',content:`【${dStr} 已确认的现场足迹（可以作为事实）】：\n${slotsTxt}\n\n【已发生的线下见面与末尾原文】：\n${meetingTxt}\n\n【${dStr} 计划与模型推演（未证实发生，禁止倒填为事实）】：\n${planTxt}\n\n【${dStr} 与 ${p.name} 的真实消息（消息中的主张或未来计划不自动成为客观事实）】：\n${chatTxt}\n\n请严格区分已发生事实与推测，生成该日日记 JSON。`}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:dStr,background:!forceRefresh});
+      const out=await llm([{role:'system',content:sys},{role:'user',content:`【${dStr} 已确认的现场足迹（可以作为事实）】：\n${slotsTxt}\n\n【已发生的线下见面与末尾原文】：\n${meetingTxt}\n\n【${dStr} 已执行并保存的角色独立生活模拟（角色私人生活，不能据此断言用户参与或目击）】：\n${ownLifeTxt}\n\n【${dStr} 计划与模型推演（未证实发生，禁止倒填为事实）】：\n${planTxt}\n\n【${dStr} 与 ${p.name} 的真实消息（消息中的主张或未来计划不自动成为客观事实）】：\n${chatTxt}\n\n请严格区分已发生事实与推测，生成该日日记 JSON。`}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:dStr,background:true});
       const parsed=JSON.parse(out);
+      if(!valid()){attempt.status='invalidated';save();return null;}
       if(parsed&&parsed.content&&String(parsed.content).trim().length>=30){
         entry.title=String(parsed.title||entry.title).trim().slice(0,40);
         entry.weather=String(parsed.weather||entry.weather).trim().slice(0,16);
@@ -2908,23 +2950,22 @@
         entry.engine='live';
         delete entry.stale_after_recovery;
         entry.updated_at=stamp();
+        diaryStore.byDate[dStr]=entry;attempt.status='completed';
         clearBgError(p.id,c.id,'diary');
-        save();
+        save();await mainFlush();
+      }else{attempt.status='failed';save();
       }
     }catch(e){
       recordBgError(p.id,c.id,'diary',e.apiError||{message:String(e.message||e)});
-      if(forceRefresh)entry._lastApiError=e.apiError||null;
+      attempt.status='uncertain';save();
     }
-    return entry;
+    return diaryStore.byDate[dStr]||null;
   }
   const buildDiaryPayload=(p,c,requestedDate='')=>{
     const {diaryStore,newlyGenerated}=ensureDiariesUpToDate(p,c);
     const today=localDateStr();
-    const latestDate=Object.keys(diaryStore.byDate).sort((a,b)=>b.localeCompare(a))[0]||offsetDateStr(today,-1);
-    const selectedDate=(requestedDate&&/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)&&requestedDate<today)?requestedDate:latestDate;
-    if(!diaryStore.byDate[selectedDate]){
-      diaryStore.byDate[selectedDate]=buildDefaultDiary(p,c,selectedDate,getOrInitSurveillance(p,c,selectedDate));
-    }
+    const latestDate=Object.keys(diaryStore.byDate||{}).sort((a,b)=>b.localeCompare(a))[0]||'';
+    const selectedDate=(requestedDate&&/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)&&requestedDate<today)?requestedDate:(latestDate||offsetDateStr(today,-1));
     const availableDates=Object.keys(diaryStore.byDate).sort((a,b)=>b.localeCompare(a));
     const diary=diaryStore.byDate[selectedDate];
     const intimacy=computeIntimacyInfo(p,c);
@@ -2940,7 +2981,9 @@
       availableDates,
       newlyGenerated,
       intimacy,
-      diary,
+      diary:diary||null,
+      diaryMode:diaryMode(relation(p.id,c.id)),
+      attempt:diaryStore.attempts?.[selectedDate]||null,
       bgError:bgErr,
       apiError:apiErr
     };
@@ -5930,6 +5973,7 @@
   async function produceProactiveMessage(p,c,reason='idle',unresolvedMem=null,isBackground=true){
     if(currentVoiceCall(p.id,c.id))return {replies:[],skipped:'voice-call-active'};
     if(characterFrozen(p.id,c.id))return {replies:[],skipped:'character-frozen'};
+    if(isBackground&&!proactiveActivityAllows(p,c))return {replies:[],skipped:'role-busy'};
     const departurePlanId=pendingDeparturePlan(p.id,c.id);
     const farewellPlan=reason==='freeze_farewell'?relation(p.id,c.id)?.freeze_schedule:null;
     if(reason==='freeze_farewell'&&(!farewellPlan||!farewellPlan.farewell||farewellPlan.farewell_text))return {replies:[],skipped:'farewell-unavailable'};
@@ -5973,7 +6017,7 @@
     const currentRel=relation(p.id,c.id);
     if(!currentRel||characterFrozen(p.id,c.id)||epoch!==freezeEpoch(p.id,c.id)||currentRel.status!=='matched'||currentRel.mode!=='chat'||(farewellPlan&&currentRel.freeze_schedule?.id!==farewellPlan.id))
       return {replies:[],skipped:'relation-changed'};
-    if(isBackground&&proactiveQuietReason(latestRows,Date.now()))
+    if(isBackground&&(!proactiveActivityAllows(p,c,Date.now())||proactiveQuietReason(latestRows,Date.now())))
       return {replies:[],skipped:'quiet-hours'};
     if(proactiveTimeContradiction(splitChatBubbles(txt).join('\n'),Date.now())){
       // Rate-limit a bad provider completion; do not commit its impossible
@@ -6370,7 +6414,7 @@
         if(prior?.status==='matched'){save();return {direction:'right',matched:true,already_matched:true,character:char(c)}}
         save(); // record the swipe before any slow model call
         const attempt=(prior?.attempts||0)+1,{matched,engine}=await matchDecision(p,c,attempt);
-        db.relations[pairKey(p.id,c.id)]={profile_id:p.id,character_id:c.id,status:matched?'matched':'pending',mode:'chat',hot_chat:Boolean(prior?.hot_chat),attempts:attempt,updated_at:stamp()};
+        db.relations[pairKey(p.id,c.id)]={profile_id:p.id,character_id:c.id,status:matched?'matched':'pending',mode:'chat',hot_chat:Boolean(prior?.hot_chat),attempts:attempt,updated_at:stamp(),...(matched?{diary_created_at:prior?.diary_created_at||stamp(),diary_mode:prior?.diary_mode||'active',diary_mode_since:prior?.diary_mode_since||localDateStr()}: {})};
         let greetingReplies=[],apiError=null,taskState=null,warning='';
         if(matched){
           event(p.id,c.id,'matched',p.name+(again?' 重新匹配':' 首次匹配'));
@@ -6404,7 +6448,8 @@
             q.scheduleReason='热聊模式 · 停手 1 分钟后立即阅读并回复';
           }else{
             const lastMsg=db.messages.find(m=>m.id===q.pending[q.pending.length-1]);
-            const sched=computePersonaDelay(c,lastMsg?.text||'');
+            const sched=computePersonaDelay(c,lastMsg?.text||'',p,now);
+            q.paceActivityKey=sched.key;
             q.paceMode='daily';
             q.delayMinutes=sched.delayMinutes;
             q.dueAt=now+sched.delayMinutes*60000;
@@ -6443,6 +6488,7 @@
           if(q.status==='inflight'||q.paused||(trigger!=='manual'&&q.count>0))continue;
           const msgs=messagesOf(p.id,cid);
           if(proactiveQuietReason(msgs,now,trigger==='manual'))continue;
+          if(trigger!=='manual'&&!proactiveActivityAllows(p,getC(cid),now))continue;
           const lastMsg=msgs[msgs.length-1];
           const lastTs=lastMsg?Date.parse(lastMsg.created_at)||0:Date.parse(r.updated_at)||0;
           const lastProactive=db.proactiveLog[pairKey(p.id,cid)]||0;
@@ -6656,13 +6702,40 @@
         save();
         return buildSurveillancePayload(p,c,reqDate);
       }
+      case '/diary-tick':{
+        if(data.allow!==true||pub().mode!=='live')return {generated:false};
+        const current=getP(data.profileId),today=localDateStr();
+        // Share the existing cross-tab archive lease; only one paid archive/diary
+        // task can be claimed at a time, even when several profiles are eligible.
+        const result=await withArchiveLease(async()=>{
+          if(!archiveStoredCurrent()||archiveChatBusy())return {generated:false};
+          for(const p of [current,...db.profiles.filter(x=>x.id!==current.id)]){
+            for(const r of Object.values(db.relations)){
+              if(r.profile_id!==p.id||r.status!=='matched'||r.mode!=='chat'||currentVoiceCall(p.id,r.character_id))continue;
+              const c=byId.get(r.character_id);if(!c)continue;
+              const q=queueInfo(p.id,c.id);if(q.count||q.status==='inflight'||q.paused)continue;
+              for(let age=1;age<=7;age++){
+                const day=offsetDateStr(today,-age),store=db.diaries?.[pairKey(p.id,c.id)];
+                if(store?.byDate?.[day]||store?.attempts?.[day]||!diaryDateEligible(p,c,day))continue;
+                const entry=await ensureLiveDiary(p,c,day);
+                return {generated:Boolean(entry),profileId:p.id,characterId:c.id,date:day};
+              }
+            }
+          }
+          return {generated:false};
+        });
+        return result?.generated===true?result:{generated:false};
+      }
+      case '/diary-mode':{
+        const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
+        if(!['active','daily','off'].includes(data.mode))bodyErr('无效日记策略');
+        r.diary_mode=data.mode;r.diary_mode_since=localDateStr();save();await mainFlush();
+        return {mode:r.diary_mode};
+      }
       case '/diary':{
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
-        ensureDiariesUpToDate(p,c);
-        await ensureLiveDiary(p,c,reqDate,Boolean(data.refresh||data.forceRefresh));
-        save();
         return buildDiaryPayload(p,c,reqDate);
       }
       case '/nickname':{
