@@ -1194,6 +1194,9 @@ html[data-parallel-theme="night"]{
 
 /* World Anomalies: global entry, mode-independent Profile panel. */
 .world-anomaly-entry{width:44px;height:44px;position:fixed;z-index:16;right:calc(env(safe-area-inset-right,0px) + 12px);bottom:calc(env(safe-area-inset-bottom,0px) + 16px);display:grid;place-items:center;border:1.5px solid var(--line);border-radius:10px;background:var(--cream);color:var(--muted);cursor:pointer;padding:3px}
+.world-anomaly-entry{touch-action:none;user-select:none;-webkit-user-select:none;--world-safe-left:env(safe-area-inset-left,0px);--world-safe-right:env(safe-area-inset-right,0px);--world-safe-top:env(safe-area-inset-top,0px);--world-safe-bottom:env(safe-area-inset-bottom,0px)}
+.world-anomaly-entry.is-positioned{right:auto;bottom:auto}
+.world-anomaly-entry.is-dragging{cursor:grabbing}
 /* Follow the measured visual viewport on phones, above the composer and tab bar. */
 @media(max-width:870px){
   .world-anomaly-entry{top:calc(var(--parallel-visible-top,0px) + clamp(90px,calc(var(--parallel-visible-height,100dvh) * .28),220px));bottom:auto}

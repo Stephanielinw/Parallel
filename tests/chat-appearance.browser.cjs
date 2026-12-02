@@ -58,15 +58,45 @@ function expectAttr(page,sel,attr,value){return page.waitForFunction(([selector,
     const mine='.chat-body .bubble-row.mine .ordinary-text-bubble',role='.chat-body .bubble-row:not(.mine) .ordinary-text-bubble';
     await page.reload();await showMessages();
     const world=page.locator('#world-anomaly-entry');
+    const originalWorldRect=await world.boundingBox();
+    assert.ok(originalWorldRect,'world launcher starts in its existing position');
+    const cdp=engine===chromium?await context.newCDPSession(page):null;
+    const moveWorld=async(x,y,{cancel=false}={})=>{
+      const b=await world.boundingBox(),from={x:Math.round(b.x+b.width/2),y:Math.round(b.y+b.height/2)};
+      if(cdp){
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[from]});
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y}]});
+        await cdp.send('Input.dispatchTouchEvent',{type:cancel?'touchCancel':'touchEnd',touchPoints:[]});
+      }else{
+        await page.mouse.move(from.x,from.y);await page.mouse.down();await page.mouse.move(x,y);
+        if(cancel)await world.dispatchEvent('pointercancel',{pointerId:1});
+        await page.mouse.up();
+      }
+      await page.waitForTimeout(50);
+      assert.equal(await page.locator('#modal-overlay').count(),0,'moving the launcher never opens the dialog');
+    };
+    await moveWorld(120,340);
+    assert.ok(Math.abs((await world.boundingBox()).x-98)<2,'touch or mouse moves the launcher freely without snapping');
+    const beforeCancel=await world.boundingBox();
+    if(cdp){
+      await moveWorld(220,480,{cancel:true});
+      assert.deepEqual(await world.boundingBox(),beforeCancel,'cancellation restores the previous location');
+    }
+    await page.reload();await showMessages();
+    assert.deepEqual(await world.boundingBox(),beforeCancel,'launcher location persists across reloads');
     const worldRect=await world.boundingBox(),worldNode=await world.elementHandle();
     assert.ok(worldRect,'world launcher is visible on the messages list');
     for(const tab of ['profile','square','messages']){
       await page.locator('#mobile-nav [data-tab="'+tab+'"]').click();
       await page.locator('#mobile-nav [data-tab="'+tab+'"].active').waitFor();
-      assert.deepEqual(await world.boundingBox(),worldRect,'world launcher stays fixed across '+tab);
+      assert.deepEqual(await world.boundingBox(),worldRect,'world launcher keeps its saved location across '+tab);
       assert.ok(await world.evaluate((el,node)=>el===node,worldNode),'tab changes preserve the launcher DOM node');
     }
     await chat('Carlos');
+    await moveWorld(387,841);
+    const bounded=await world.boundingBox(),bottomForm=await page.locator('#chat-form').boundingBox();
+    assert.ok(bounded.x+bounded.width<=382&&bounded.y+bounded.height<=bottomForm.y,'launcher clamps away from right and composer boundaries');
+    await moveWorld(160,212);
     for(const width of [320,390]){
       await page.setViewportSize({width,height:680});
       await page.locator('[data-action="toggle-chat-plus"]').click();
@@ -88,7 +118,7 @@ function expectAttr(page,sel,attr,value){return page.waitForFunction(([selector,
     assert.ok(shrunken&&shrunkenComposer&&shrunken.y+shrunken.height<=shrunkenComposer.y,'launcher follows the reduced visual viewport with composer focused');
     await page.locator('#chat-input').blur();
     await page.setViewportSize({width:390,height:844});
-    await world.click();
+    await world.tap();
     await page.locator('#world-name').fill('测试扰动');
     assert.equal(await world.isVisible(),false,'world launcher does not receive input through a modal');
     await page.locator('#world-description').fill('验证跨页显示');
@@ -99,6 +129,17 @@ function expectAttr(page,sel,attr,value){return page.waitForFunction(([selector,
     await expectAttr(page,'#world-anomaly-entry','data-count','1');
     await page.keyboard.press('Escape');
     assert.equal(await world.getAttribute('aria-label'),'世界扰动，1 项生效');
+    assert.equal(await world.count(),1,'only one launcher renders its badge');
+    const beforeArrow=await world.boundingBox();
+    await world.press('ArrowRight');
+    assert.equal((await world.boundingBox()).x,beforeArrow.x+12,'focused launcher can be repositioned with arrow keys');
+    await world.press('Enter');
+    await page.locator('#world-name').waitFor();
+    assert.equal(await page.getByRole('switch',{name:'测试扰动'}).count(),1,'keyboard opens the same existing world rule once');
+    await page.keyboard.press('Escape');
+    await world.click();
+    await page.locator('#world-name').waitFor();
+    await page.keyboard.press('Escape');
     await open();await page.keyboard.press('Escape');
     await page.waitForFunction(()=>document.activeElement?.matches('.chat-avatar-trigger'));
     await open();await page.getByRole('button',{name:'取消',exact:true}).click();

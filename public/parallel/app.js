@@ -480,11 +480,118 @@ const tabs=[{id:'profile',label:'我的',detail:'我的 Profile',icon:'user'},{i
 let toastTimer;
 function toast(text){const node=$('toast');node.textContent=text;node.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>node.classList.remove('show'),4000)}
 function activeProfile(){return state.profiles.find(p=>p.id===state.activeId)||null}
+const WORLD_ENTRY_POSITION_KEY='parallel-world-entry-position';
+let updateWorldEntryPlacement=null;
+function bindWorldEntryPosition(el){
+  let saved=null,drag=null,blockPointerClick=false,frame=0;
+  try{
+    const p=JSON.parse(localStorage.getItem(WORLD_ENTRY_POSITION_KEY));
+    if(Number.isFinite(p?.x)&&Number.isFinite(p?.y))saved=p;
+  }catch{}
+  const blockedControls=()=>[$('mobile-nav'),$('chat-form'),$('chat-plus-panel'),$('chat-sticker-picker')].filter(Boolean);
+  let observed=[];
+  const observer=typeof ResizeObserver==='function'?new ResizeObserver(refresh):null;
+  function refresh(){
+    if(frame)return;
+    frame=requestAnimationFrame(()=>{
+      frame=0;
+      const controls=blockedControls();
+      if(controls.length!==observed.length||controls.some((node,i)=>node!==observed[i])){
+        observer?.disconnect();controls.forEach(node=>observer?.observe(node));observed=controls;
+      }
+      if(!drag?.moved)place(saved);
+    });
+  }
+  function viewportOrigin(){
+    const vv=window.visualViewport;
+    return {x:vv?.offsetLeft||0,y:vv?.offsetTop||0,width:vv?.width||innerWidth,height:vv?.height||innerHeight};
+  }
+  function place(position){
+    if(!position){
+      el.classList.remove('is-positioned');el.style.removeProperty('left');el.style.removeProperty('top');
+      return null;
+    }
+    const viewport=viewportOrigin(),style=getComputedStyle(el);
+    const inset=(side)=>8+(parseFloat(style.getPropertyValue('--world-safe-'+side))||0);
+    const minX=viewport.x+inset('left'),minY=viewport.y+inset('top');
+    const maxX=viewport.x+viewport.width-inset('right')-el.offsetWidth;
+    let bottom=viewport.y+viewport.height-inset('bottom');
+    for(const control of observed){
+      if(!control.isConnected)continue;
+      const r=control.getBoundingClientRect();
+      if(r.width&&r.height&&r.bottom>minY)bottom=Math.min(bottom,r.top-8);
+    }
+    const x=Math.max(minX,Math.min(maxX,viewport.x+position.x));
+    const y=Math.max(minY,Math.min(bottom-el.offsetHeight,viewport.y+position.y));
+    el.classList.add('is-positioned');el.style.left=x+'px';el.style.top=y+'px';
+    return {x:x-viewport.x,y:y-viewport.y};
+  }
+  function remember(position){
+    saved=position;
+    try{localStorage.setItem(WORLD_ENTRY_POSITION_KEY,JSON.stringify(saved));}catch{}
+  }
+  el.addEventListener('pointerdown',e=>{
+    if(!e.isPrimary||e.button!==0||drag)return;
+    const r=el.getBoundingClientRect();
+    blockPointerClick=false;
+    drag={id:e.pointerId,startX:e.clientX,startY:e.clientY,grabX:e.clientX-r.left,grabY:e.clientY-r.top,moved:false};
+    el.setPointerCapture(e.pointerId);
+  });
+  function follow(e){
+    if(drag?.id!==e.pointerId)return null;
+    if(!drag.moved&&Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY)<7)return null;
+    drag.moved=blockPointerClick=true;
+    el.classList.add('is-dragging');
+    const view=viewportOrigin();
+    return place({x:e.clientX-drag.grabX-view.x,y:e.clientY-drag.grabY-view.y});
+  }
+  el.addEventListener('pointermove',follow);
+  el.addEventListener('pointerup',e=>{
+    if(drag?.id!==e.pointerId)return;
+    const end=follow(e);
+    drag=null;el.classList.remove('is-dragging');
+    if(end)remember(end);
+    else if(e.pointerType==='touch'){
+      // Some engines suppress the compatibility click after a captured touch.
+      blockPointerClick=true;void openWorldAnomalies();
+    }
+  });
+  function cancel(e){
+    if(drag?.id!==e.pointerId)return;
+    drag=null;blockPointerClick=true;el.classList.remove('is-dragging');place(saved);
+  }
+  el.addEventListener('pointercancel',cancel);
+  el.addEventListener('lostpointercapture',cancel);
+  el.addEventListener('click',e=>{
+    // Native keyboard activation remains available after a pointer move.
+    if(blockPointerClick&&(e.detail!==0||e.pointerType==='touch')){e.preventDefault();e.stopPropagation();}
+  });
+  el.addEventListener('keydown',e=>{
+    const step={ArrowLeft:[-12,0],ArrowRight:[12,0],ArrowUp:[0,-12],ArrowDown:[0,12]}[e.key];
+    if(!step||e.ctrlKey||e.altKey||e.metaKey)return;
+    e.preventDefault();e.stopPropagation();
+    const r=el.getBoundingClientRect(),view=viewportOrigin();
+    remember(place({x:r.left-view.x+step[0],y:r.top-view.y+step[1]}));
+  });
+  const viewport=window.visualViewport;
+  viewport?.addEventListener('resize',refresh);
+  viewport?.addEventListener('scroll',refresh);
+  window.addEventListener('resize',refresh);
+  updateWorldEntryPlacement=refresh;
+  refresh();
+  return ()=>{
+    viewport?.removeEventListener('resize',refresh);
+    viewport?.removeEventListener('scroll',refresh);
+    window.removeEventListener('resize',refresh);
+    cancelAnimationFrame(frame);observer?.disconnect();updateWorldEntryPlacement=null;
+  };
+}
+let disposeWorldEntryPosition=null;
 function renderWorldEntry(){
-  let el=$('world-anomaly-entry');if(!globalThis.ParallelOffline||!activeProfile()){el?.remove();return;}
-  if(!el){el=document.createElement('button');el.id='world-anomaly-entry';el.type='button';el.className='world-anomaly-entry';el.dataset.action='world-anomalies-open';el.setAttribute('aria-label','世界扰动');el.title='世界扰动';el.innerHTML='<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><circle cx="24" cy="24" r="14"/><ellipse cx="24" cy="24" rx="22" ry="8" transform="rotate(-32 24 24)"/><path d="M35 6v8M31 10h8"/></svg>';document.body.append(el);}
+  let el=$('world-anomaly-entry');if(!globalThis.ParallelOffline||!activeProfile()){el?.remove();disposeWorldEntryPosition?.();disposeWorldEntryPosition=null;return;}
+  if(!el){el=document.createElement('button');el.id='world-anomaly-entry';el.type='button';el.className='world-anomaly-entry';el.dataset.action='world-anomalies-open';el.setAttribute('aria-label','世界扰动');el.title='世界扰动';el.innerHTML='<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><circle cx="24" cy="24" r="14"/><ellipse cx="24" cy="24" rx="22" ry="8" transform="rotate(-32 24 24)"/><path d="M35 6v8M31 10h8"/></svg>';document.body.append(el);disposeWorldEntryPosition=bindWorldEntryPosition(el);}
   const rules=activeProfile()?.world_anomalies?.rules||[],count=rules.filter(r=>r.active).length;
-  el.classList.toggle('active',count>0);el.setAttribute('aria-label',count?'世界扰动，'+count+' 项生效':'世界扰动');el.dataset.count=count?String(count):'';
+  el.classList.toggle('active',count>0);el.setAttribute('aria-label',count?'世界扰动，'+count+' 项生效':'世界扰动');el.dataset.count=count?String(count):'';updateWorldEntryPlacement?.();
 }
 async function openWorldAnomalies(){
   if(!globalThis.ParallelOffline||!activeProfile())return toast('请先创建 Profile');
@@ -2088,6 +2195,7 @@ function pinCurrentChat(){
 let viewportSettleTimer;
 function renderMessages(){
   if(state.tab!=='messages')return;
+  updateWorldEntryPlacement?.();
   markDisplayedIncomingRead();
   const selected=state.threads.find(x=>x.character.id===state.threadId);
   const existingInput=$('chat-input');
