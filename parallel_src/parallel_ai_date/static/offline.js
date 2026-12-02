@@ -1074,7 +1074,7 @@
     else if(urgent)mins=paceRange(seed,1,3);
     else if(activity.kind==='work')mins=paceRange(seed,20,90);
     else if(activity.kind==='errand')mins=paceRange(seed,5,30);
-    else if(lastUser&&lastReply&&Date.parse(lastUser.created_at)>=Date.parse(lastReply.created_at)&&Date.parse(lastUser.created_at)-Date.parse(lastReply.created_at)<=180000)mins=paceRange(seed,1,3);
+    else if(lastUser&&lastReply&&lastReply.reply_to&&Date.parse(lastUser.created_at)>=Date.parse(lastReply.created_at)&&Date.parse(lastUser.created_at)-Date.parse(lastReply.created_at)<=180000)mins=paceRange(seed,1,3);
     else if(activity.kind==='idle')mins=paceRange(seed,1,20);
     else mins=paceRange(seed,5,35);
     const label={idle:'空闲',work:'工作或学习',errand:'日常事务',sleep:'睡眠',occupied:'暂时不便看手机',unknown:'日常联系'}[activity.kind];
@@ -1086,7 +1086,9 @@
     // Preserve legacy deadlines if there is no new trusted state; avoid rerolling on every timer.
     if(q.paceActivityKey===activity.key||q.paceActivityKey===undefined&&activity.key==='unknown')return false;
     const last=db.messages.find(m=>m.id===q.pending.at(-1)),sched=computePersonaDelay(c,last?.text||'',p,at,activity);
-    q.paceActivityKey=sched.key;q.delayMinutes=sched.delayMinutes;q.dueAt=at+sched.delayMinutes*60000;
+    const released=/^(?:sleep|occupied|work):/.test(q.paceActivityKey||'')&&['idle','unknown'].includes(activity.kind);
+    const target=at+sched.delayMinutes*60000;
+    q.paceActivityKey=sched.key;q.delayMinutes=sched.delayMinutes;q.dueAt=released&&q.dueAt?Math.min(q.dueAt,target):target;
     q.targetTimeLabel=fmtHHMM(q.dueAt);q.scheduleReason=sched.reason;return true;
   }
   const proactiveActivityAllows=(p,c,at=Date.now())=>!['work','occupied','sleep'].includes(currentPaceActivity(p.id,c.id,at).kind);
