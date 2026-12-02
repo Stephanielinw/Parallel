@@ -2851,7 +2851,8 @@
     if(gap?.from&&gap?.to&&dateStr>=localDateStr(gap.from)&&dateStr<=localDateStr(gap.to))return false;
     const rec=db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[dateStr],e=diarySourceEvidence(p,c,dateStr,rec);
     const userMessage=e.messages.some(m=>m.sender==='user'&&(!r.diary_created_at||Date.parse(m.created_at)>=Date.parse(r.diary_created_at)));
-    if(userMessage||e.meetingRecords.some(m=>(m.entries||[]).some(row=>row.sender==='user'&&localDateStr(row.created_at||m.started_at)===dateStr)))return true;
+    const connectedCall=messagesOf(p.id,c.id).some(m=>{const call=m.call_record;if(!call?.connected_at||m.recalled||m.engine==='recalled')return false;const start=Date.parse(call.connected_at),end=Date.parse(call.ended_at||'')||now;return Number.isFinite(start)&&start<=end&&localDateStr(start)<=dateStr&&localDateStr(end)>=dateStr&&(!r.diary_created_at||start>=Date.parse(r.diary_created_at));});
+    if(userMessage||connectedCall||e.meetingRecords.some(m=>(m.entries||[]).some(row=>row.sender==='user'&&localDateStr(row.created_at||m.started_at)===dateStr)))return true;
     return diaryMode(r)==='daily'&&Boolean(r.diary_mode_since)&&dateStr>=r.diary_mode_since&&e.ownLife.length>0;
   }
   async function ensureLiveDiary(p,c,dStr){

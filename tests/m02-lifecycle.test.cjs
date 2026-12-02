@@ -93,6 +93,8 @@ async function match(e,pid,cid){
  assert(!monitor.current.isMeetingLive,'meeting no longer remains active');
  // Midnight rollover and diary; planned location cannot become asserted evidence.
  now=Date.parse('2026-11-23T01:30:00-08:00');
+ assert.equal((await e.request('/diary',{...pair,date:'2026-11-22'})).diary,null);
+ await e.request('/diary-tick',{profileId:pair.profileId,allow:true});
  const diary=await e.request('/diary',{...pair,date:'2026-11-22'});
  assert(diary.diary&&diary.diary.content);
  const diaryCalls=calls.filter(x=>x.system.includes('第一人称私密日记'));

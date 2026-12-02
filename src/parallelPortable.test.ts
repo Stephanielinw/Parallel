@@ -719,7 +719,7 @@ test('9. Surveillance remains a proposed solo itinerary; meeting location needs 
   );
 });
 
-test('10. Character Diary (角色日记) auto-generates past-day diaries from surveillance, supports date selection & intimacy stages, Surveillance supports past dates, and Character Hub supports custom nickname remarks', async () => {
+test('10. Character Diary (角色日记) reads only archived diaries, preserves old dates and intimacy stages, Surveillance supports past dates, and Character Hub supports custom nickname remarks', async () => {
   const { engine } = createPortableEngine();
   const p = (
     await engine.request('/profile', {
@@ -754,60 +754,26 @@ test('10. Character Diary (角色日记) auto-generates past-day diaries from su
   assert.equal(survYesterday.lockedCount, 0, 'Past date surveillance unlocks all full-day slots');
   assert.equal(survYesterday.unlockedSlots.length, survYesterday.totalSlots, 'All slots unlocked on past date');
 
-  // 2. Diary endpoint automatically generates past-day diaries from surveillance (without revolving around user in initial intimacy stage)
+  // ALIGN-10: browsing is read-only, and no pre-match history is synthesized.
   const diaryLatest = await engine.request(`/diary?profileId=${p.id}&characterId=${encodeURIComponent(cid)}`);
-  assert.ok(diaryLatest.diary, 'Returns latest diary entry');
-  assert.equal(diaryLatest.date, yesterdayDate, 'Latest completed diary defaults to yesterday');
-  assert.ok(Array.isArray(diaryLatest.availableDates) && diaryLatest.availableDates.length >= 2, 'Provides selectable past diary dates');
-  assert.notEqual(diaryLatest.intimacy.stage, 'deep_love', 'Initial stage is independent life focus');
-  assert.ok(
-    Array.isArray(diaryLatest.diary.sourceLocations) && diaryLatest.diary.sourceLocations.length === 0,
-    'C-11: schedule-only locations are NOT confirmed diary footprints'
-  );
-  assert.match(diaryLatest.diary.content,/计划|推演|不能断定/,
-    'C-11: default diary must mark a synthetic itinerary as unverified');
-  assert.ok(diaryLatest.diary.content.length >= 40, 'Diary contains multi-paragraph prose');
-
-  // Selecting an earlier diary date or any calendar past date (e.g., 2026-11-01) returns that specific day's surveillance & diary
-  const twoDaysAgoDate = diaryLatest.availableDates[1];
-  const diaryOlder = await engine.request(
-    `/diary?profileId=${p.id}&characterId=${encodeURIComponent(cid)}&date=${encodeURIComponent(twoDaysAgoDate)}`
-  );
-  assert.equal(diaryOlder.date, twoDaysAgoDate, 'Can switch to an earlier date diary');
-  assert.equal(diaryOlder.diary.date, twoDaysAgoDate);
-
-  const arbitraryCalendarDate = '2026-11-01';
-  const survCalendarPick = await engine.request(
-    `/surveillance?profileId=${p.id}&characterId=${encodeURIComponent(cid)}&date=${arbitraryCalendarDate}`
-  );
-  assert.equal(survCalendarPick.date, arbitraryCalendarDate, 'Calendar input can pick any past date for surveillance');
-  assert.equal(survCalendarPick.isToday, false);
-  assert.equal(survCalendarPick.unlockedSlots.length, survCalendarPick.totalSlots);
-
-  const diaryCalendarPick = await engine.request(
-    `/diary?profileId=${p.id}&characterId=${encodeURIComponent(cid)}&date=${arbitraryCalendarDate}`
-  );
-  assert.equal(diaryCalendarPick.diary.date, arbitraryCalendarDate, 'Calendar input can pick any past date for diary');
-
-  // 3. When intimacy reaches deep_love (affectionBoost >= 75), refreshing diary reflects deep affection for user
-  await engine.request('/memory-action', {
-    profileId: p.id,
-    characterId: cid,
-    action: 'affinity',
-    delta: 80,
-  });
-  const deepLoveDiary = await engine.request('/diary', {
-    profileId: p.id,
-    characterId: cid,
-    date: yesterdayDate,
-    forceRefresh: true,
-  });
-  assert.equal(deepLoveDiary.intimacy.stage, 'deep_love');
-  assert.equal(deepLoveDiary.diary.intimacyStage, 'deep_love');
-  assert.ok(
-    deepLoveDiary.diary.content.includes('奈恩'),
-    'In deep_love stage, character diary openly pours out thoughts about user'
-  );
+  assert.equal(diaryLatest.diary,null);
+  assert.equal(diaryLatest.availableDates.length,0);
+  const arbitraryCalendarDate='2026-11-01';
+  const survCalendarPick=await engine.request(`/surveillance?profileId=${p.id}&characterId=${encodeURIComponent(cid)}&date=${arbitraryCalendarDate}`);
+  assert.equal(survCalendarPick.date,arbitraryCalendarDate);
+  assert.equal(survCalendarPick.isToday,false);
+  assert.equal(survCalendarPick.unlockedSlots.length,survCalendarPick.totalSlots);
+  const before=await engine.request('/diary',{profileId:p.id,characterId:cid,date:arbitraryCalendarDate,refresh:true});
+  assert.equal(before.date,arbitraryCalendarDate);assert.equal(before.diary,null);
+  // Legacy archive remains unchanged even if the current relationship changes.
+  const backup=JSON.parse(engine.exportData()),key=p.id+'|'+cid;
+  backup.data.diaries[key]={byDate:{[yesterdayDate]:{date:yesterdayDate,title:'原日记',content:'原始档案内容',engine:'live',intimacyStage:'independent'}}};
+  engine.importData(JSON.stringify(backup));
+  await engine.request('/memory-action',{profileId:p.id,characterId:cid,action:'affinity',delta:80});
+  const archive=await engine.request('/diary',{profileId:p.id,characterId:cid,date:yesterdayDate,forceRefresh:true});
+  assert.equal(archive.intimacy.stage,'deep_love');
+  assert.equal(archive.diary.content,'原始档案内容');
+  assert.equal(archive.diary.intimacyStage,'independent');
 
   // 4. Custom nickname remark in Character Hub preserves true canon name while updating display_name
   const nickRes = await engine.request('/nickname', {
