@@ -211,9 +211,6 @@ function applySavedChatFont(body,meeting=false){
   else body.style.removeProperty('--chat-look-local-face');
 }
 
-function renderChatAppearanceButton(meeting){
-  return meeting?'':'<button type="button" class="icon-btn chat-appearance-trigger" data-action="open-chat-appearance" aria-label="聊天外观" title="聊天外观"><span aria-hidden="true">Aa</span></button>';
-}
 function openChatAppearance(){
   const pid=state.activeId,cid=state.threadId;
   const thread=state.threads.find(t=>t.character.id===cid);
@@ -240,7 +237,6 @@ function openChatAppearance(){
   disposeChatLookPreview=dispose;
   const dialog=$('chat-look-title').closest('[role="dialog"]');
   dialog.setAttribute('aria-labelledby','chat-look-title');
-  dialog.addEventListener('keydown',e=>{if(e.key!=='Escape')return;e.preventDefault();closeModal();document.querySelector('[data-action="open-chat-appearance"]')?.focus({preventScroll:true});});
   const controls=side=>({preset:$('chat-look-'+side+'-preset'),shape:$('chat-look-'+side+'-shape'),custom:$('chat-look-'+side+'-custom'),color:$('chat-look-'+side+'-color'),css:$('chat-look-'+side+'-css')});
   function preview(){
     const pane=$('chat-look-preview');
@@ -342,7 +338,7 @@ function openChatAppearance(){
       if(dialog.isConnected){save.disabled=reset.disabled=importer.disabled=false;const error=$('chat-look-error');error.hidden=false;error.textContent=e.message==='chat-look-stale'?'另一个窗口已改过这段聊天的外观。关闭后重新打开，再选择要保存的样式。':'浏览器未能保存。你的当前设置没有改变，可以重试。';}return;
     }
     if(stored?.fontId&&stored.fontId!==readChatAppearance(pid,cid)?.fontId)void chatFontStorage('delete',pid,cid,stored.fontId).catch(()=>{});
-    closeModal();renderMessages();document.querySelector('[data-action="open-chat-appearance"]')?.focus({preventScroll:true});
+    closeModal();renderMessages();
     toast('本聊天外观已保存');
   });
   syncPresetMenus();sync();$('chat-look-font').focus();
@@ -485,9 +481,8 @@ let toastTimer;
 function toast(text){const node=$('toast');node.textContent=text;node.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>node.classList.remove('show'),4000)}
 function activeProfile(){return state.profiles.find(p=>p.id===state.activeId)||null}
 function renderWorldEntry(){
-  const title=$('section-title');if(!title)return;
   let el=$('world-anomaly-entry');if(!globalThis.ParallelOffline||!activeProfile()){el?.remove();return;}
-  if(!el){el=document.createElement('button');el.id='world-anomaly-entry';el.type='button';el.className='world-anomaly-entry';el.dataset.action='world-anomalies-open';el.setAttribute('aria-label','世界扰动');el.title='世界扰动';el.innerHTML='<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><circle cx="24" cy="24" r="14"/><ellipse cx="24" cy="24" rx="22" ry="8" transform="rotate(-32 24 24)"/><path d="M35 6v8M31 10h8"/></svg>';title.after(el);}
+  if(!el){el=document.createElement('button');el.id='world-anomaly-entry';el.type='button';el.className='world-anomaly-entry';el.dataset.action='world-anomalies-open';el.setAttribute('aria-label','世界扰动');el.title='世界扰动';el.innerHTML='<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><circle cx="24" cy="24" r="14"/><ellipse cx="24" cy="24" rx="22" ry="8" transform="rotate(-32 24 24)"/><path d="M35 6v8M31 10h8"/></svg>';document.body.append(el);}
   const rules=activeProfile()?.world_anomalies?.rules||[],count=rules.filter(r=>r.active).length;
   el.classList.toggle('active',count>0);el.setAttribute('aria-label',count?'世界扰动，'+count+' 项生效':'世界扰动');el.dataset.count=count?String(count):'';
 }
@@ -2127,8 +2122,6 @@ function renderMessages(){
     }
     const modeSlot=layoutEl.querySelector('#chat-mode-btn-slot');
     if(modeSlot)modeSlot.innerHTML=renderHeaderModeButton(meeting);
-    const appearanceSlot=layoutEl.querySelector('#chat-appearance-btn-slot');
-    if(appearanceSlot&&Boolean(appearanceSlot.firstElementChild)===meeting)appearanceSlot.innerHTML=renderChatAppearanceButton(meeting);
     const anchorState=bindChatScroll(chatBodyEl);
     if(!anchorState.pinned)anchorState.position=chatPosition(chatBodyEl);
     chatBodyEl.className=`chat-body ${meeting?'meeting-novel-body':''}`;
@@ -2185,9 +2178,11 @@ function renderChat(thread){
     <span class="chat-plus-icon">${I(item.icon)}</span>
     <span class="chat-plus-label">${item.label}</span>
   </button>`).join('');
-  return `<div class="chat-header"><div class="chat-heading"><button class="icon-btn mobile-back" data-action="back-threads" aria-label="返回列表" title="返回列表">${I('back')}</button><button type="button" class="chat-avatar-trigger" data-action="open-char-hub" data-id="${esc(c.id)}" aria-label="打开角色专属空间" title="打开角色专属空间">${avatar({...c,avatar:c.portrait})}<div class="chat-heading-text"><b title="${esc(dName)}">${esc(dName)}</b><small class="${charTyping?'typing-header-hint':''}" title="${esc(subText)}">${charTyping?'对方正在输入中…':esc(subText)}</small></div></button></div><div class="chat-header-actions"><span id="chat-appearance-btn-slot">${renderChatAppearanceButton(meeting)}</span><span id="chat-mode-btn-slot">${renderHeaderModeButton(meeting)}</span><button type="button" class="icon-btn danger-icon" data-action="unmatch" aria-label="解除匹配" title="解除匹配">${I('unmatch')}</button></div></div><div id="chat-body" class="chat-body ${meeting?'meeting-novel-body':''}">${renderChatMessagesHtml(c)}</div><div id="chat-paused-banner-slot">${renderPausedTaskBanner()}</div><div id="chat-quote-slot">${chatQuoteBar()}</div><form id="chat-form" class="chat-compose"><textarea id="chat-input" rows="1" placeholder="${meeting?'写下你在见面时的动作、神态或台词……':'输入消息……'}" maxlength="4000" required></textarea><button class="send" type="submit" title="发送消息" ${isBusy?'disabled':''}>${I('send')}</button><button type="button" id="chat-voice-mic" class="chat-voice-mic" data-action="chat-voice-compose" aria-label="输入语音">${I('mic')}<span>点击输入语音</span></button><button type="button" class="chat-voice-keyboard" data-action="chat-voice-keyboard" aria-label="返回文字输入">文字</button><button class="chat-plus-btn ${plusOpen?'active':''}" type="button" data-action="toggle-chat-plus" aria-label="更多功能" aria-expanded="${plusOpen?'true':'false'}" title="更多功能（照片、语音、定位、表情包、电话、视频电话）">${I('plus')}</button></form><div id="chat-plus-panel" class="chat-plus-panel ${plusOpen?'open':''}" role="region" aria-label="聊天扩展功能面板"><div class="chat-plus-grid">${plusItemsHtml}</div></div><div class="chat-queue-status" id="chat-queue-status" aria-live="polite"></div>`;
+  return `<div class="chat-header"><div class="chat-heading"><button class="icon-btn mobile-back" data-action="back-threads" aria-label="返回列表" title="返回列表">${I('back')}</button><button type="button" class="chat-avatar-trigger" data-action="open-char-hub" data-id="${esc(c.id)}" aria-label="打开角色专属空间" title="打开角色专属空间">${avatar({...c,avatar:c.portrait})}<div class="chat-heading-text"><b title="${esc(dName)}">${esc(dName)}</b><small class="${charTyping?'typing-header-hint':''}" title="${esc(subText)}">${charTyping?'对方正在输入中…':esc(subText)}</small></div></button></div><div class="chat-header-actions"><span id="chat-mode-btn-slot">${renderHeaderModeButton(meeting)}</span><button type="button" class="icon-btn danger-icon" data-action="unmatch" aria-label="解除匹配" title="解除匹配">${I('unmatch')}</button></div></div><div id="chat-body" class="chat-body ${meeting?'meeting-novel-body':''}">${renderChatMessagesHtml(c)}</div><div id="chat-paused-banner-slot">${renderPausedTaskBanner()}</div><div id="chat-quote-slot">${chatQuoteBar()}</div><form id="chat-form" class="chat-compose"><textarea id="chat-input" rows="1" placeholder="${meeting?'写下你在见面时的动作、神态或台词……':'输入消息……'}" maxlength="4000" required></textarea><button class="send" type="submit" title="发送消息" ${isBusy?'disabled':''}>${I('send')}</button><button type="button" id="chat-voice-mic" class="chat-voice-mic" data-action="chat-voice-compose" aria-label="输入语音">${I('mic')}<span>点击输入语音</span></button><button type="button" class="chat-voice-keyboard" data-action="chat-voice-keyboard" aria-label="返回文字输入">文字</button><button class="chat-plus-btn ${plusOpen?'active':''}" type="button" data-action="toggle-chat-plus" aria-label="更多功能" aria-expanded="${plusOpen?'true':'false'}" title="更多功能（照片、语音、定位、表情包、电话、视频电话）">${I('plus')}</button></form><div id="chat-plus-panel" class="chat-plus-panel ${plusOpen?'open':''}" role="region" aria-label="聊天扩展功能面板"><div class="chat-plus-grid">${plusItemsHtml}</div></div><div class="chat-queue-status" id="chat-queue-status" aria-live="polite"></div>`;
 }
 async function changeCharacterFreeze(data){
+  const activePanel=$('role-status-panel');
+  if(activePanel&&!roleStatusPanelCurrent(activePanel))return;
   const pid=state.activeId,cid=state.threadId,thread=state.threads.find(t=>t.character.id===cid);
   if(!thread)return;
   if(data.frozen===true&&thread.relation?.mode==='meeting'&&!confirm('冻结会结束当前见面并保留已有记录。继续吗？'))return;
@@ -2198,16 +2193,128 @@ async function changeCharacterFreeze(data){
     toast(data.startAt?'预约冻结已保存':data.cancelSchedule?'已取消预约':data.frozen?'角色已冻结，记录已保留':'角色已解除冻结');
   }catch(e){toast(e.message);}
 }
-async function changeCharacterRemote(retry=false){
+/* ROLE STATUS DISPLAY BEGIN */
+function roleStatusSummary(character){
+  const c=character||{},labels=[];
+  if(c.frozen)labels.push('冻结中');
+  else if(c.freeze_schedule)labels.push('已预约冻结');
+  if(c.remote_only)labels.push('仅限线上');
+  else if(c.remote_schedule)labels.push('已预约不见面');
+  return labels.join(' · ')||'聊天、通话与见面照常';
+}
+function roleRemoteLimits(c,relation,activity){
+  const switchReason=c.frozen?'请先解除冻结。':
+    relation?.mode==='meeting'?'请先结束当前见面，再立即切换。':
+    activity.call?'请先结束当前通话。':
+    activity.pending?'请先处理正在等待回复的消息。':
+    activity.busy?'请等当前互动结束。':'';
+  const scheduleReason=c.frozen?'请先解除冻结。':c.remote_only?'不见面模式已生效，结束后才能再预约。':'';
+  return {switchReason,scheduleReason};
+}
+function roleStatusLocalValue(value){
+  const t=new Date(value);
+  return Number.isFinite(t.getTime())?new Date(t.getTime()-t.getTimezoneOffset()*60000).toISOString().slice(0,16):'';
+}
+function roleStatusFutureISOString(value,now=Date.now()){
+  if(typeof value!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value))return null;
+  const t=new Date(value);
+  return Number.isFinite(t.getTime())&&t.getTime()>now&&roleStatusLocalValue(t)===value?t.toISOString():null;
+}
+/* ROLE STATUS DISPLAY END */
+function roleStatusThread(){
+  return state.threads.find(x=>x.character.id===state.threadId);
+}
+function roleStatusPanel(which,body){
+  return '<div id="role-status-panel" data-panel="'+which+'" data-pair="'+esc(JSON.stringify([state.activeId,state.threadId]))+'">'+body+'</div>';
+}
+function roleStatusPanelCurrent(panel){
+  return Boolean(panel?.isConnected&&state.tab==='messages'&&panel.dataset.pair===JSON.stringify([state.activeId,state.threadId]));
+}
+function roleStatusScheduleLabel(plan){
+  const d=new Date(plan?.at);
+  return Number.isFinite(d.getTime())?d.toLocaleString():'';
+}
+function roleStatusRemoteLimits(thread){
+  const calling=liveCallUI?.pid===state.activeId&&liveCallUI?.cid===thread.character.id&&
+    ['dialing','connected'].includes(liveCallUI.record?.status);
+  return roleRemoteLimits(thread.character,thread.relation,{
+    call:calling,pending:Boolean(state.queue?.count),busy:isCharacterTyping()||state.queue?.status==='inflight',
+  });
+}
+function openCharacterStatus(){
+  const thread=roleStatusThread();if(!thread||!globalThis.ParallelOffline)return;
+  const c=thread.character,remoteAt=roleStatusScheduleLabel(c.remote_schedule),freezeAt=roleStatusScheduleLabel(c.freeze_schedule);
+  modal(roleStatusPanel('overview','<div class="kicker">CHARACTER STATUS</div><h2>角色状态 · '+esc(displayName(c))+'</h2>'+
+    '<p class="caption">两种状态互不替代。请选择要管理的状态。</p>'+
+    '<div class="char-hub-grid">'+
+      '<button type="button" class="char-hub-item" data-action="open-character-remote"><span class="char-hub-ic">'+I('message')+'</span><b>不见面模式</b><small>'+esc(c.remote_only?'已开启 · 聊天与通话继续':remoteAt?'已预约 '+remoteAt:'只能线上联系，聊天和通话继续')+'</small></button>'+
+      '<button type="button" class="char-hub-item" data-action="toggle-character-freeze"><span class="char-hub-ic">'+I('snowflake')+'</span><b>'+esc(c.frozen?'解除角色冻结':'角色冻结')+'</b><small>'+esc(c.frozen?'冻结中 · 聊天与互动已暂停':freezeAt?'已预约 '+freezeAt:'暂停角色互动，聊天记录保留')+'</small></button>'+
+    '</div>'),
+    '<button type="button" class="btn soft" data-action="open-char-hub">返回专属空间</button><button type="button" class="btn primary" data-action="close-modal">关闭</button>');
+}
+function openCharacterRemote(){
+  const thread=roleStatusThread();if(!thread||!globalThis.ParallelOffline)return;
+  const c=thread.character,limits=roleStatusRemoteLimits(thread),plan=c.remote_schedule,planAt=roleStatusScheduleLabel(plan);
+  const latest=thread.relation?.remote?.events?.at(-1);
+  const notice=plan?(typeof plan.notice_text==='string'?plan.notice_text.trim():''):
+    typeof latest?.announcement==='string'&&c.remote_status==='confirmed'?latest.announcement.trim():'';
+  const noticeLine=notice?'<p class="caption">角色通知：'+esc(notice)+'</p>':
+    plan?'':c.remote_status==='attempted'?'<p class="caption">角色通知尚未确认，可手动重试。</p>':
+    c.remote_status==='pending'?'<p class="caption">角色通知尚未发出。</p>':'';
+  const min=roleStatusLocalValue(Math.ceil((Date.now()+1000)/60000)*60000);
+  const value=planAt?roleStatusLocalValue(plan.at):roleStatusLocalValue(Math.ceil((Date.now()+30*60000)/60000)*60000);
+  const status=c.remote_only?'当前：仅限线上':planAt?'已预约：'+planAt:latest?.kind==='end'?'当前：不见面已结束':'当前：未开启';
+  const form=c.remote_only?'':'<div class="field"><label for="remote-start-at">预约开始时间（本地时间）</label><input type="datetime-local" id="remote-start-at" min="'+min+'" value="'+value+'" step="60" aria-describedby="remote-schedule-help"'+(limits.scheduleReason?' disabled':'')+'></div>'+
+    '<p class="caption" id="remote-schedule-help">'+esc(limits.scheduleReason||(planAt?'修改时间后，需要重新保存预约。':'也可以预先设定一个开始时间。'))+'</p>';
+  const changes=c.remote_only?
+    '<button type="button" class="btn primary" data-action="role-remote-end"'+(limits.switchReason?' disabled':'')+'>结束不见面</button>':
+    '<button type="button" class="btn soft" data-action="role-remote-now"'+(limits.switchReason?' disabled':'')+'>立即开启</button>'+
+    (planAt?'<button type="button" class="btn soft" data-action="role-remote-cancel">取消预约</button>':'')+
+    '<button type="button" class="btn primary" data-action="role-remote-schedule"'+(limits.scheduleReason?' disabled':'')+'>'+ (planAt?'保存新时间':'保存预约')+'</button>';
+  modal(roleStatusPanel('remote','<div class="kicker">ONLINE ONLY</div><h2>不见面模式 · '+esc(displayName(c))+'</h2>'+
+    '<p>不安排线下见面，角色仍正常生活、聊天和通话。这不是冻结。</p><p><b>'+esc(status)+'</b></p>'+noticeLine+
+    form+(!c.remote_only?'<p class="caption">到点还在见面，会结束并归档，再切到线上。切换前会尝试在场景里道别；没发出就不补写。</p>':'')+(limits.switchReason?'<p class="caption">'+esc(limits.switchReason)+'</p>':'')+
+    '<p class="caption" id="remote-status-error" role="status" hidden></p>'),
+    '<button type="button" class="btn ghost" data-action="open-character-status">返回状态</button>'+
+    (c.remote_status==='attempted'?'<button type="button" class="btn soft" data-action="retry-character-remote"'+(limits.switchReason?' disabled':'')+'>重试角色通知</button>':'')+changes);
+}
+function remoteStatusError(text){
+  const error=$('remote-status-error');
+  if(!error)return toast(text);
+  error.textContent=text;error.hidden=false;
+}
+let roleRemoteRequest=false;
+async function changeCharacterRemote(data){
   if(!globalThis.ParallelOffline)return toast('不见面模式仅在网页版 / 单 HTML 版支持');
-  const pid=state.activeId,cid=state.threadId,thread=state.threads.find(t=>t.character.id===cid);
-  if(!thread)return;
-  if(retry&&!confirm('旧请求可能已计费，确定重新生成角色生活事件？'))return;
+  const pid=state.activeId,cid=state.threadId,thread=roleStatusThread(),panel=$('role-status-panel');
+  if(!thread||!roleStatusPanelCurrent(panel)||roleRemoteRequest)return;
+  const limits=roleStatusRemoteLimits(thread);
+  if(data.startAt&&limits.scheduleReason)return remoteStatusError(limits.scheduleReason);
+  if(!data.startAt&&!data.cancelSchedule&&limits.switchReason)return remoteStatusError(limits.switchReason);
+  if(data.retry===true&&!confirm('旧请求可能已计费，确定重新生成角色生活事件？'))return;
+  roleRemoteRequest=true;
   try{
-    await api('/character-remote',{profileId:pid,characterId:cid,...(retry?{retry:true}:{enabled:!thread.character.remote_only})});
-    if(!isCurrentPair(pid,cid))return;
-    closeModal();await loadThreads(cid);toast('仅限线上状态已保存');void tickCharacterFreezes();
-  }catch(e){toast(e.message);}
+    const result=await api('/character-remote',{profileId:pid,characterId:cid,...data});
+    if(!isCurrentPair(pid,cid)||state.tab!=='messages')return;
+    if(result.character)thread.character=result.character;
+    if(result.relation)thread.relation=result.relation;
+    renderMessages();
+    if(roleStatusPanelCurrent(panel))openCharacterRemote();
+    toast(data.cancelSchedule?'已取消不见面预约':data.startAt?'不见面预约已保存':data.retry?'已提交重试':data.enabled?'不见面已开启':'不见面已结束');
+    void tickCharacterFreezes();
+  }catch(e){if(roleStatusPanelCurrent(panel))remoteStatusError(e.message);}
+  finally{roleRemoteRequest=false;}
+}
+function openCharacterFreezeSettings(){
+  const activePanel=$('role-status-panel');
+  if(activePanel&&!roleStatusPanelCurrent(activePanel))return;
+  if(!globalThis.ParallelOffline)return toast('当前仅网页版 / 单 HTML 版支持角色冻结');
+  const thread=roleStatusThread();if(!thread)return;
+  if(thread.character.frozen)return changeCharacterFreeze({frozen:false});
+  const plan=thread.character.freeze_schedule;
+  const min=roleStatusLocalValue(Math.ceil((Date.now()+1000)/60000)*60000);
+  const value=plan?roleStatusLocalValue(plan.at):roleStatusLocalValue(Math.ceil((Date.now()+30*60000)/60000)*60000);
+  modal(roleStatusPanel('freeze',`<div class="kicker">CHARACTER FREEZE</div><h2>角色冻结 · ${esc(displayName(thread.character))}</h2><p>冻结前可以继续正常聊天和见面；到点自动休眠，记录与记忆保留。</p><label for="freeze-start-at">预约开始时间（本地时间）</label><input type="datetime-local" id="freeze-start-at" min="${min}" value="${value}" step="60"><label style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" id="freeze-farewell" ${plan?.farewell!==false?'checked':''}>若尚未回复，允许角色在离开前主动道别</label><p>预约保存后，角色会在下一次回复中自然交代突然收到的通知及离开的原因。若一直没有回复，可在开始前30分钟内主动尝试一次道别；离线不会补发。</p>`),`<button type="button" class="btn ghost" data-action="open-character-status">返回状态</button><button class="btn soft" data-action="freeze-now">立即冻结</button>${plan?'<button class="btn soft" data-action="freeze-cancel-schedule">取消预约</button>':''}<button class="btn primary" data-action="freeze-save-schedule">保存预约</button>`);
 }
 let freezeTickBusy=false;
 async function tickCharacterFreezes(){
@@ -2221,8 +2328,15 @@ async function tickCharacterFreezes(){
     const changes=(result.transitioned||[]).some(x=>x.profileId===pid);
     const stale=state.threads.some(x=>!x.character.frozen&&x.character.freeze_schedule&&Date.parse(x.character.freeze_schedule.at)<=Date.now());
     if(changes||stale||remote.changed||result.sent?.length){
+      const panel=$('role-status-panel'),thread=roleStatusThread();
+      const signature=t=>{const c=t?.character;return JSON.stringify([c?.frozen,c?.freeze_schedule,c?.remote_only,c?.remote_schedule,c?.remote_status,t?.relation?.mode]);};
+      const before=signature(thread);
       if(state.tab==='messages')await loadThreads(state.threadId);
       else await refreshInboxSnapshot(pid);
+      if(!roleRemoteRequest&&roleStatusPanelCurrent(panel)&&before!==signature(roleStatusThread())){
+        if(panel.dataset.panel==='remote')openCharacterRemote();
+        else if(panel.dataset.panel==='overview')openCharacterStatus();
+      }
     }
     for(const item of result.sent||[])toast('收到来自 '+item.characterName+' 的消息');
   }catch{}finally{freezeTickBusy=false;}
@@ -2296,12 +2410,12 @@ function openCharacterHubModal(editingNick=false){
         <b>记忆档案</b>
         <small>查看见面回忆与按日归档</small>
       </button>
-      ${globalThis.ParallelOffline?`<button type="button" class="char-hub-item" data-action="toggle-character-remote" aria-pressed="${c.remote_only?'true':'false'}"><span class="char-hub-ic">${I('message')}</span><b>${c.remote_only?'关闭仅限线上互动':'不见面模式'}</b><small>${c.remote_status==='pending'?'等待角色生活事件生成':c.remote_status==='attempted'?'生活事件尚未确认':c.remote_only?'仅限制见面 · 聊天与生活继续':'原因由角色自行决定'}</small></button>${c.remote_status==='attempted'?'<button type="button" class="char-hub-item" data-action="retry-character-remote"><b>重新生成生活事件</b></button>':''}`:''}
-      ${globalThis.ParallelOffline?`<button type="button" class="char-hub-item" data-action="toggle-character-freeze" aria-pressed="${c.frozen?'true':'false'}">
-        <span class="char-hub-ic">${I('snowflake')}</span>
-        <b>${c.frozen?'解除角色冻结':c.freeze_schedule?'管理预约冻结':'角色冻结'}</b>
-        <small>${c.frozen?'休眠中 · 点击恢复':c.freeze_schedule?'已预约 '+esc(new Date(c.freeze_schedule.at).toLocaleString()):'立即冻结或预约开始时间'}</small>
-      </button>`:`<button type="button" class="char-hub-item is-placeholder" disabled title="当前仅浏览器版支持角色冻结"><span class="char-hub-ic">${I('snowflake')}</span><b>角色冻结</b><small>当前仅网页版 / 单 HTML 版支持</small></button>`}
+      ${state.chatMode!=='meeting'&&!c.frozen?`<button type="button" class="char-hub-item" data-action="open-chat-appearance" aria-label="聊天外观">
+        <span class="char-hub-ic" aria-hidden="true">Aa</span>
+        <b>聊天外观</b>
+        <small>字体与气泡</small>
+      </button>`:''}
+      <button type="button" class="char-hub-item" data-action="open-character-status" ${globalThis.ParallelOffline?'':'disabled title="当前仅网页版 / 单 HTML 版支持"'}><span class="char-hub-ic">${I('snowflake')}</span><b>角色状态</b><small>${esc(globalThis.ParallelOffline?roleStatusSummary(c):'当前仅网页版 / 单 HTML 版支持')}</small></button>
     </div>`;
   modal(html,`<button class="btn soft" data-action="close-modal">关闭</button>`);
   if(editingNick){
@@ -3730,6 +3844,7 @@ async function movePreset(id,dir){const list=state.presets.filter(x=>x.mode===st
 function modal(html,buttons){if(disposeChatLookPreview){disposeChatLookPreview();disposeChatLookPreview=null;}++modalRequestSeq;$('modal-root').innerHTML=`<div class="modal-overlay" id="modal-overlay"><div class="modal" role="dialog" aria-modal="true"><button class="icon-btn modal-close" data-action="close-modal">${I('x')}</button>${html}<div class="modal-actions">${buttons||`<button class="btn soft" data-action="close-modal">好的</button>`}</div></div></div>`}
 function closeModal(){
   if(meetingFinalizePending)return;
+  const returnToCharacterHub=Boolean($('chat-look-title'));
   if(disposeChatLookPreview){disposeChatLookPreview();disposeChatLookPreview=null;}
   ++modalRequestSeq;
   if(state.activeErrorContext){
@@ -3737,6 +3852,7 @@ function closeModal(){
     if(state.tab==='messages')renderMessages();
   }
   $('modal-root').innerHTML='';
+  if(returnToCharacterHub&&state.tab==='messages')document.querySelector('.chat-avatar-trigger[data-action="open-char-hub"]')?.focus({preventScroll:true});
 }
 function showApiErrorModal(apiError,taskState=null,retryContext=null){
   if(retryContext?.profileId&&retryContext?.characterId&&!isCurrentPair(retryContext.profileId,retryContext.characterId))return;
@@ -4097,19 +4213,18 @@ if(a==='change-mode')return changeMode();
 if(a==='surv-close-meeting')return modal('<h2>结束这次见面？</h2><p>会把这一场存为回忆卡片并切回手机聊天。若是不小心点到，请选「继续见面」；即使误结束，也能从旧卡片接着这一场继续。</p>','<button class="btn primary" data-action="close-modal">继续见面</button><button class="btn soft" data-action="confirm-surv-close-meeting">确认结束并归档</button>');
 if(a==='confirm-surv-close-meeting'){closeModal();return changeMode();}
 if(a==='retry-meeting-finalize')return retryMeetingFinalize(el.dataset.id);
-if(a==='toggle-character-remote')return changeCharacterRemote(false);
-if(a==='retry-character-remote')return changeCharacterRemote(true);
-if(a==='toggle-character-freeze'){
-  if(!globalThis.ParallelOffline)return toast('当前仅网页版 / 单 HTML 版支持角色冻结');
-  const thread=state.threads.find(t=>t.character.id===state.threadId);if(!thread)return;
-  if(thread.character.frozen)return changeCharacterFreeze({frozen:false});
-  const plan=thread.character.freeze_schedule;
-  const localValue=iso=>{const d=new Date(iso);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)};
-  const min=localValue(Math.ceil((Date.now()+1000)/60000)*60000);
-  const value=plan?localValue(plan.at):localValue(Math.ceil((Date.now()+30*60000)/60000)*60000);
-  modal(`<div class="kicker">CHARACTER FREEZE</div><h2>角色冻结 · ${esc(displayName(thread.character))}</h2><p>冻结前可以继续正常聊天和见面；到点自动休眠，记录与记忆保留。</p><label for="freeze-start-at">预约开始时间（本地时间）</label><input type="datetime-local" id="freeze-start-at" min="${min}" value="${value}" step="60"><label style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" id="freeze-farewell" ${plan?.farewell!==false?'checked':''}>若尚未回复，允许角色在离开前主动道别</label><p>预约保存后，角色会在下一次回复中自然交代突然收到的通知及离开的原因。若一直没有回复，可在开始前30分钟内主动尝试一次道别；离线不会补发。</p>`,`<button class="btn soft" data-action="freeze-now">立即冻结</button>${plan?'<button class="btn soft" data-action="freeze-cancel-schedule">取消预约</button>':''}<button class="btn primary" data-action="freeze-save-schedule">保存预约</button>`);
-  return;
+if(a==='open-character-status')return openCharacterStatus();
+if(a==='open-character-remote')return openCharacterRemote();
+if(a==='role-remote-now')return changeCharacterRemote({enabled:true});
+if(a==='role-remote-end')return changeCharacterRemote({enabled:false});
+if(a==='role-remote-cancel')return changeCharacterRemote({cancelSchedule:true});
+if(a==='role-remote-schedule'){
+  const startAt=roleStatusFutureISOString($('remote-start-at')?.value);
+  if(!startAt)return remoteStatusError('请选择未来有效的本地时间，精确到分钟。');
+  return changeCharacterRemote({startAt});
 }
+if(a==='retry-character-remote')return changeCharacterRemote({retry:true});
+if(a==='toggle-character-freeze')return openCharacterFreezeSettings();
 if(a==='freeze-now')return changeCharacterFreeze({frozen:true});
 if(a==='freeze-cancel-schedule')return changeCharacterFreeze({cancelSchedule:true});
 if(a==='freeze-save-schedule'){

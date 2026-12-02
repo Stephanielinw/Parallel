@@ -1193,9 +1193,12 @@ html[data-parallel-theme="night"]{
 .theme-swatch span:nth-child(3){background:var(--c)}
 
 /* World Anomalies: global entry, mode-independent Profile panel. */
-.topbar-title:has(.world-anomaly-entry){display:grid;grid-template-columns:minmax(0,max-content) 32px;align-items:center;column-gap:8px}
-.topbar-title:has(.world-anomaly-entry) .eyebrow{grid-column:1/-1}
-.world-anomaly-entry{width:32px;height:32px;position:relative;display:grid;place-items:center;border:1.5px solid var(--line);border-radius:10px;background:var(--cream);color:var(--muted);cursor:pointer;padding:3px}
+.world-anomaly-entry{width:44px;height:44px;position:fixed;z-index:16;right:calc(env(safe-area-inset-right,0px) + 12px);bottom:calc(env(safe-area-inset-bottom,0px) + 16px);display:grid;place-items:center;border:1.5px solid var(--line);border-radius:10px;background:var(--cream);color:var(--muted);cursor:pointer;padding:3px}
+/* Follow the measured visual viewport on phones, above the composer and tab bar. */
+@media(max-width:870px){
+  .world-anomaly-entry{top:calc(var(--parallel-visible-top,0px) + clamp(90px,calc(var(--parallel-visible-height,100dvh) * .28),220px));bottom:auto}
+}
+body:has(#modal-overlay,.voice-call-screen) .world-anomaly-entry{visibility:hidden}
 .world-anomaly-entry svg{width:24px;height:24px}
 .world-anomaly-entry.active{background:var(--blush);color:var(--ink);border-color:var(--pink)}
 .world-anomaly-entry[data-count]:not([data-count=""])::after{content:attr(data-count);position:absolute;right:-5px;top:-5px;min-width:15px;height:15px;border-radius:50%;background:var(--pink);color:var(--cream);font-size:10px;font-weight:800;display:grid;place-items:center}
@@ -1216,9 +1219,6 @@ html[data-parallel-theme="night"]{
 .world-create textarea{min-height:90px;resize:vertical}
 
 /* Ordinary chat: no style override until a conversation explicitly opts in. */
-#chat-appearance-btn-slot:empty{display:none}
-.chat-appearance-trigger span{font-family:system-ui,sans-serif;font-weight:750;line-height:1;font-size:13px}
-.chat-header-actions #chat-appearance-btn-slot{flex:none}
 .chat-look-dialog label,.chat-look-side legend{font-weight:700;color:var(--ink)}
 .chat-look-fonts,.chat-look-sides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .chat-look-fonts{margin:14px 0}

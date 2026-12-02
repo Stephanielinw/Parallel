@@ -28,6 +28,82 @@
     if(changed.length)save();
     return changed;
   };
+  const applyScheduledRemotes=()=>{
+    const changes=[];
+    if(!archiveStoredCurrent())return changes;
+    for(const r of Object.values(db.relations)){
+      if(r.status!=='matched'||!remoteDue(r))continue;
+      const plan=r.remote_schedule,at=Date.parse(plan.at);
+      if(r.mode==='meeting'){
+        const p=db.profiles.find(x=>x.id===r.profile_id),c=byId.get(r.character_id);
+        if(!p||!c)continue;
+        const mid=r.active_meeting_id||'';
+        const rows=messagesOf(p.id,c.id).filter(m=>m.mode==='meeting'&&m.meeting_id===mid);
+        if(mid&&rows.length){
+          const rec=upsertMeetingRecord(p,c,mid,rows,r.meeting_location||'','',plan.at);
+          if(rec)syncSurveillanceOnMeetingEnd(p,c,rec);
+        }
+        r.mode='chat';r.active_meeting_id='';r.meeting_started_at='';
+        clearTaskState(p.id,c.id,'meeting');
+        const key=pairKey(p.id,c.id),roll=meetingRerolls.get(key);
+        if(roll){roll.controller?.abort();meetingRerolls.delete(key);}
+        event(p.id,c.id,'return','与 '+p.name+' 返回手机聊天',at);
+        db.events.at(-1).meeting_id=mid;
+      }
+      if(!remoteOnly(r)){
+        if(!switchRemote(r,true,plan.id,at))continue;
+        const event=r.remote.events.at(-1);
+        event.status='quiet'; // No late or duplicate advance notification.
+        if(plan.notice_text)event.announcement=plan.notice_text;
+        if(plan.scene_notice_text)event.scene_farewell=plan.scene_notice_text;
+      }
+      delete r.remote_schedule;r.updated_at=stamp();
+      changes.push({profileId:r.profile_id,characterId:r.character_id});
+    }
+    if(changes.length)save();
+    return changes;
+  };
+  const remoteSceneFarewellEligible=(p,c,r,now=Date.now())=>{
+    const plan=r.remote_schedule,due=Date.parse(plan?.at||''),mid=r.active_meeting_id||'';
+    return r.mode==='meeting'&&mid&&plan&&!plan.scene_attempted_at&&!plan.scene_notice_text&&due>now&&due-now<=5*60000&&
+      !characterFrozen(p.id,c.id)&&!currentVoiceCall(p.id,c.id)&&
+      !getTaskState(p.id,c.id,'meeting')&&!meetingRerolls.has(pairKey(p.id,c.id));
+  };
+  async function pumpRemoteSceneFarewell(p,c,r){
+    if(!remoteSceneFarewellEligible(p,c,r)||!archiveStoredCurrent())return null;
+    const plan=r.remote_schedule,mid=r.active_meeting_id,at=Date.now(),epoch=freezeEpoch(p.id,c.id);
+    const scene=()=>messagesOf(p.id,c.id).filter(m=>m.mode==='meeting'&&m.meeting_id===mid);
+    const signature=episodeSignature(scene()),world=worldPlan(p,c.id);
+    plan.scene_attempted_at=stamp();save();
+    const ctrl=typeof AbortController==='function'?new AbortController():null;
+    const timeout=ctrl&&typeof setTimeout==='function'?setTimeout(()=>ctrl.abort(),Math.min(30000,Date.parse(plan.at)-at)):null;
+    try{
+      const promptRows=prompt(p,c,'meeting',[],{entry_point:'remote_scene_farewell',clockNow:at});
+      const previous=plan.notice_text?'你此前已用手机说过（资料）：'+JSON.stringify(plan.notice_text)+'。沿用说法，不另外编造原因。':'原因由你根据身份、现实安排和已有剧情自然确定。';
+      promptRows.push({role:'user',content:'在当前面对面的场景中，请用你自己的角色语气主动简短道别：你很快要暂时离开，之后不能见面，但仍可在线上聊天或通话。'+previous+'只描写你自己的动作与台词；不替对方回应，不移动场景，不提前结束，不杜撰返程时间，不提系统、开关或玩家。最终只输出 JSON 对象 {"farewell":"一小段符合当前小说语言的正文"}。'});
+      const raw=await llm(promptRows,{profile:p,character:c,mode:'meeting',entry_point:'remote_scene_farewell',signal:ctrl?.signal,
+        json_mode:true,omit_response_format:true,skip_json_gateway:true,reject_truncated:true,background:true});
+      const value=JSON.parse(String(raw).trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1'));
+      const text=typeof value?.farewell==='string'?cleanMeetingNovelText(value.farewell):'';
+      if(!text||text.length>1000||/[<>]|\[\[/.test(text)||meetingCurrentClockConflict(text,at))return null;
+      const live=relation(p.id,c.id);
+      if(live!==r||r.status!=='matched'||r.remote_schedule!==plan||remoteDue(r)||r.mode!=='meeting'||r.active_meeting_id!==mid||
+         characterFrozen(p.id,c.id)||freezeEpoch(p.id,c.id)!==epoch||currentVoiceCall(p.id,c.id)||
+         getTaskState(p.id,c.id,'meeting')||meetingRerolls.has(pairKey(p.id,c.id))||episodeSignature(scene())!==signature||!archiveStoredCurrent())return null;
+      worldAssertCurrent(world);
+      const reply=write(p.id,c.id,'ai','meeting',text,'live');
+      reply.scene_location=activeMeetingLocationHistory(p,c).at(-1)?.location||r.meeting_location;
+      reply.scene_location_kind='stable';
+      reply.scene_location_signature=meetingSceneSignature(reply.text);
+      reply.scene_clock_at=new Date(at).toISOString();
+      plan.scene_notice_text=text;
+      event(p.id,c.id,'ai_message',c.name+' 与 '+p.name+' 道别：'+text.slice(0,180));
+      db.events.at(-1).message_id=reply.id;
+      r.updated_at=stamp();save();
+      return reply;
+    }catch{return null;}
+    finally{if(timeout&&typeof clearTimeout==='function')clearTimeout(timeout);}
+  }
   const remoteBusy=(p,c,r)=>{
     const q=queueInfo(p.id,c.id);
     return characterFrozen(p.id,c.id)||r.mode==='meeting'||!!currentVoiceCall(p.id,c.id)||q.status==='inflight'||!!q.count||!!getTaskState(p.id,c.id,'chat')?.inflight_token&&getTaskState(p.id,c.id,'chat')?.status==='inflight'||!!pairModelControllers.get(pairKey(p.id,c.id))?.size;
@@ -54,10 +130,10 @@
   }
   async function request(path,data){
     const [route,qs='']=path.split('?'), params=new URLSearchParams(qs);data=data||{};
-    const transitioned=applyScheduledFreezes();
+    const transitioned=applyScheduledFreezes(),remoteTransitions=applyScheduledRemotes();
     recoverVoiceCalls();
     const scopedPid=String(data.profileId||params.get('profileId')||''),scopedCid=String(data.characterId||params.get('characterId')||'');
-    const frozenAllowed=new Set(['/voice-call-end','/thread','/task-state','/memories','/memory-action','/nickname','/unmatch','/character-freeze','/proactive-check','/chat-flush','/chat-photo-read']);
+    const frozenAllowed=new Set(['/voice-call-end','/thread','/task-state','/memories','/memory-action','/nickname','/unmatch','/character-freeze','/character-remote','/proactive-check','/chat-flush','/chat-photo-read']);
     if(scopedPid&&scopedCid&&characterFrozen(scopedPid,scopedCid)&&!frozenAllowed.has(route))bodyErr('角色休眠中，请先解除冻结');
     if(scopedPid&&scopedCid&&currentVoiceCall(scopedPid,scopedCid)&&['/mode','/message','/reply','/message-regenerate','/chat-photos','/message-edit','/message-delete'].includes(route))bodyErr('请先结束当前语音通话');
     switch(route){
@@ -90,22 +166,47 @@
       }
       case '/character-remote':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
+        if(data.cancelSchedule===true||Object.prototype.hasOwnProperty.call(data,'startAt')){
+          if(!archiveStoredCurrent())bodyErr('存档已在其他页面更新，请刷新后再继续');
+          if(data.cancelSchedule===true){
+            if(!r.remote_schedule&&remoteOnly(r))bodyErr('已到开始时间，请关闭不见面模式');
+            delete r.remote_schedule;
+          }else{
+            if(characterFrozen(p.id,c.id)||remoteOnly(r))bodyErr('请先解除冷冻或关闭当前不见面模式');
+            const at=Date.parse(data.startAt);
+            if(!Number.isFinite(at)||at<=Date.now()||at%60000!==0)bodyErr('请选择未来的整分钟时间');
+            r.remote_schedule={id:uid(),at:new Date(at).toISOString(),created_at:stamp()};
+          }
+          r.updated_at=stamp();save();return {ok:true,relation:r,character:char(c,p.id)};
+        }
         if(remoteBusy(p,c,r)||!archiveStoredCurrent())bodyErr('请先完成当前互动或解除冻结，再切换仅限线上状态');
         if(data.retry===true){
           const e=r.remote?.events?.at(-1);if(e?.status!=='attempted')bodyErr('没有待重试的生活事件');e.status='pending';
-        }else if(!switchRemote(r,data.enabled,uid(),Date.now()))bodyErr('仅限线上状态未改变');
+        }else{
+          if(!switchRemote(r,data.enabled,uid(),Date.now()))bodyErr('仅限线上状态未改变');
+          delete r.remote_schedule;
+        }
         r.updated_at=stamp();save();return {ok:true,relation:r,character:char(c,p.id)};
       }
       case '/character-remote-tick':{
         const p=getP(data.profileId);
-        if(data.allow!==true||pub().mode!=='live')return {sent:[]};
+        const scheduledChanged=remoteTransitions.some(x=>x.profileId===p.id);
+        if(data.allow!==true||pub().mode!=='live')return {sent:[],changed:scheduledChanged};
+        for(const r of Object.values(db.relations)){
+          if(r.profile_id!==p.id||r.status!=='matched')continue;
+          const c=byId.get(r.character_id);
+          if(!c||!remoteSceneFarewellEligible(p,c,r))continue;
+          const reply=await pumpRemoteSceneFarewell(p,c,r);
+          const cutoff=applyScheduledRemotes().some(x=>x.profileId===p.id);
+          return {sent:[],changed:Boolean(reply||scheduledChanged||cutoff)};
+        }
         for(const r of Object.values(db.relations)){
           if(r.profile_id!==p.id||r.status!=='matched'||r.remote?.events?.at(-1)?.status!=='pending')continue;
           const c=byId.get(r.character_id);if(!c||remoteBusy(p,c,r))continue;
           const replies=await pumpRemoteEvent(p,c,r);
           return {sent:replies.length?[{characterId:c.id,characterName:c.name,replies}]:[],changed:true};
         }
-        return {sent:[]};
+        return {sent:[],changed:scheduledChanged};
       }
       case '/character-freeze':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
@@ -727,7 +828,7 @@
       case '/mode':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id),m=data.mode;
         if(!['chat','meeting'].includes(m))bodyErr('无效模式');
-        if(m==='meeting'&&remoteOnly(r))bodyErr('当前仅限线上互动');
+        if(m==='meeting'&&(remoteOnly(r)||remoteDue(r)))bodyErr('当前仅限线上互动');
         // Reject old automatic-transition requests from cached frontends.
         if(Object.prototype.hasOwnProperty.call(data,'autoArrivalId'))return {mode:r.mode,autoRejected:true};
         const proposedLoc=String(data.location||data.meetingLocation||'').trim().slice(0,40);

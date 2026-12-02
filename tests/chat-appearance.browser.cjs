@@ -45,11 +45,64 @@ function expectAttr(page,sel,attr,value){return page.waitForFunction(([selector,
     };
     const chat=async name=>{
       await page.locator('.thread-card').filter({hasText:name}).first().click();
-      await page.locator('[data-action="open-chat-appearance"]').waitFor();
+      await page.locator('#chat-input').waitFor();
+      assert.equal(await page.locator('.chat-header [data-action="open-chat-appearance"]').count(),0);
     };
-    const open=()=>page.getByRole('button',{name:'聊天外观',exact:true}).click();
+    const avatar=page.locator('.chat-avatar-trigger[data-action="open-char-hub"]');
+    const open=async()=>{
+      await avatar.click();
+      const card=page.locator('#modal-overlay .char-hub-grid').getByRole('button',{name:'聊天外观',exact:true});
+      await card.click();
+      await page.getByRole('dialog',{name:'聊天外观',exact:true}).waitFor();
+    };
     const mine='.chat-body .bubble-row.mine .ordinary-text-bubble',role='.chat-body .bubble-row:not(.mine) .ordinary-text-bubble';
-    await page.reload();await showMessages();await chat('Carlos');
+    await page.reload();await showMessages();
+    const world=page.locator('#world-anomaly-entry');
+    const worldRect=await world.boundingBox(),worldNode=await world.elementHandle();
+    assert.ok(worldRect,'world launcher is visible on the messages list');
+    for(const tab of ['profile','square','messages']){
+      await page.locator('#mobile-nav [data-tab="'+tab+'"]').click();
+      await page.locator('#mobile-nav [data-tab="'+tab+'"].active').waitFor();
+      assert.deepEqual(await world.boundingBox(),worldRect,'world launcher stays fixed across '+tab);
+      assert.ok(await world.evaluate((el,node)=>el===node,worldNode),'tab changes preserve the launcher DOM node');
+    }
+    await chat('Carlos');
+    for(const width of [320,390]){
+      await page.setViewportSize({width,height:680});
+      await page.locator('[data-action="toggle-chat-plus"]').click();
+      const plus=page.locator('#chat-plus-panel'),composer=page.locator('#chat-form'),nav=page.locator('#mobile-nav');
+      await plus.waitFor({state:'visible'});
+      const box=await world.boundingBox();
+      assert.ok(box&&box.x>=0&&box.x+box.width<=width,'world launcher is on screen');
+      for(const avoid of [plus,composer,nav]){
+        const r=await avoid.boundingBox();
+        assert.ok(r&&box.y+box.height<=r.y,'world launcher is above the mobile composer, expanded tools and tabs');
+      }
+      await page.locator('[data-action="toggle-chat-plus"]').click();
+      await plus.waitFor({state:'hidden'});
+    }
+    await page.locator('#chat-input').focus();
+    await page.setViewportSize({width:320,height:340});
+    await page.waitForFunction(()=>getComputedStyle(document.documentElement).getPropertyValue('--parallel-visible-height').trim()==='340px');
+    const shrunken=await world.boundingBox(),shrunkenComposer=await page.locator('#chat-form').boundingBox();
+    assert.ok(shrunken&&shrunkenComposer&&shrunken.y+shrunken.height<=shrunkenComposer.y,'launcher follows the reduced visual viewport with composer focused');
+    await page.locator('#chat-input').blur();
+    await page.setViewportSize({width:390,height:844});
+    await world.click();
+    await page.locator('#world-name').fill('测试扰动');
+    assert.equal(await world.isVisible(),false,'world launcher does not receive input through a modal');
+    await page.locator('#world-description').fill('验证跨页显示');
+    await page.locator('#world-create-btn').click();
+    const toggle=page.getByRole('switch',{name:'测试扰动'});
+    await expectAttr(page,'[role="switch"]','aria-checked','false');
+    await toggle.click();
+    await expectAttr(page,'#world-anomaly-entry','data-count','1');
+    await page.keyboard.press('Escape');
+    assert.equal(await world.getAttribute('aria-label'),'世界扰动，1 项生效');
+    await open();await page.keyboard.press('Escape');
+    await page.waitForFunction(()=>document.activeElement?.matches('.chat-avatar-trigger'));
+    await open();await page.getByRole('button',{name:'取消',exact:true}).click();
+    await page.waitForFunction(()=>document.activeElement?.matches('.chat-avatar-trigger'));
     await expectAttr(page,mine,'data-bubble-shape',null);
     await open();
     await page.locator('#chat-look-mine-shape').selectOption('ticket');
@@ -145,6 +198,7 @@ function expectAttr(page,sel,attr,value){return page.waitForFunction(([selector,
     assert.equal(await page.locator(role).evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(57, 33, 94)');
     if(fontFile)await loadedFont(mine);
     await open();await page.locator('#chat-look-reset').click();await page.locator('#chat-look-save').click();
+    await page.waitForFunction(()=>document.activeElement?.matches('.chat-avatar-trigger'));
     await expectAttr(page,mine,'data-bubble-shape',null);
     await expectAttr(page,role,'data-chat-font',null);
     assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('parallel-chat-appearance-v1:')).length),1);
@@ -157,6 +211,6 @@ function expectAttr(page,sel,attr,value){return page.waitForFunction(([selector,
       assert.equal(fonts,1,'reset cleans only that conversation’s saved font; cancel creates no record');
     }
     assert.deepEqual(errors,[]);assert.deepEqual(remote,[]);
-    console.log('Chat appearance browser: phone UI, defensive CSS, preview isolation, save/cancel, reload, two Profiles, sibling chat, day/night variants, reset and optional font import passed.');
+    console.log('Parallel UI browser: floating World Anomalies, dedicated-space chat appearance, defensive CSS, preview isolation, save/cancel, reload, two Profiles, sibling chat, day/night variants, reset and optional font import passed.');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>server.close());

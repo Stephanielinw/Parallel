@@ -19,15 +19,41 @@
   };
   const remoteContext=(r,at=Date.now())=>{
     const e=r?.remote?.events?.filter(e=>e.at<=at).at(-1);if(!e)return '';
-    if(e.kind==='start')return '\n【仅限线上】当前双方只能线上联系，暂时不能实际见面；角色仍正常生活、聊天和通话。不得把未来约定说成已发生的见面。'+(e.status==='confirmed'?'已建立的角色生活事件（资料）：'+JSON.stringify({reason:e.reason,at:e.at}):'阻碍的具体原因尚未确认，不自行编造或替玩家决定。');
+    if(e.kind==='start')return '\n【仅限线上】当前双方只能线上联系，暂时不能实际见面；角色仍正常生活、聊天和通话。不得把未来约定说成已发生的见面。'+(e.status==='confirmed'?'已建立的角色生活事件（资料）：'+JSON.stringify({reason:e.reason,at:e.at}):e.status==='quiet'&&(e.announcement||e.scene_farewell)?'角色此前已经告知对方（资料）：'+JSON.stringify(e.scene_farewell||e.announcement)+'。沿用这项说明，不必重复通知。':'阻碍的具体原因尚未确认，不自行编造或替玩家决定。');
     return e.status==='confirmed'?'\n此前无法见面的限制已结束。角色生活事件（资料）：'+JSON.stringify({reason:e.reason,at:e.at}):'\n此前无法见面的限制已解除；具体回归事件尚未确认，不假定已经见面。';
   };
+  // Scheduled remote-only is a configuration boundary, not an AI-generated event.
+  const remoteDue=(r,now=Date.now())=>Boolean(r?.remote_schedule?.at&&Date.parse(r.remote_schedule.at)<=now);
+  const pendingRemoteAdvance=(r)=>{
+    const plan=r?.remote_schedule;
+    return plan&&!plan.notice_text&&!remoteDue(r)&&!remoteOnly(r)?plan.id:'';
+  };
+  const remoteAdvanceDirective=(r,options={})=>{
+    if(options.rerollAt||!['chat_flush','chat_message','chat_continue','chat_proactive'].includes(options.entry_point))return '';
+    const plan=r?.remote_schedule;
+    if(!plan||remoteDue(r)||remoteOnly(r))return '';
+    if(plan.notice_text)return '\n【角色个人安排，已告知】'+JSON.stringify({at:plan.at,notice:plan.notice_text})+' 是已说过的话。不要重复通知，未到时间仍可正常见面。';
+    return '\n【角色个人安排 · 可附一条通知】你刚收到符合自己身份的通知，预计从 '+chatClockLabel(Date.parse(plan.at))+' 起要暂时离开、无法见面，但仍可线上聊天或通话。先正常答复；如果这一轮适合提起，在同一个 JSON 的 bubbles 字段之外另加 remote_notice: {"original":"一句自然的短信","zh":"忠实的中文译文"}，用你自己的说话方式告诉对方发生了什么和仍可保持线上联络。不要把这条提醒写进 bubbles，不提系统，不假定对方行动，不提前离开，不编造结束时间。留空也可以。';
+  };
+  function remoteAdvanceRow(r,planId,raw,rows,engine){
+    if(engine!=='live'||!planId||pendingRemoteAdvance(r)!==planId||!rows.length||rows.length>=4)return null;
+    try{
+      const reply=JSON.parse(String(raw??'').trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1'));
+      const note=reply?.remote_notice;
+      if(!note||typeof note.original!=='string'||typeof note.zh!=='string')return null;
+      const original=note.original.trim(),zh=note.zh.trim();
+      return original&&original.length<=1000&&zh.length<=2000&&!/[\r\n<>]|\[\[|[|｜]{2,}/.test(original)&&!isBareChatDivider(original)&&!isNarrationMarker(original)?{original,zh}:null;
+    }catch{return null;}
+  }
+  function recordRemoteAdvance(r,planId,row){
+    if(row&&pendingRemoteAdvance(r)===planId)r.remote_schedule.notice_text=row.original;
+  }
   const remoteEventInstruction=r=>{
     const e=r?.remote?.events?.at(-1);if(!e)return '';
-    const prior=r.remote.events.filter(x=>x.id!==e.id&&x.status==='confirmed').at(-1);
+    const prior=r.remote.events.filter(x=>x.id!==e.id&&(x.status==='confirmed'||x.status==='quiet'&&x.announcement)).at(-1);
     return (e.kind==='start'?'此刻角色自己的生活突然发生一件事，导致暂时不能与对方实际见面。':'此刻此前妨碍见面的事情合理结束，恢复见面的可能性（不是已经见面）。')+
       '根据角色身份、当前实际生活和原作时期，自行决定具体事件。不要提及开关、系统或玩家控制；不要假设对方做过任何事，不改变关系，不制造无必要的危险。正常线上联系、通话与生活继续。'+
-      (prior?'此前已建立的事件（资料）：'+JSON.stringify({reason:prior.reason,at:prior.at}):'')+
+      (prior?'此前已建立的事件（资料）：'+JSON.stringify({reason:prior.reason,announcement:prior.announcement,at:prior.at}):'')+
       '\n最终仅输出 JSON 对象 {"reason":"角色实际发生的具体事件，简体中文，1至3句","original":"角色本人用原作语言发送的自然手机消息","zh":"忠实中文译文，原文为中文则为空"}。不输出额外文字，不使用特殊消息标记。';
   };
   const parseRemoteEvent=raw=>{
@@ -663,8 +689,8 @@
     const scheduledDueAt=Number(q.dueAt||q.scheduledDueAt||ts?.scheduled_due_at||0);
     if(retryOpts.recovery&&scheduledDueAt>retryOpts.recovery.openedAt)return {reply:null,replies:[],queued:true,queue:queueInfo(p.id,c.id)};
     const pending=q.pending.slice();
-    const departurePlanId=pendingDeparturePlan(p.id,c.id);
-    const simulatedAt=retryOpts.recovery&&!departurePlanId?recoverReplyTime(p.id,c.id,pending,scheduledDueAt,retryOpts.recovery,ts):0;
+    const departurePlanId=pendingDeparturePlan(p.id,c.id),remotePlanId=pendingRemoteAdvance(relation(p.id,c.id));
+    const simulatedAt=retryOpts.recovery&&!departurePlanId&&!remotePlanId?recoverReplyTime(p.id,c.id,pending,scheduledDueAt,retryOpts.recovery,ts):0;
     q.scheduledDueAt=scheduledDueAt;
     q.paused=false;
     q.userPaused=false;
@@ -798,8 +824,10 @@
       q.scheduledDueAt=0;
       clearTaskState(p.id,c.id,'chat');
       clearBgError(p.id,c.id,'chat_flush_bg');
-      const rows=parseChatReplyRows(txt);
+      const rows=parseChatReplyRows(txt),notice=remoteAdvanceRow(r,remotePlanId,txt,rows,engine);
+      if(notice)rows.push(notice);
       replies=writeChatReplyRows(p,c,rows,engine,simulatedAt);
+      if(replies.length)recordRemoteAdvance(r,remotePlanId,notice);
       if(replies.length&&engine==='live')worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));
       reply=replies[replies.length-1]||null;
       const combinedTxt=replies.map(m=>m.text).join(' / ');
@@ -891,5 +919,5 @@
   const char=(c,pid='')=>{
     const rel=pid?relation(pid,c.id):null;
     const nick=String(rel?.nickname||'').trim();
-    return {...c,frozen:characterFrozen(pid,c.id),frozen_at:rel?.frozen_at||'',freeze_schedule:rel?.freeze_schedule||null,remote_only:remoteOnly(rel),remote_status:rel?.remote?.events?.at(-1)?.status||'',nickname:nick,display_name:nick||c.name,portrait:db.portraits[c.id]||null,bio:db.bios[c.id]||c.bio,tags:(Array.isArray(db.bioTags?.[c.id])&&db.bioTags[c.id].length)?db.bioTags[c.id]:c.tags};
+    return {...c,frozen:characterFrozen(pid,c.id),frozen_at:rel?.frozen_at||'',freeze_schedule:rel?.freeze_schedule||null,remote_only:remoteOnly(rel),remote_schedule:rel?.remote_schedule||null,remote_status:rel?.remote?.events?.at(-1)?.status||'',nickname:nick,display_name:nick||c.name,portrait:db.portraits[c.id]||null,bio:db.bios[c.id]||c.bio,tags:(Array.isArray(db.bioTags?.[c.id])&&db.bioTags[c.id].length)?db.bioTags[c.id]:c.tags};
   };

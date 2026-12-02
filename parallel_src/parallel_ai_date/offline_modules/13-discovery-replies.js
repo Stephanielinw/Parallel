@@ -362,7 +362,7 @@
       updated_at:stamp()
     };
     save();
-    const clockNow=Date.now(),departurePlanId=pendingDeparturePlan(p.id,c.id);
+    const clockNow=Date.now(),departurePlanId=pendingDeparturePlan(p.id,c.id),remotePlanId=mode==='chat'?pendingRemoteAdvance(r):'';
     let engine='demo',warning='',txt='',apiError=null,sceneTurn=null,sceneLocation=null,worldRaw='';
     const turnWorld=worldPlan(p,c.id);
     if(curMode==='live'){
@@ -423,7 +423,7 @@
     inflightControllers.delete(tKey);
     const curRel=relation(p.id,c.id);
     const curTs=getTaskState(p.id,c.id,mode);
-    if(characterFrozen(p.id,c.id)||!curTs||curTs.inflight_token!==token||curTs.revision!==generation||curRel?.status!=='matched'||curRel?.mode!==mode||(mode==='meeting'&&activeMid&&curRel?.active_meeting_id!==activeMid)){
+    if(characterFrozen(p.id,c.id)||!curTs||curTs.inflight_token!==token||curTs.revision!==generation||curRel?.status!=='matched'||curRel?.mode!==mode||(mode==='meeting'&&(remoteDue(curRel)||!archiveStoredCurrent()||activeMid&&curRel?.active_meeting_id!==activeMid))){
       return {reply:null,replies:[],discarded:true,taskState:getTaskState(p.id,c.id,mode)};
     }
     if(engine==='error'){
@@ -454,8 +454,11 @@
     }
     clearTaskState(p.id,c.id,mode);
     const bubbleTexts=mode==='chat'?splitChatBubbles(txt):[cleanMeetingNovelText(txt)];
-    const replies=mode==='chat'?writeChatReplyRows(p,c,parseChatReplyRows(txt),engine):bubbleTexts.map(bTxt=>write(p.id,c.id,'ai',mode,bTxt,engine));
+    const chatRows=mode==='chat'?parseChatReplyRows(txt):[],remoteNotice=remoteAdvanceRow(curRel,remotePlanId,txt,chatRows,engine);
+    if(remoteNotice)chatRows.push(remoteNotice);
+    const replies=mode==='chat'?writeChatReplyRows(p,c,chatRows,engine):bubbleTexts.map(bTxt=>write(p.id,c.id,'ai',mode,bTxt,engine));
     const reply=replies[replies.length-1]||null;
+    if(reply)recordRemoteAdvance(curRel,remotePlanId,remoteNotice);
     if(reply&&engine==='live')worldAccept(p,c,worldRaw||txt,replies.map(m=>m.text).join(' / '));
     if(reply&&mode==='meeting'){
       // Every successful turn carries an explicit scene position, even if the
@@ -565,7 +568,7 @@
     if(currentVoiceCall(p.id,c.id))return {replies:[],skipped:'voice-call-active'};
     if(characterFrozen(p.id,c.id))return {replies:[],skipped:'character-frozen'};
     if(isBackground&&!proactiveActivityAllows(p,c))return {replies:[],skipped:'role-busy'};
-    const departurePlanId=pendingDeparturePlan(p.id,c.id);
+    const departurePlanId=pendingDeparturePlan(p.id,c.id),remotePlanId=pendingRemoteAdvance(relation(p.id,c.id));
     const farewellPlan=reason==='freeze_farewell'?relation(p.id,c.id)?.freeze_schedule:null;
     if(reason==='freeze_farewell'&&(!farewellPlan||!farewellPlan.farewell||farewellPlan.farewell_text))return {replies:[],skipped:'farewell-unavailable'};
     const epoch=freezeEpoch(p.id,c.id),reconnecting=Boolean(freezeReconnect(p.id,c.id)&&!freezeReconnect(p.id,c.id).explanation);
@@ -619,7 +622,10 @@
     }
     if(departurePlanId&&engine==='demo')txt='刚收到一条通知，有件事需要我去处理，到时候可能得离开一段时间。|||等忙完再跟你说。';
     else if(reconnecting&&engine==='demo')txt='这段时间有些自己的事情要处理，一直没顾上联系你。|||最近怎么样？';
-    const replies=writeChatReplyRows(p,c,parseChatReplyRows(txt).slice(0,3),engine);
+    const rows=parseChatReplyRows(txt).slice(0,3),notice=remoteAdvanceRow(currentRel,remotePlanId,txt,rows,engine);
+    if(notice)rows.push(notice);
+    const replies=writeChatReplyRows(p,c,rows,engine);
+    if(replies.length)recordRemoteAdvance(currentRel,remotePlanId,notice);
     if(replies.length&&engine==='live')worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));
     const lastReply=replies[replies.length-1]||null;
     if(lastReply){
@@ -674,7 +680,7 @@
         if(actual?.location)sceneLoc=actual;
       }
       const live=relation(p.id,c.id),current=messagesOf(p.id,c.id).filter(m=>m.mode==='meeting'&&m.meeting_id===mid&&!m.recalled&&m.engine!=='recalled');
-      if(meetingRerolls.get(key)!==roll||live?.status!=='matched'||live.mode!=='meeting'||live.active_meeting_id!==mid||episodeSignature(current)!==before||!archiveStoredCurrent()){
+      if(meetingRerolls.get(key)!==roll||live?.status!=='matched'||live.mode!=='meeting'||remoteDue(live)||live.active_meeting_id!==mid||episodeSignature(current)!==before||!archiveStoredCurrent()){
         return {ok:false,removedIds:[],replies:[],reply:null,warning:'见面状态或原文已变化，已丢弃迟到的重 Roll 结果。'};
       }
       worldAssertCurrent(turnWorld);
