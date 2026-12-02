@@ -2779,13 +2779,15 @@
     Boolean(slot)&&!slot.is_planned&&!slot.is_unconfirmed&&
     (slot.source==='meeting'||slot.source==='chat_update');
   const diarySourceEvidence=(p,c,dateStr,survRec)=>{
-    const all=Array.isArray(survRec?.slots)?survRec.slots:[];
+    const created=Date.parse(relation(p.id,c.id)?.diary_created_at||'');
+    const floor=Number.isFinite(created)&&localDateStr(created)===dateStr?hhmmToMin(fmtHHMM(created)):0;
+    const all=(Array.isArray(survRec?.slots)?survRec.slots:[]).filter(s=>s&&hhmmToMin(s.start)>=floor);
     const actual=all.filter(isDiaryObservedSlot);
     const projected=all.filter(s=>s&&!isDiaryObservedSlot(s));
     const meetingRecords=(db.meetings||[]).filter(m=>m.profile_id===p.id&&m.character_id===c.id&&Array.isArray(m.entries)&&m.entries.some(e=>e.sender==='user')&&
       m.started_at&&(localDateStr(m.started_at)===dateStr||localDateStr(m.ended_at||m.finished_at||m.started_at)===dateStr));
     const messages=messagesOf(p.id,c.id).filter(m=>m.created_at&&localDateStr(m.created_at)===dateStr&&
-      m.engine!=='recalled'&&!m.recalled);
+      m.engine!=='recalled'&&!m.recalled&&(!Number.isFinite(created)||Date.parse(m.created_at)>=created));
     const ownLife=all.filter(s=>s?.source==='life_simulation'&&s.is_simulated===true&&!s.is_planned&&!s.is_unconfirmed&&s.simulation_receipt);
     return {actual,projected:projected.filter(s=>!ownLife.includes(s)),meetingRecords,messages,ownLife};
   };
@@ -2878,7 +2880,7 @@
         const turns=(m.entries||[]).filter(e=>e.sender==='user'||e.sender==='ai').slice(-4);
         return '已发生的见面 '+String(m.started_at||'')+' 至 '+String(m.ended_at||m.finished_at||'')+'，最后确认地点：'+String(m.location||'未知')+'；末尾原文：'+turns.map(e=>(e.sender==='user'?p.name:c.name)+'：'+String(e.text||'').replace(/\s+/g,' ').slice(0,180)).join(' / ');
       }).join('\n')||'没有确认的线下见面';
-      const dayMsgs=messagesOf(p.id,c.id).filter(m=>m.created_at&&localDateStr(m.created_at)===dStr&&m.engine!=='recalled');
+      const dayMsgs=evidence.messages;
       const chatTxt=dayMsgs.length?dayMsgs.slice(-8).map(m=>`${m.sender==='user'?p.name:c.name}：${m.text.slice(0,80)}`).join('\n'):'当日无手机聊天';
       const sys=`你是 ${c.name}（来自《${c.source}》· ${c.version}，设定：${c.canon}）。现在是午夜 00:00 之后，请根据你【${dStr} 全天的监控行踪记录】写一篇你自己的第一人称私密日记。现实日历日期仅用于应用调度与记录；原作时期、人物年龄、历史事件与技术水平保持对应版本，不因现实年份改变。
 核心铁律（必须严格遵守）：

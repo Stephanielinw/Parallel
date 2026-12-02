@@ -2075,15 +2075,15 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
       <div class="modal-head-bar">
         <div class="modal-head-titles">
           <h2>${esc(dName)} 的日记本</h2>
-          <p class="caption">零点自动结算 · 重新打开应用时检查有资格的历史日期</p>
+          <p class="caption">${globalThis.ParallelOffline?'零点自动结算 · 重新打开应用时检查有资格的历史日期':'本地服务旧版日记 · 新版自动结算与策略仅在网页 / 单 HTML 版支持'}</p>
         </div>
         <div class="modal-head-controls">
           <div class="modal-date-picker" data-action="open-date-picker" title="点击打开日历选择日记日期">
             ${I('calendar')}
             <input type="date" id="diary-date-input" class="modal-date-input" value="${esc(curDiaryDate)}" max="${esc(maxDiaryDate)}" aria-label="选择日记日期">
           </div>
-          ${!isLatest?`<button type="button" class="btn soft tiny-btn" data-action="select-diary-date" data-date="${esc(maxDiaryDate)}">最新一篇</button>`:''}
-          ${globalThis.ParallelOffline?`<div class="modal-head-controls">${['active','daily','off'].map(mode=>`<button type="button" class="btn ${data.diaryMode===mode?'primary':'soft'} tiny-btn" data-action="diary-mode" data-mode="${mode}" data-date="${esc(curDiaryDate)}">${mode==='active'?'互动日记':mode==='daily'?'独立生活日记':'停止生成'}</button>`).join('')}</div>`:''}
+          ${!isLatest&&data.latestDate?`<button type="button" class="btn soft tiny-btn" data-action="select-diary-date" data-date="${esc(data.latestDate)}">最新一篇</button>`:''}
+          ${globalThis.ParallelOffline?`<div class="modal-head-controls">${['active','daily','off'].map(mode=>`<button type="button" class="btn ${data.diaryMode===mode?'primary':'soft'} tiny-btn" data-action="diary-mode" data-mode="${mode}" data-date="${esc(curDiaryDate)}">${mode==='active'?'互动日记':mode==='daily'?'独立生活日记':'停止生成'}</button>`).join('')}</div>`:state.settings?.mode==='live'?`<button type="button" class="btn soft tiny-btn" data-action="refresh-diary" data-date="${esc(curDiaryDate)}">${I('refresh')} 重新执笔</button>`:''}
         </div>
       </div>
       ${data.bgError?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>上次自动执笔日记未成功（${esc(data.bgError.error_code)}：${esc(data.bgError.title)}），当前展示已保留的日记内容。</span></div>`:''}
@@ -3809,7 +3809,8 @@ if(a==='refresh-surveillance')return openSurveillanceModal(true,el.dataset.date|
     if(a==='surv-life-limit'||a==='surv-life-auto'){try{const result=await api('/settings',a==='surv-life-limit'?{life_daily_limit:Number(el.dataset.limit)}:{life_auto_enabled:el.dataset.enabled==='true'});state.settings=result.settings;return openSurveillanceModal(false);}catch(e){toast(e.message);return;}}
 if(a==='select-surv-date')return openSurveillanceModal(false,el.dataset.date||'');
 if(a==='open-diary')return openDiaryModal('',false);
-if(a==='diary-mode'){const pid=state.activeId,cid=state.threadId;try{await api('/diary-mode',{profileId:pid,characterId:cid,mode:el.dataset.mode});if(isCurrentPair(pid,cid))await openDiaryModal(el.dataset.date||'');}catch(e){toast(e.message);}return;}
+if(a==='refresh-diary'&&!globalThis.ParallelOffline)return openDiaryModal(el.dataset.date||'',true);
+if(a==='diary-mode'){if(!globalThis.ParallelOffline)return toast('日记策略仅在网页版 / 单 HTML 版支持');const pid=state.activeId,cid=state.threadId;try{await api('/diary-mode',{profileId:pid,characterId:cid,mode:el.dataset.mode});if(isCurrentPair(pid,cid))await openDiaryModal(el.dataset.date||'');}catch(e){toast(e.message);}return;}
 if(a==='select-diary-date')return openDiaryModal(el.dataset.date||'',false);
 if(a==='surv-enter-meeting'){
   const loc=el.dataset.loc||'';
