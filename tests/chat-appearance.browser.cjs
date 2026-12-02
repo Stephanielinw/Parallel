@@ -1,0 +1,162 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http');
+const {chromium,webkit}=require('playwright');
+const root=path.resolve(__dirname,'../public/parallel');
+const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript','.css':'text/css','.png':'image/png','.webp':'image/webp'};
+const server=http.createServer((req,res)=>{
+  const pathname=new URL(req.url,'http://localhost').pathname;
+  const file=path.join(root,pathname==='/'?'index.html':pathname);
+  if(!file.startsWith(root+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);return res.end();}
+  res.setHeader('Content-Type',mime[path.extname(file)]||'application/octet-stream');
+  if(pathname==='/')return res.end(fs.readFileSync(file,'utf8').replace('<script src="/app.js" defer>','<script src="/offline.js" defer></script><script src="/app.js" defer>'));
+  fs.createReadStream(file).pipe(res);
+});
+const CID='re-game:carlos:re3',OTHER='re-game:leon:re2';
+function expectAttr(page,sel,attr,value){return page.waitForFunction(([selector,key,v])=>document.querySelector(selector)?.getAttribute(key)===v,[sel,attr,value]);}
+(async()=>{
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const origin='http://127.0.0.1:'+server.address().port,engine=process.env.TEST_BROWSER==='webkit'?webkit:chromium;
+  const browser=await engine.launch(engine===chromium?{executablePath:process.env.CHROMIUM_EXECUTABLE_PATH||undefined}:{});
+  try{
+    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+    const page=await context.newPage(),errors=[],remote=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('**/*',route=>{
+      if(route.request().url().startsWith(origin))return route.continue();
+      remote.push(route.request().url());return route.abort();
+    });
+    await page.goto(origin);
+    await page.waitForFunction(()=>Boolean(window.ParallelOffline));
+    await page.evaluate(([cid,other])=>{
+      const engine=window.ParallelOffline,pack=JSON.parse(engine.exportData()),iso='2026-12-02T10:00:00Z';
+      pack.data.profiles=['a','b'].map(id=>({id,name:'Profile '+id,age:25,gender:'female',interested_in:['all'],min_age:18,max_age:65,sources:[],interests:[],bio:'',intent:'',avatar:'',role_character_id:'',created_at:iso}));
+      pack.data.relations={};
+      pack.data.messages=[];
+      for(const [pid,c] of [['a',cid],['b',cid],['a',other]]){
+        pack.data.relations[pid+'|'+c]={profile_id:pid,character_id:c,status:'matched',mode:'chat',updated_at:iso};
+        for(const [sender,text] of [['ai','回信示例'],['user','你好，聊天外观']])pack.data.messages.push({id:pid+c+sender,profile_id:pid,character_id:c,sender,mode:'chat',engine:'live',text,created_at:iso});
+      }
+      engine.importData(JSON.stringify(pack));localStorage.setItem('parallel-active-profile','a');
+    },[CID,OTHER]);
+    const showMessages=async()=>{
+      const mode=page.locator('#modal-overlay [data-action="choose-api-mode"][data-demo="no"]');
+      await mode.waitFor({timeout:12000});await mode.click();
+      await page.locator('#mobile-nav [data-tab="messages"]').click();
+    };
+    const chat=async name=>{
+      await page.locator('.thread-card').filter({hasText:name}).first().click();
+      await page.locator('[data-action="open-chat-appearance"]').waitFor();
+    };
+    const open=()=>page.getByRole('button',{name:'聊天外观',exact:true}).click();
+    const mine='.chat-body .bubble-row.mine .ordinary-text-bubble',role='.chat-body .bubble-row:not(.mine) .ordinary-text-bubble';
+    await page.reload();await showMessages();await chat('Carlos');
+    await expectAttr(page,mine,'data-bubble-shape',null);
+    await open();
+    await page.locator('#chat-look-mine-shape').selectOption('ticket');
+    await page.locator('#chat-look-role-shape').selectOption('paper');
+    await page.locator('summary').filter({hasText:'高级气泡 CSS'}).click();
+    await page.locator('#chat-look-mine-css').fill('background-image: url(https://example.com/unwanted);');
+    await page.locator('#chat-look-save').click();
+    await page.locator('#chat-look-error').waitFor({state:'visible'});
+    await expectAttr(page,mine,'data-bubble-shape',null);
+    await page.locator('#chat-look-mine-css').fill('box-shadow: 9999rem 0 red;');
+    await page.locator('#chat-look-save').click();
+    await page.locator('#chat-look-error').waitFor({state:'visible'});
+    await expectAttr(page,mine,'data-bubble-shape',null);
+    await page.locator('#chat-look-mine-css').fill('.bubble { border-radius: 7px 24px; border-style: dashed; box-shadow: 2px 4px 8px currentColor; background-image: linear-gradient(120deg, #fce8ee, #f1e7ff); }');
+    assert.equal(await page.locator('#chat-look-mine-preset option').count(),4,'default and three distinct built-ins');
+    await page.locator('#chat-look-mine-css').fill('border-color:#d090c1;border-width:2px;border-style:solid;border-radius:7px 24px;background-color:#fce8ee;');
+    await page.locator('#chat-look-night').click();
+    await page.locator('#chat-look-mine-css').fill('border-color:#9076be;border-width:3px;border-style:dashed;border-radius:12px;background-color:#39215e;');
+    await page.locator('#chat-look-day').click();
+    await page.locator('#chat-look-preset-name').fill('我的信纸');
+    await page.locator('#chat-look-preset-save').click();
+    const presetValue=await page.locator('#chat-look-mine-preset').inputValue();
+    assert.match(presetValue,/^user-/);
+    await page.locator('#chat-look-role-preset').selectOption(presetValue);
+    assert.equal(await page.locator('#chat-look-role-preset option:checked').textContent(),'我的信纸');
+    assert.equal(await page.locator('#chat-look-preview .ordinary-text-bubble').first().evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(252, 232, 238)');
+
+    await page.locator('#chat-look-font').selectOption('serif');
+    await page.locator('#chat-look-size').selectOption('large');
+    await expectAttr(page,'#chat-look-preview .chat-look-preview-mine','data-bubble-shape','ticket');
+    await expectAttr(page,mine,'data-bubble-shape',null);
+    await page.locator('#chat-look-night').click();
+    await page.locator('#chat-look-mine-shape').selectOption('pill');
+    await page.locator('#chat-look-role-shape').selectOption('outline');
+    await expectAttr(page,'#chat-look-preview','data-chat-preview-theme','night');
+    await page.locator('#chat-look-day').click();
+    assert.equal(await page.locator('#chat-look-mine-shape').inputValue(),'ticket');
+    if(process.env.CHAT_APPEARANCE_SCREENSHOT){
+      await page.locator('summary').filter({hasText:'高级气泡 CSS'}).click();
+      await page.waitForFunction(()=>getComputedStyle(document.querySelector('#toast')).opacity==='0');
+      await page.locator('#chat-look-title').evaluate(el=>el.closest('.modal').scrollTop=0);
+      await page.screenshot({path:process.env.CHAT_APPEARANCE_SCREENSHOT});
+    }
+    await page.locator('#chat-look-save').click();
+    await expectAttr(page,mine,'data-bubble-shape','ticket');
+    await expectAttr(page,role,'data-bubble-shape','paper');
+    await expectAttr(page,mine,'data-chat-font','serif');
+    assert.equal(await page.locator(mine).evaluate(el=>getComputedStyle(el).fontSize),'18px');
+    assert.equal(await page.locator(mine).evaluate(el=>getComputedStyle(el).borderTopStyle),'solid');
+    assert.equal(await page.locator(mine).evaluate(el=>getComputedStyle(el).borderTopWidth),'2px');
+    assert.equal(await page.locator(role).evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(252, 232, 238)');
+    await open();await page.locator('#chat-look-reset').click();
+    await page.getByRole('button',{name:'取消',exact:true}).click();
+    await expectAttr(page,mine,'data-bubble-shape','ticket');
+    await page.locator('[data-action="back-threads"]').click();
+    await chat('Leon');await expectAttr(page,mine,'data-bubble-shape',null);
+    await open();await page.locator('#chat-look-role-preset').selectOption(presetValue);
+    await page.locator('#chat-look-save').click();
+    assert.equal(await page.locator(role).evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(252, 232, 238)');
+
+    const fontFile=process.env.CHAT_APPEARANCE_FONT_FIXTURE;
+    const fontInput=page.locator('#chat-look-font-file');
+    const loadedFont=selector=>page.waitForFunction(sel=>getComputedStyle(document.querySelector(sel)).fontFamily.includes('ParallelChatFont_'),selector);
+    if(fontFile){
+      await open();
+      const malformed=Buffer.alloc(24);malformed.writeUInt32BE(0x00010000);
+      await fontInput.setInputFiles({name:'corrupt.ttf',mimeType:'font/ttf',buffer:malformed});
+      await page.getByText('无法读取这个字体文件；未更改现有字体。').waitFor();
+      assert.equal(await page.locator('#chat-look-font').inputValue(),'');
+      await fontInput.setInputFiles(fontFile);
+      await loadedFont('#chat-look-preview .ordinary-text-bubble');
+      await expectAttr(page,mine,'data-chat-font',null);
+      await page.getByRole('button',{name:'取消',exact:true}).click();
+      assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('parallel-chat-appearance-v1:')).length),2);
+      await open();await fontInput.setInputFiles(fontFile);await loadedFont('#chat-look-preview .ordinary-text-bubble');
+      await page.locator('#chat-look-save').click();await loadedFont(mine);
+      await page.locator('[data-action="back-threads"]').click();
+      await chat('Carlos');await expectAttr(page,mine,'data-chat-font','serif');
+      await open();await fontInput.setInputFiles(fontFile);await loadedFont('#chat-look-preview .ordinary-text-bubble');
+      await page.locator('#chat-look-save').click();await loadedFont(mine);
+    }
+    await page.evaluate(()=>{localStorage.setItem('parallel-active-profile','b');localStorage.setItem('parallel-ui-theme','night');});
+    await page.reload();await showMessages();await chat('Carlos');
+    await expectAttr(page,mine,'data-bubble-shape',null);
+    await open();
+    assert.equal(await page.locator('#chat-look-mine-preset option').count(),4,'custom CSS presets must not leak across Profiles');
+    await page.getByRole('button',{name:'取消',exact:true}).click();
+    await page.evaluate(()=>localStorage.setItem('parallel-active-profile','a'));
+    await page.reload();await showMessages();await chat('Carlos');
+    await expectAttr(page,mine,'data-bubble-shape','pill');
+    await expectAttr(page,role,'data-bubble-shape','outline');
+    assert.equal(await page.locator(mine).evaluate(el=>getComputedStyle(el).borderTopWidth),'3px');
+    assert.equal(await page.locator(role).evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(57, 33, 94)');
+    if(fontFile)await loadedFont(mine);
+    await open();await page.locator('#chat-look-reset').click();await page.locator('#chat-look-save').click();
+    await expectAttr(page,mine,'data-bubble-shape',null);
+    await expectAttr(page,role,'data-chat-font',null);
+    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('parallel-chat-appearance-v1:')).length),1);
+    if(fontFile){
+      await page.locator('[data-action="back-threads"]').click();await chat('Leon');await loadedFont(mine);
+      const fonts=await page.evaluate(async()=>new Promise((resolve,reject)=>{
+        const r=indexedDB.open('parallel-chat-appearance',1);r.onerror=()=>reject(r.error);
+        r.onsuccess=()=>{const db=r.result,g=db.transaction('fonts').objectStore('fonts').count();g.onsuccess=()=>{db.close();resolve(g.result);};};
+      }));
+      assert.equal(fonts,1,'reset cleans only that conversation’s saved font; cancel creates no record');
+    }
+    assert.deepEqual(errors,[]);assert.deepEqual(remote,[]);
+    console.log('Chat appearance browser: phone UI, defensive CSS, preview isolation, save/cancel, reload, two Profiles, sibling chat, day/night variants, reset and optional font import passed.');
+  }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>server.close());

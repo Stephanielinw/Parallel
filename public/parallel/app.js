@@ -14,6 +14,340 @@ function renderAppearanceSettings(){
   const night=document.documentElement.dataset.parallelTheme==='night';
   return '<div class="terminal-card"><div class="kicker">APPEARANCE</div><h3>界面配色</h3><p class="caption">仅改变当前浏览器的界面外观，不影响任何角色或聊天记录。</p><div class="theme-options"><button type="button" class="theme-option" data-action="ui-theme" data-theme="day" aria-pressed="'+String(!night)+'"><span class="theme-swatch day" aria-hidden="true"><span></span><span></span><span></span></span><b>奶油日光</b><small>原版配色</small></button><button type="button" class="theme-option" data-action="ui-theme" data-theme="night" aria-pressed="'+String(night)+'"><span class="theme-swatch night" aria-hidden="true"><span></span><span></span><span></span></span><b>深蓝夜幕</b><small>普鲁士蓝 · 深紫</small></button></div></div>';
 }
+/* CHAT APPEARANCE DATA BEGIN */
+const CHAT_LOOK_SHAPES=Object.freeze([['','跟随主题'],['pill','圆软胶囊'],['ticket','斜角便笺'],['paper','双线信纸'],['outline','轻描外框']]);
+const CHAT_LOOK_FONTS=Object.freeze([['','跟随主题'],['system','现代黑体'],['serif','书信宋体'],['rounded','亲切圆体'],['mono','终端等宽']]);
+const CHAT_LOOK_SIZES=Object.freeze([['','跟随主题'],['small','小'],['regular','中'],['large','大']]);
+function chatLookChoice(value,choices){return choices.some(([id])=>id===value)?value:'';}
+const CHAT_LOOK_CSS_LIMIT=1800;
+function safeChatBubbleCSS(raw){
+  if(typeof raw!=='string'||!raw.trim())return '';
+  if(raw.length>CHAT_LOOK_CSS_LIMIT)return null;
+  let s=raw.trim().replace(/\/\*[\s\S]*?\*\//g,'');
+  const wrapper=s.match(/^\.bubble\s*\{([^{}]*)\}\s*$/i);
+  if(wrapper)s=wrapper[1];
+  if(/[{}<>@\\!]/.test(s)||/\b(?:url|var|env|attr|image|image-set|cross-fade|element|expression|paint)\s*\(/i.test(s))return null;
+  const style=typeof document!=='undefined'?document.createElement('span').style:null;
+  if(!style)return null;
+  const accepted=new Set();
+  const props=new Set(['color','background-color','background-image','border-color','border-width','border-style','border-radius','box-shadow','text-shadow']);
+  for(const part of s.split(';')){
+    if(!part.trim())continue;
+    const pos=part.indexOf(':');
+    if(pos===-1)return null;
+    const key=part.slice(0,pos).trim().toLowerCase(),value=part.slice(pos+1).trim();
+    if(!props.has(key)||!value||/^(?:inherit|initial|unset|revert(?:-layer)?)$/i.test(value))return null;
+    if(key==='background-image'&&!/^(?:linear-gradient|radial-gradient|repeating-linear-gradient|repeating-radial-gradient)\(/i.test(value)&&value!=='none')return null;
+    if(key==='border-style'&&!/^(?:(?:solid|dashed|dotted|double|none)\s*){1,4}$/i.test(value))return null;
+    const limits=key==='border-width'?['px',4]:key==='border-radius'?['px|%',50]:null;
+    if(limits){
+      const [unit,max]=limits,partRe=new RegExp('^(?:0|(?:[0-9]+(?:\\.[0-9]+)?)(?:'+unit+'))$','i');
+      const parts=value.split(/[\s/]+/).filter(Boolean);
+      if(!parts.length||parts.length>8||parts.some(x=>!partRe.test(x)||parseFloat(x)>max))return null;
+    }
+    if(/shadow$/.test(key)){
+      const bare=value.replace(/\b(?:rgba?|hsla?)\([\d.,% /+-]+\)/gi,'');
+      if(value.length>240||bare.split(',').length>2)return null;
+      const tokens=bare.split(/[\s,]+/).filter(Boolean);
+      for(const t of tokens){
+        if(/^(?:inset|none|[-+]?0(?:\.0+)?)$/i.test(t))continue;
+        if(/^[-+]?(?:\d*\.)?\d+px$/i.test(t)&&Math.abs(parseFloat(t))<=24)continue;
+        if(/^(?:[a-z]+|#[a-f0-9]{3,8})$/i.test(t)&&CSS.supports('color',t))continue;
+        return null;
+      }
+    }
+    const single=document.createElement('span').style;
+    single.setProperty(key,value);
+    if(!single.getPropertyValue(key))return null;
+    style.setProperty(key,single.getPropertyValue(key));accepted.add(key);
+  }
+  // CSSOM may coalesce approved longhands into an unapproved shorthand.
+  return [...accepted].map(key=>key+': '+style.getPropertyValue(key)+';').join(' ');
+}
+function chatLookAttrText(raw){return raw.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+
+const CHAT_BUBBLE_PRESET_LIMIT=40;
+const BUILTIN_CHAT_BUBBLE_PRESETS=Object.freeze([
+  {id:'builtin-postcard',name:'邮差的便笺',day:'border-radius: 4px 22px 4px 22px; border-width: 1px 1px 1px 4px; border-style: solid; border-color: #bc907c; background-color: #fff1e4;',night:'border-radius: 4px 22px 4px 22px; border-width: 1px 1px 1px 4px; border-style: solid; border-color: #966e94; background-color: #38283e; color: #f7e8f5;'},
+  {id:'builtin-porcelain',name:'双线瓷信',day:'border-radius: 14px 14px 14px 3px; border-width: 3px; border-style: double; border-color: #748fa7; background-color: #eaf4f6; box-shadow: none;',night:'border-radius: 14px 14px 14px 3px; border-width: 3px; border-style: double; border-color: #7e9cb7; background-color: #233747; color: #e4f2f5; box-shadow: none;'},
+  {id:'builtin-orbit',name:'圆环回音',day:'border-radius: 30px; border-width: 1px; border-style: dashed; border-color: #8c7fa5; background-image: linear-gradient(130deg, #f4ebfa, #f7f3ff); box-shadow: 0 3px 7px #cdbdd9;',night:'border-radius: 30px; border-width: 1px; border-style: dashed; border-color: #9186b7; background-image: linear-gradient(130deg, #3d2b57, #322d4f); color: #f4eafb; box-shadow: 0 3px 7px #151022;'},
+]);
+function chatBubblePresetID(id){return typeof id==='string'&&(/^(?:builtin-[a-z]+|user-[a-f0-9]{32})$/.test(id));}
+function chatBubblePresetKey(pid){return pid?'parallel-chat-bubble-presets-v1:'+JSON.stringify(pid):'';}
+function readChatBubblePresets(pid){
+  const all=[...BUILTIN_CHAT_BUBBLE_PRESETS];
+  try{
+    const key=chatBubblePresetKey(pid),raw=key&&JSON.parse(localStorage.getItem(key));
+    if(!Array.isArray(raw))return all;
+    const ids=new Set();
+    for(const x of raw.slice(0,CHAT_BUBBLE_PRESET_LIMIT)){
+      if(!x||!chatBubblePresetID(x.id)||!x.id.startsWith('user-')||ids.has(x.id)||typeof x.name!=='string'||!x.name.trim()||x.name.length>32)continue;
+      const day=safeChatBubbleCSS(x.day),night=safeChatBubbleCSS(x.night);
+      if(day===null||night===null||!(day||night))continue;
+      ids.add(x.id);all.push({id:x.id,name:x.name,day:day||night,night:night||day});
+    }
+  }catch{}
+  return all;
+}
+function addChatBubblePreset(pid,name,dayText,nightText){
+  const key=chatBubblePresetKey(pid),title=name.trim();
+  if(!key||!title||title.length>32)throw Error('请给预设取一个 1–32 字的名字。');
+  const day=safeChatBubbleCSS(dayText),night=safeChatBubbleCSS(nightText);
+  if(day===null||night===null)throw Error('日间或夜间 CSS 里有不支持的属性或值，没有保存。');
+  if(!day&&!night)throw Error('先为这个预设粘贴日间或夜间的气泡 CSS。');
+  const all=readChatBubblePresets(pid),custom=all.filter(x=>x.id.startsWith('user-'));
+  if(custom.length>=CHAT_BUBBLE_PRESET_LIMIT)throw Error('这个身份的自定义预设库已满。');
+  if(all.some(x=>x.name.toLocaleLowerCase()===title.toLocaleLowerCase()))throw Error('已经有这个名字的预设；换个名字保存，不覆盖原样式。');
+  const newPreset={id:'user-'+crypto.randomUUID().replaceAll('-',''),name:title,day:day||night,night:night||day};
+  localStorage.setItem(key,JSON.stringify([...custom,newPreset]));
+  return newPreset;
+}
+function resolvedChatAppearance(look,pid,presets){
+  if(!look?.presets)return look;
+  const library=presets||readChatBubblePresets(pid),copy={...look,day:{...look.day},night:{...look.night}};
+  for(const side of ['mine','role']){
+    const selected=library.find(x=>x.id===look.presets[side]);
+    if(!selected)continue;
+    for(const theme of ['day','night'])copy[theme][side]={...copy[theme][side],css:safeChatBubbleCSS(selected[theme])||''};
+  }
+  return copy;
+}
+
+function chatFontToken(value){return typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);}
+function normalizeChatAppearance(raw){
+  if(!raw||typeof raw!=='object')return null;
+  const local=raw.font==='local'&&chatFontToken(raw.fontId);
+  const font=local?'local':chatLookChoice(raw.font,CHAT_LOOK_FONTS),size=chatLookChoice(raw.size,CHAT_LOOK_SIZES);
+  const result={font,size};
+  if(local){result.fontId=raw.fontId;result.fontName=typeof raw.fontName==='string'?raw.fontName.slice(0,100):'';}
+  let changed=Boolean(font||size);
+  const presets={mine:chatBubblePresetID(raw.presets?.mine)?raw.presets.mine:'',role:chatBubblePresetID(raw.presets?.role)?raw.presets.role:''};
+  if(presets.mine||presets.role){result.presets=presets;changed=true;}
+  for(const theme of ['day','night']){
+    result[theme]={};
+    for(const side of ['mine','role']){
+      const input=raw[theme]?.[side],shape=chatLookChoice(input?.shape,CHAT_LOOK_SHAPES);
+      const color=(typeof input?.color==='string'&&/^#[0-9a-f]{6}$/i.test(input.color))?input.color.toLowerCase():'';
+      const css=safeChatBubbleCSS(input?.css)||'';
+      result[theme][side]=css?{shape,color,css}:{shape,color};
+      if(shape||color||css)changed=true;
+    }
+  }
+  return changed?result:null;
+}
+function chatLookKey(pid,cid){return pid&&cid?'parallel-chat-appearance-v1:'+JSON.stringify([pid,cid]):'';}
+function readChatAppearance(pid,cid){
+  try{const key=chatLookKey(pid,cid);return key?normalizeChatAppearance(JSON.parse(localStorage.getItem(key))):null;}catch{return null;}
+}
+function saveChatAppearance(pid,cid,raw){
+  const key=chatLookKey(pid,cid);
+  if(!key)throw Error('当前没有可设置的聊天。');
+  const normalized=normalizeChatAppearance(raw);
+  if(normalized)localStorage.setItem(key,JSON.stringify(normalized));else localStorage.removeItem(key);
+}
+function chatAppearanceAttrs(raw,theme,side,alreadySafe=false){
+  const cfg=alreadySafe?raw:normalizeChatAppearance(raw);
+  if(!cfg)return '';
+  const bubble=cfg[theme==='night'?'night':'day'][side==='mine'?'mine':'role'];
+  return (cfg.font?' data-chat-font="'+cfg.font+'"':'')+(cfg.size?' data-chat-size="'+cfg.size+'"':'')
+    +(bubble.shape?' data-bubble-shape="'+bubble.shape+'"':'')
+    +(bubble.color?' data-bubble-tint':'')+((bubble.color||bubble.css)?' style="'+chatLookAttrText((bubble.color?'--chat-look-accent:'+bubble.color+';':'')+(bubble.css||''))+'"':'');
+}
+/* CHAT APPEARANCE DATA END */
+
+const CHAT_LOOK_FONT_LIMIT=8*1024*1024;
+let chatLookFontDB=null,activeChatLookFont=null,disposeChatLookPreview=null;
+function validChatFontBytes(data){
+  if(!(data instanceof ArrayBuffer)||data.byteLength<12||data.byteLength>CHAT_LOOK_FONT_LIMIT)return false;
+  return [0x774f4632,0x774f4646,0x00010000,0x4f54544f].includes(new DataView(data).getUint32(0));
+}
+function openChatFontStorage(){
+  if(!chatLookFontDB)chatLookFontDB=new Promise((resolve,reject)=>{
+    try{
+      const req=indexedDB.open('parallel-chat-appearance',1);
+      req.onupgradeneeded=()=>req.result.createObjectStore('fonts');
+      req.onsuccess=()=>{const db=req.result;db.onversionchange=()=>{db.close();chatLookFontDB=null;};resolve(db);};
+      req.onerror=()=>reject(req.error||Error('字体存储不可用'));
+      req.onblocked=()=>reject(Error('另一个窗口正在使用字体存储'));
+    }catch(error){reject(error);}
+  }).catch(error=>{chatLookFontDB=null;throw error;});
+  return chatLookFontDB;
+}
+async function chatFontStorage(mode,pid,cid,fontId,data){
+  const key=chatLookKey(pid,cid);
+  if(!key||!chatFontToken(fontId))throw Error('字体引用无效');
+  const db=await openChatFontStorage(),id=JSON.stringify([key,fontId]);
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('fonts',mode==='get'?'readonly':'readwrite');
+    const store=tx.objectStore('fonts');
+    const req=mode==='get'?store.get(id):mode==='put'?store.put(data,id):store.delete(id);
+    tx.oncomplete=()=>resolve(req.result);
+    tx.onabort=tx.onerror=()=>reject(tx.error||Error('无法读写字体'));
+  });
+}
+async function loadChatFontFace(data){
+  if(!validChatFontBytes(data))throw Error('请选 8 MB 以内的 WOFF2、WOFF、TTF 或 OTF 字体');
+  const label='ParallelChatFont_'+crypto.randomUUID().replaceAll('-','');
+  const face=await new FontFace(label,data).load();
+  return {label,face};
+}
+function applySavedChatFont(body,meeting=false){
+  if(!body)return;
+  const pid=state.activeId,cid=state.threadId,look=meeting?null:readChatAppearance(pid,cid);
+  const token=look?.font==='local'?JSON.stringify([pid,cid,look.fontId]):'';
+  if(activeChatLookFont?.token!==token){
+    if(activeChatLookFont?.loaded)document.fonts.delete(activeChatLookFont.loaded.face);
+    activeChatLookFont=token?{token,loaded:null}:null;
+    if(token){
+      const pending=activeChatLookFont;
+      void chatFontStorage('get',pid,cid,look.fontId).then(loadChatFontFace).then(loaded=>{
+        if(activeChatLookFont!==pending)return;
+        pending.loaded=loaded;document.fonts.add(loaded.face);
+        if(state.activeId===pid&&state.threadId===cid&&state.chatMode!=='meeting')$('chat-body')?.style.setProperty('--chat-look-local-face',loaded.label);
+      }).catch(()=>{});
+    }
+  }
+  if(activeChatLookFont?.loaded)body.style.setProperty('--chat-look-local-face',activeChatLookFont.loaded.label);
+  else body.style.removeProperty('--chat-look-local-face');
+}
+
+function renderChatAppearanceButton(meeting){
+  return meeting?'':'<button type="button" class="icon-btn chat-appearance-trigger" data-action="open-chat-appearance" aria-label="聊天外观" title="聊天外观"><span aria-hidden="true">Aa</span></button>';
+}
+function openChatAppearance(){
+  const pid=state.activeId,cid=state.threadId;
+  const thread=state.threads.find(t=>t.character.id===cid);
+  if(state.tab!=='messages'||state.chatMode==='meeting'||!pid||!thread||thread.character.frozen)return;
+  const stored=readChatAppearance(pid,cid);
+  let presetLibrary=readChatBubblePresets(pid);
+  let draft=stored?structuredClone(stored):{font:'',size:'',day:{mine:{},role:{}},night:{mine:{},role:{}}};
+  if(!draft.presets)draft.presets={mine:'',role:''};
+  let theme=getParallelTheme(),previewFont=null,pendingFont=null,previewLoadSeq=0;
+  const dispose=()=>{previewLoadSeq++;if(previewFont)document.fonts.delete(previewFont.face);previewFont=null;};
+  const opts=(values)=>values.map(([value,label])=>'<option value="'+value+'">'+label+'</option>').join('');
+  const choice=(side,label)=>'<fieldset class="chat-look-side"><legend>'+label+'</legend>'+
+    '<label for="chat-look-'+side+'-shape">样式</label><select id="chat-look-'+side+'-shape">'+opts(CHAT_LOOK_SHAPES)+'</select>'+
+    '<label for="chat-look-'+side+'-preset">CSS 预设</label><select id="chat-look-'+side+'-preset"></select>'+
+    '<div class="chat-look-color"><label><input type="checkbox" id="chat-look-'+side+'-custom"> 自选气泡色</label><input type="color" id="chat-look-'+side+'-color" aria-label="'+label+'颜色"></div></fieldset>';
+  const cssBox=(side,label)=>'<label for="chat-look-'+side+'-css">'+label+'</label><textarea id="chat-look-'+side+'-css" rows="3" spellcheck="false" maxlength="'+CHAT_LOOK_CSS_LIMIT+'" placeholder="border-radius: 8px 24px;"></textarea>';
+  modal('<div class="chat-look-dialog"><div class="kicker">CHAT APPEARANCE</div><h2 id="chat-look-title">聊天外观</h2><p class="caption">只改与 '+esc(displayName(thread.character))+' 聊天的显示。设置保存在这台设备，不改聊天记录。</p>'+
+    '<div class="chat-look-fonts"><div><label for="chat-look-font">字体</label><select id="chat-look-font">'+opts(CHAT_LOOK_FONTS)+'<option value="local" id="chat-look-font-local" disabled>本地导入字体</option></select></div><div><label for="chat-look-size">字号</label><select id="chat-look-size">'+opts(CHAT_LOOK_SIZES)+'</select></div></div>'+
+    '<div class="chat-look-font-import"><label for="chat-look-font-file">导入本地字体</label><input id="chat-look-font-file" type="file" accept=".woff2,.woff,.ttf,.otf"><span class="caption" id="chat-look-font-status">不上传文件，最大 8 MB。</span></div>'+
+    '<div class="chat-look-tabs" role="group" aria-label="气泡配色方案"><button id="chat-look-day" type="button" class="btn soft">日间</button><button id="chat-look-night" type="button" class="btn soft">夜间</button></div>'+
+    '<div class="chat-look-sides">'+choice('mine','我的气泡')+choice('role','角色气泡')+'</div><details class="chat-look-advanced"><summary>高级气泡 CSS</summary><p class="caption">可粘贴装饰属性或单个 .bubble 规则。不接收链接、图片或影响页面布局的属性。</p>'+cssBox('mine','我的气泡 CSS')+cssBox('role','角色气泡 CSS')+'<div class="chat-look-preset-actions"><label for="chat-look-preset-name">存为可复用的 CSS 预设</label><input id="chat-look-preset-name" type="text" maxlength="32" placeholder="例如：手账信纸"><label for="chat-look-preset-side">从哪侧取日夜样式</label><select id="chat-look-preset-side"><option value="mine">我的气泡</option><option value="role">角色气泡</option></select><button id="chat-look-preset-save" class="btn soft" type="button">保存到预设库</button><p class="caption" id="chat-look-preset-status" role="status">留空的日／夜版沿用另一版。预设可在此身份的其他聊天复用。</p></div></details><div id="chat-look-preview" class="chat-look-preview" aria-label="聊天外观预览"></div>'+
+    '<p id="chat-look-error" class="caption" role="status" hidden></p></div>',
+    '<button type="button" id="chat-look-reset" class="btn ghost">恢复默认</button><button type="button" class="btn ghost" data-action="close-modal">取消</button><button type="button" id="chat-look-save" class="btn primary">保存</button>');
+  disposeChatLookPreview=dispose;
+  const dialog=$('chat-look-title').closest('[role="dialog"]');
+  dialog.setAttribute('aria-labelledby','chat-look-title');
+  dialog.addEventListener('keydown',e=>{if(e.key!=='Escape')return;e.preventDefault();closeModal();document.querySelector('[data-action="open-chat-appearance"]')?.focus({preventScroll:true});});
+  const controls=side=>({preset:$('chat-look-'+side+'-preset'),shape:$('chat-look-'+side+'-shape'),custom:$('chat-look-'+side+'-custom'),color:$('chat-look-'+side+'-color'),css:$('chat-look-'+side+'-css')});
+  function preview(){
+    const pane=$('chat-look-preview');
+    pane.dataset.chatPreviewTheme=theme;
+    if(draft.font==='local'&&previewFont)pane.style.setProperty('--chat-look-local-face',previewFont.label);else pane.style.removeProperty('--chat-look-local-face');
+    const look=resolvedChatAppearance(normalizeChatAppearance(draft),pid,presetLibrary);
+    pane.innerHTML='<div class="bubble ordinary-text-bubble"'+chatAppearanceAttrs(look,theme,'role',true)+'>终于有空了。<br>Fancy a chat?</div><div class="bubble ordinary-text-bubble chat-look-preview-mine"'+chatAppearanceAttrs(look,theme,'mine',true)+'>好呀，慢慢聊。</div>';
+  }
+  function syncPresetMenus(){
+    for(const side of ['mine','role']){
+      const menu=controls(side).preset;
+      menu.replaceChildren(new Option('不使用 CSS 预设',''),...presetLibrary.map(x=>new Option(x.name,x.id)));
+      menu.value=draft.presets[side];
+      if(menu.selectedIndex<0)menu.selectedIndex=0;
+    }
+  }
+  function sync(){
+    $('chat-look-font-local').disabled=!draft.fontId;
+    $('chat-look-font').value=draft.font;
+    $('chat-look-size').value=draft.size;
+    for(const tab of ['day','night'])$('chat-look-'+tab).setAttribute('aria-pressed',String(tab===theme));
+    for(const side of ['mine','role']){
+      const c=controls(side),raw=draft[theme][side];
+      c.shape.value=raw.shape||'';c.custom.checked=Boolean(raw.color);c.color.disabled=!c.custom.checked;
+      c.color.value=raw.color||(theme==='night'?'#8973af':'#bf829e');c.css.value=raw.css||'';c.css.setAttribute('aria-invalid',String(safeChatBubbleCSS(c.css.value)===null));
+    }
+    preview();
+  }
+  for(const tab of ['day','night'])$('chat-look-'+tab).addEventListener('click',()=>{theme=tab;sync();});
+  for(const side of ['mine','role']){
+    const c=controls(side);
+    c.preset.addEventListener('change',()=>{draft.presets[side]=c.preset.value;preview();});
+    const change=()=>{c.color.disabled=!c.custom.checked;draft[theme][side]={shape:c.shape.value,color:c.custom.checked?c.color.value:'',css:c.css.value};
+      const invalid=safeChatBubbleCSS(c.css.value)===null;c.css.setAttribute('aria-invalid',String(invalid));
+      const err=$('chat-look-error');err.hidden=!invalid;err.textContent=invalid?'这段 CSS 含不支持的属性或值，未应用到预览。':'';preview();};
+    c.shape.addEventListener('change',change);c.custom.addEventListener('change',change);c.color.addEventListener('input',change);c.css.addEventListener('input',change);
+  }
+  $('chat-look-preset-save').addEventListener('click',()=>{
+    if(!dialog.isConnected||state.activeId!==pid||state.threadId!==cid)return;
+    const message=$('chat-look-preset-status'),side=$('chat-look-preset-side').value==='role'?'role':'mine';
+    try{
+      const entry=addChatBubblePreset(pid,$('chat-look-preset-name').value,draft.day[side].css,draft.night[side].css);
+      presetLibrary=readChatBubblePresets(pid);draft.presets[side]=entry.id;
+      $('chat-look-preset-name').value='';syncPresetMenus();preview();
+      message.textContent='已保存到此身份的预设库。当前聊天仍需点「保存」才应用。';
+    }catch(error){message.textContent=error.message||'无法保存预设，其他聊天未更改。';}
+  });
+  $('chat-look-font').addEventListener('change',e=>{draft.font=e.target.value;preview();});
+  const fontStatus=$('chat-look-font-status');
+  if(draft.fontId){
+    fontStatus.textContent=draft.fontName||'已保存本地字体';
+    const seq=++previewLoadSeq;
+    void chatFontStorage('get',pid,cid,draft.fontId).then(loadChatFontFace).then(loaded=>{
+      if(seq!==previewLoadSeq||!dialog.isConnected)return;
+      previewFont=loaded;document.fonts.add(loaded.face);preview();
+    }).catch(()=>{if(seq===previewLoadSeq&&dialog.isConnected)fontStatus.textContent='已保存字体无法打开，将使用系统备用字体。';});
+  }
+  $('chat-look-font-file').addEventListener('change',async e=>{
+    const file=e.target.files?.[0];if(!file)return;
+    const seq=++previewLoadSeq,save=$('chat-look-save');save.disabled=true;
+    try{
+      if(file.size>CHAT_LOOK_FONT_LIMIT)throw Error('字体超过 8 MB。');
+      const data=await file.arrayBuffer(),loaded=await loadChatFontFace(data);
+      if(seq!==previewLoadSeq||!dialog.isConnected)return;
+      if(previewFont)document.fonts.delete(previewFont.face);
+      previewFont=loaded;document.fonts.add(loaded.face);
+      pendingFont=data;draft.font='local';draft.fontId=crypto.randomUUID().replaceAll('-','');draft.fontName=file.name.slice(0,100);
+      fontStatus.textContent=draft.fontName+'（预览，尚未保存）';sync();
+    }catch(error){if(seq===previewLoadSeq&&dialog.isConnected)fontStatus.textContent=typeof error.message==='string'&&error.message.includes('8 MB')?error.message:'无法读取这个字体文件；未更改现有字体。';}
+    finally{if(seq===previewLoadSeq&&dialog.isConnected)save.disabled=false;e.target.value='';}
+  });
+  $('chat-look-size').addEventListener('change',e=>{draft.size=e.target.value;preview();});
+  $('chat-look-reset').addEventListener('click',()=>{
+    dispose();pendingFont=null;$('chat-look-error').hidden=true;fontStatus.textContent='不上传文件，最大 8 MB。';$('chat-look-save').disabled=false;
+    draft={font:'',size:'',presets:{mine:'',role:''},day:{mine:{},role:{}},night:{mine:{},role:{}}};syncPresetMenus();sync();
+  });
+  $('chat-look-save').addEventListener('click',async()=>{
+    if(state.tab!=='messages'||state.activeId!==pid||state.threadId!==cid||state.chatMode==='meeting')return closeModal();
+    for(const mode of ['day','night'])for(const side of ['mine','role']){
+      if(safeChatBubbleCSS(draft[mode][side].css)!==null)continue;
+      theme=mode;sync();const c=controls(side);c.css.closest('details').open=true;c.css.setAttribute('aria-invalid','true');c.css.focus();
+      const error=$('chat-look-error');error.hidden=false;error.textContent='请先改好 '+(mode==='day'?'日间':'夜间')+'的'+(side==='mine'?'我的气泡':'角色气泡')+' CSS，再保存。';return;
+    }
+    let wroteFont='',next=normalizeChatAppearance(draft);const save=$('chat-look-save'),reset=$('chat-look-reset'),importer=$('chat-look-font-file');save.disabled=reset.disabled=importer.disabled=true;
+    try{
+      const unchanged=()=>JSON.stringify(readChatAppearance(pid,cid))===JSON.stringify(stored);
+      if(!unchanged())throw Error('chat-look-stale');
+      if(next?.font==='local'&&pendingFont){
+        await chatFontStorage('put',pid,cid,next.fontId,pendingFont);wroteFont=next.fontId;
+      }
+      if(!dialog.isConnected||state.tab!=='messages'||state.activeId!==pid||state.threadId!==cid||state.chatMode==='meeting'){
+        if(wroteFont)void chatFontStorage('delete',pid,cid,wroteFont).catch(()=>{});
+        return;
+      }
+      if(!unchanged())throw Error('chat-look-stale');
+      saveChatAppearance(pid,cid,next);
+    }catch(e){
+      if(wroteFont)void chatFontStorage('delete',pid,cid,wroteFont).catch(()=>{});
+      if(dialog.isConnected){save.disabled=reset.disabled=importer.disabled=false;const error=$('chat-look-error');error.hidden=false;error.textContent=e.message==='chat-look-stale'?'另一个窗口已改过这段聊天的外观。关闭后重新打开，再选择要保存的样式。':'浏览器未能保存。你的当前设置没有改变，可以重试。';}return;
+    }
+    if(stored?.fontId&&stored.fontId!==readChatAppearance(pid,cid)?.fontId)void chatFontStorage('delete',pid,cid,stored.fontId).catch(()=>{});
+    closeModal();renderMessages();document.querySelector('[data-action="open-chat-appearance"]')?.focus({preventScroll:true});
+    toast('本聊天外观已保存');
+  });
+  syncPresetMenus();sync();$('chat-look-font').focus();
+}
+
 const ICONS={
 globe:'<circle cx="24" cy="24" r="16"/><ellipse cx="24" cy="24" rx="8" ry="16"/><path d="M8 24h32M12 15h24M12 33h24"/>',
 snowflake:'<path d="M24 7.8c.2 10.6.2 21.5 0 32.4M10 16.1c9.4 5.1 18.8 10.7 28 15.8M10.2 32.1c9.2-5.5 18.5-10.9 27.6-16M18.6 11.5l5.4 5.1 5.4-5.1M18.5 36.3l5.5-5.1 5.5 5.2M9.9 22.4l7.2-2.2-1.5-7.2M38 25.7l-7.2 2.1 1.7 7.2M15.5 35.1l1.6-7.3-7.2-2M32.3 13l-1.5 7.2 7.2 2.1"/>',
@@ -1574,6 +1908,8 @@ function renderChatMessagesHtml(c){
   const autoTranslateOn=state.settings?.auto_translate!==false;
   const ignoreNames=[c?.name||'',pName,...(c?.aliases||[])];
   const latestAiRound=new Set(lastAiRoundIds());
+  const look=resolvedChatAppearance(readChatAppearance(state.activeId,c?.id),state.activeId),lookTheme=getParallelTheme();
+  const lookBySide={mine:chatAppearanceAttrs(look,lookTheme,'mine',true),role:chatAppearanceAttrs(look,lookTheme,'role',true)};
 
   const htmlParts=blocks.map(b=>{
     if(b.type==='meeting_group'){
@@ -1647,8 +1983,10 @@ function renderChatMessagesHtml(c){
           :`<span class="msg-receipt is-read" title="对方已读">${I('read','receipt-ic')}<em>已读</em></span>`;
       }
     }
+    const ordinaryText=!m.sticker_id&&!m.photo_kind&&!voice&&!sharedLocation;
+    const lookAttrs=ordinaryText?lookBySide[m.sender==='user'?'mine':'role']:'';
     const time=`<span>${phoneTimeHtml(m.created_at)}${m.edited_at?' · 已编辑':''}${m.engine==='demo'?' · 演示回复':''}</span>${receiptHtml}${translationActionBtn}`;
-    return `<div class="bubble-row ${m.sender==='user'?'mine':''}" data-message-id="${esc(m.id||'')}">${m.sender==='ai'?(chatThoughtFor(m.id)?`<button type="button" class="mini-avatar" style="border:0;padding:0;background:transparent;cursor:pointer" data-action="open-chat-thought" data-id="${esc(m.id)}" aria-label="查看角色心声">${avatar({...c,avatar:c.portrait})}</button>`:avatar({...c,avatar:c.portrait})):''}<div><div class="bubble ${m.sticker_id?'sticker-bubble':''} ${translationHtml?'is-bilingual':''} ${isRealMsg?'bubble-tappable':''}" ${isRealMsg?'role="button" tabindex="0" data-action="open-chat-bubble-actions" data-id="'+esc(m.id)+'" aria-label="点击消息查看操作"':''}><div class="bubble-orig">${m.quote?'<div class="chat-quoted-content"><b>引用 '+esc(m.quote.sender==='user'?'自己':displayName(c))+'</b><span>'+esc(m.quote.text||'')+'</span></div>':''}${m.sticker_id?renderChatSticker(m):m.photo_kind?renderChatPhoto(m):voice?renderChatVoice(m,voice):sharedLocation?renderChatLocation(m,sharedLocation):esc(origText)}</div>${voice||sharedLocation?'':translationHtml}</div><div class="chat-time">${time}</div></div></div>`;
+    return `<div class="bubble-row ${m.sender==='user'?'mine':''}" data-message-id="${esc(m.id||'')}">${m.sender==='ai'?(chatThoughtFor(m.id)?`<button type="button" class="mini-avatar" style="border:0;padding:0;background:transparent;cursor:pointer" data-action="open-chat-thought" data-id="${esc(m.id)}" aria-label="查看角色心声">${avatar({...c,avatar:c.portrait})}</button>`:avatar({...c,avatar:c.portrait})):''}<div><div class="bubble ${m.sticker_id?'sticker-bubble':ordinaryText?'ordinary-text-bubble':''} ${translationHtml?'is-bilingual':''} ${isRealMsg?'bubble-tappable':''}"${lookAttrs} ${isRealMsg?'role="button" tabindex="0" data-action="open-chat-bubble-actions" data-id="'+esc(m.id)+'" aria-label="点击消息查看操作"':''}><div class="bubble-orig">${m.quote?'<div class="chat-quoted-content"><b>引用 '+esc(m.quote.sender==='user'?'自己':displayName(c))+'</b><span>'+esc(m.quote.text||'')+'</span></div>':''}${m.sticker_id?renderChatSticker(m):m.photo_kind?renderChatPhoto(m):voice?renderChatVoice(m,voice):sharedLocation?renderChatLocation(m,sharedLocation):esc(origText)}</div>${voice||sharedLocation?'':translationHtml}</div><div class="chat-time">${time}</div></div></div>`;
   }).join('');
 
   const typingHtml=charTyping?`<div class="typing-inline" role="status" aria-live="polite"><span class="typing-label">对方正在输入中</span><span class="typing-ellipsis"><i>.</i><i>.</i><i>.</i></span></div>`:'';
@@ -1789,10 +2127,13 @@ function renderMessages(){
     }
     const modeSlot=layoutEl.querySelector('#chat-mode-btn-slot');
     if(modeSlot)modeSlot.innerHTML=renderHeaderModeButton(meeting);
+    const appearanceSlot=layoutEl.querySelector('#chat-appearance-btn-slot');
+    if(appearanceSlot&&Boolean(appearanceSlot.firstElementChild)===meeting)appearanceSlot.innerHTML=renderChatAppearanceButton(meeting);
     const anchorState=bindChatScroll(chatBodyEl);
     if(!anchorState.pinned)anchorState.position=chatPosition(chatBodyEl);
     chatBodyEl.className=`chat-body ${meeting?'meeting-novel-body':''}`;
     chatBodyEl.innerHTML=renderChatMessagesHtml(selected.character);
+    applySavedChatFont(chatBodyEl,meeting);
     void hydrateChatPhotos();
     scheduleChatScroll(chatBodyEl,anchorState);
     const bannerSlot=$('chat-paused-banner-slot');
@@ -1815,7 +2156,7 @@ function renderMessages(){
   }
   state.renderedThreadId=selected?typingPair(state.activeId,state.threadId):'';
   $('view').innerHTML=state.threads.length?`<div class="messages-layout ${selected?'has-chat':''}"><div class="threads">${renderMessagesListItems()}</div><div class="chat-view ${state.chatMode==='meeting'?'meeting-mode':''}">${selected?renderChat(selected):'<div class="empty-state"><div class="empty-illustration">'+I('letter')+'</div><h2>选一段对话</h2><p>每次相遇都有延续的故事。</p></div>'}</div></div>`:empty('letter','还没有匹配对象','去发现页滑动卡片；右滑喜欢后，对方也有自己的选择。','去发现','discover');
-  const body=$('chat-body');if(body){scheduleChatScroll(body,bindChatScroll(body));void hydrateChatPhotos();}
+  const body=$('chat-body');if(body){applySavedChatFont(body,state.chatMode==='meeting');scheduleChatScroll(body,bindChatScroll(body));void hydrateChatPhotos();}
   renderVoiceMode();
   updateQueueCountdown();
   const input=$('chat-input');
@@ -1844,7 +2185,7 @@ function renderChat(thread){
     <span class="chat-plus-icon">${I(item.icon)}</span>
     <span class="chat-plus-label">${item.label}</span>
   </button>`).join('');
-  return `<div class="chat-header"><div class="chat-heading"><button class="icon-btn mobile-back" data-action="back-threads" aria-label="返回列表" title="返回列表">${I('back')}</button><button type="button" class="chat-avatar-trigger" data-action="open-char-hub" data-id="${esc(c.id)}" aria-label="打开角色专属空间" title="打开角色专属空间">${avatar({...c,avatar:c.portrait})}<div class="chat-heading-text"><b title="${esc(dName)}">${esc(dName)}</b><small class="${charTyping?'typing-header-hint':''}" title="${esc(subText)}">${charTyping?'对方正在输入中…':esc(subText)}</small></div></button></div><div class="chat-header-actions"><span id="chat-mode-btn-slot">${renderHeaderModeButton(meeting)}</span><button type="button" class="icon-btn danger-icon" data-action="unmatch" aria-label="解除匹配" title="解除匹配">${I('unmatch')}</button></div></div><div id="chat-body" class="chat-body ${meeting?'meeting-novel-body':''}">${renderChatMessagesHtml(c)}</div><div id="chat-paused-banner-slot">${renderPausedTaskBanner()}</div><div id="chat-quote-slot">${chatQuoteBar()}</div><form id="chat-form" class="chat-compose"><textarea id="chat-input" rows="1" placeholder="${meeting?'写下你在见面时的动作、神态或台词……':'输入消息……'}" maxlength="4000" required></textarea><button class="send" type="submit" title="发送消息" ${isBusy?'disabled':''}>${I('send')}</button><button type="button" id="chat-voice-mic" class="chat-voice-mic" data-action="chat-voice-compose" aria-label="输入语音">${I('mic')}<span>点击输入语音</span></button><button type="button" class="chat-voice-keyboard" data-action="chat-voice-keyboard" aria-label="返回文字输入">文字</button><button class="chat-plus-btn ${plusOpen?'active':''}" type="button" data-action="toggle-chat-plus" aria-label="更多功能" aria-expanded="${plusOpen?'true':'false'}" title="更多功能（照片、语音、定位、表情包、电话、视频电话）">${I('plus')}</button></form><div id="chat-plus-panel" class="chat-plus-panel ${plusOpen?'open':''}" role="region" aria-label="聊天扩展功能面板"><div class="chat-plus-grid">${plusItemsHtml}</div></div><div class="chat-queue-status" id="chat-queue-status" aria-live="polite"></div>`;
+  return `<div class="chat-header"><div class="chat-heading"><button class="icon-btn mobile-back" data-action="back-threads" aria-label="返回列表" title="返回列表">${I('back')}</button><button type="button" class="chat-avatar-trigger" data-action="open-char-hub" data-id="${esc(c.id)}" aria-label="打开角色专属空间" title="打开角色专属空间">${avatar({...c,avatar:c.portrait})}<div class="chat-heading-text"><b title="${esc(dName)}">${esc(dName)}</b><small class="${charTyping?'typing-header-hint':''}" title="${esc(subText)}">${charTyping?'对方正在输入中…':esc(subText)}</small></div></button></div><div class="chat-header-actions"><span id="chat-appearance-btn-slot">${renderChatAppearanceButton(meeting)}</span><span id="chat-mode-btn-slot">${renderHeaderModeButton(meeting)}</span><button type="button" class="icon-btn danger-icon" data-action="unmatch" aria-label="解除匹配" title="解除匹配">${I('unmatch')}</button></div></div><div id="chat-body" class="chat-body ${meeting?'meeting-novel-body':''}">${renderChatMessagesHtml(c)}</div><div id="chat-paused-banner-slot">${renderPausedTaskBanner()}</div><div id="chat-quote-slot">${chatQuoteBar()}</div><form id="chat-form" class="chat-compose"><textarea id="chat-input" rows="1" placeholder="${meeting?'写下你在见面时的动作、神态或台词……':'输入消息……'}" maxlength="4000" required></textarea><button class="send" type="submit" title="发送消息" ${isBusy?'disabled':''}>${I('send')}</button><button type="button" id="chat-voice-mic" class="chat-voice-mic" data-action="chat-voice-compose" aria-label="输入语音">${I('mic')}<span>点击输入语音</span></button><button type="button" class="chat-voice-keyboard" data-action="chat-voice-keyboard" aria-label="返回文字输入">文字</button><button class="chat-plus-btn ${plusOpen?'active':''}" type="button" data-action="toggle-chat-plus" aria-label="更多功能" aria-expanded="${plusOpen?'true':'false'}" title="更多功能（照片、语音、定位、表情包、电话、视频电话）">${I('plus')}</button></form><div id="chat-plus-panel" class="chat-plus-panel ${plusOpen?'open':''}" role="region" aria-label="聊天扩展功能面板"><div class="chat-plus-grid">${plusItemsHtml}</div></div><div class="chat-queue-status" id="chat-queue-status" aria-live="polite"></div>`;
 }
 async function changeCharacterFreeze(data){
   const pid=state.activeId,cid=state.threadId,thread=state.threads.find(t=>t.character.id===cid);
@@ -3386,9 +3727,10 @@ async function savePreset(id){
 }
 async function togglePreset(id){const p=state.presets.find(x=>x.id===id);if(!p)return;await api('/preset', {...p,enabled:!p.enabled});await refreshPresets()}
 async function movePreset(id,dir){const list=state.presets.filter(x=>x.mode===state.presetMode).sort((a,b)=>a.sort_order-b.sort_order),idx=list.findIndex(x=>x.id===id);if(idx<0||idx+dir<0||idx+dir>=list.length)return;[list[idx],list[idx+dir]]=[list[idx+dir],list[idx]];await api('/preset',{action:'order',ids:list.map(x=>x.id)});await refreshPresets()}
-function modal(html,buttons){++modalRequestSeq;$('modal-root').innerHTML=`<div class="modal-overlay" id="modal-overlay"><div class="modal" role="dialog" aria-modal="true"><button class="icon-btn modal-close" data-action="close-modal">${I('x')}</button>${html}<div class="modal-actions">${buttons||`<button class="btn soft" data-action="close-modal">好的</button>`}</div></div></div>`}
+function modal(html,buttons){if(disposeChatLookPreview){disposeChatLookPreview();disposeChatLookPreview=null;}++modalRequestSeq;$('modal-root').innerHTML=`<div class="modal-overlay" id="modal-overlay"><div class="modal" role="dialog" aria-modal="true"><button class="icon-btn modal-close" data-action="close-modal">${I('x')}</button>${html}<div class="modal-actions">${buttons||`<button class="btn soft" data-action="close-modal">好的</button>`}</div></div></div>`}
 function closeModal(){
   if(meetingFinalizePending)return;
+  if(disposeChatLookPreview){disposeChatLookPreview();disposeChatLookPreview=null;}
   ++modalRequestSeq;
   if(state.activeErrorContext){
     state.activeErrorContext=null;
@@ -3707,6 +4049,7 @@ if(a==='choose-api-mode'){
   if(state.tab==='terminal')renderTerminal();
   return toast(useDemo?'已进入演示模式':'已保持正常模式（未连接 API）');
 }
+if(a==='open-chat-appearance')return openChatAppearance();
 if(a==='close-modal'){
   if(state.activeErrorContext){
     return await pauseFailedApiTask('');
