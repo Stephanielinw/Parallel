@@ -1,6 +1,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
+const {execFileSync}=require('node:child_process');
 const {OUT,RELEASE_ASSETS,releaseId,releaseManifest,run}=require('../scripts/m09-release-manifest.cjs');
 const filename=path.join(OUT,'parallel/release-manifest.json');
 const actual=JSON.parse(fs.readFileSync(filename,'utf8'));
@@ -30,6 +31,16 @@ assert.notEqual(different,actual.releaseId,'M09 must rotate the browser cache ke
 const initial=fs.readFileSync(filename,'utf8');
 run('--write');
 assert.equal(fs.readFileSync(filename,'utf8'),initial,'Repeated builds must create identical metadata without timestamps');
+// Archive metadata must not depend on a checkout's file times or file mode.
+const archive = path.join(OUT,'Parallel_v0.5_HTML与源码_修复版.zip');
+execFileSync('python3',['-c',`
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.infolist(), "Empty release ZIP"
+    for entry in z.infolist():
+        assert entry.date_time == (1980, 1, 1, 0, 0, 0), "Non-portable checkout timestamp: " + entry.filename
+        assert entry.create_system == 3 and entry.external_attr >> 16 == 0o100644, "Non-portable checkout mode: " + entry.filename
+`,archive],{stdio:'inherit'});
 const webkit=fs.readFileSync(path.join(__dirname,'../.github/workflows/pages.yml'),'utf8');
 assert(webkit.includes('node tests/m09-release-integrity.test.cjs'),'Release provenance tests must gate Pages deployment');
 const browserStep=webkit.indexOf('name: Run mobile-size WebKit regression suite');

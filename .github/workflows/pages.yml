@@ -26,8 +26,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Check application code before building
+        run: npm run lint
       - name: Test task-specific generation budgets (offline mocks)
         run: |
           node tests/task-token-budgets.test.cjs
@@ -90,7 +93,7 @@ jobs:
           python3 -m py_compile parallel_src/parallel_ai_date/server.py
       - name: Run existing regression suites (no real model calls)
         run: |
-          npx tsx --test src/utils/protocolCleaner.test.ts src/parallelPortable.test.ts
+          node --import tsx --test src/utils/protocolCleaner.test.ts src/parallelPortable.test.ts
           node tests/mobile-ui.test.cjs
           node tests/discover-session.test.cjs
           node tests/discover-profiles.test.cjs
@@ -128,9 +131,7 @@ jobs:
           grep -q '/Parallel/' dist/index.html
       # Real WebKit engine, preinstalled with system libraries in the official image.
       # GitHub-hosted apt mirror fetches can take >12min; never skip browser tests.
-      # Pin the runner-only npm package to the matching prebuilt browser version.
-      - name: Install WebKit test harness (without host apt)
-        run: npm install --no-save --no-package-lock --no-audit --no-fund @playwright/test@1.57.0
+      # The locked @playwright/test version matches this prebuilt browser.
       - name: Run mobile-size WebKit regression suite
         timeout-minutes: 20
         run: |
@@ -141,7 +142,7 @@ jobs:
             --env HOME=/tmp \
             --env CI=true \
             mcr.microsoft.com/playwright:v1.57.0-noble \
-            npx playwright test -c playwright.m02.config.ts
+            ./node_modules/.bin/playwright test -c playwright.m02.config.ts
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

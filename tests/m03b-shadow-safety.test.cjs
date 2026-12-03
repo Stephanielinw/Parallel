@@ -18,7 +18,7 @@ assert(!lab.includes('ParallelOffline.importData('),'lab may not invoke live ove
 assert(lab.includes("tx=db.transaction(['control','records'],'readwrite')"),
   'all candidate collection writes and commit marker must share one atomic transaction');
 assert(lab.includes("tx.abort()"),'fault injection must actually abort its transaction');
-assert(workflow.includes('npx playwright test -c playwright.m02.config.ts'));
+assert(workflow.includes('./node_modules/.bin/playwright test -c playwright.m02.config.ts'));
 assert(read('playwright.m02.config.ts').includes('m03b-indexeddb-shadow'));
 assert(e2e.includes('mid-write-abort')&&e2e.includes('after-commit-interrupt'));
 assert(e2e.includes('digest mismatch')&&e2e.includes('stale'));

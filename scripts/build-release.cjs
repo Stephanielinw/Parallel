@@ -71,8 +71,13 @@ with zipfile.ZipFile(zip_out, 'w', zipfile.ZIP_DEFLATED) as zf:
             if ext in skip_exts or fname == '.DS_Store':
                 continue
             full_path = os.path.join(dirpath, fname)
-            arcname = os.path.relpath(full_path, src_dir)
-            zf.write(full_path, arcname)
+            arcname = os.path.relpath(full_path, src_dir).replace(os.sep, '/')
+            # Do not put checkout-specific timestamps or permissions in the public ZIP.
+            entry = zipfile.ZipInfo(arcname, date_time=(1980, 1, 1, 0, 0, 0))
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            with open(full_path, 'rb') as source:
+                zf.writestr(entry, source.read(), compress_type=zipfile.ZIP_DEFLATED)
 `;
 
 execFileSync('python3', ['-c', pyScript], { stdio: 'inherit' });

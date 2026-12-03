@@ -50,10 +50,9 @@
 - `node tests/m02-diary-evidence.test.cjs`
 - `node tests/m02-lifecycle.test.cjs`
 - `node tests/m01-contract-index.test.cjs`
-- 先 `npm run build -- --base=/Parallel/`，再在支持的 Linux 环境运行：
-  `npm install --no-save --no-package-lock @playwright/test@1.57.0`；
-  `npx playwright install --with-deps webkit`；
-  `npx playwright test -c playwright.m02.config.ts`
+- 在仓库根目录（Node.js 22）运行 `npm ci`、`npm run lint`、`npm run build -- --base=/Parallel/`。
+- `lint` 检查应用的 TypeScript 与浏览器实际加载的 JavaScript，不单独解析需要拼装的引擎片段。
+- 本地需要准备浏览器时运行 `npx --no-install playwright install --with-deps webkit`，然后运行 `npx --no-install playwright test -c playwright.m02.config.ts`。CI 使用与锁定测试工具匹配的 WebKit 镜像，不另外安装一套依赖。
 
 以上均作为 GitHub Pages 发布前 CI 门禁。所有模型输出均来自测试桩，未调用真实 API。
 

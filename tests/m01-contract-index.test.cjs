@@ -50,14 +50,14 @@ for (const c of index.contracts) {
     assert(c.id==='C-18','only the real-device Safari contract is partially covered');
     assert.deepEqual(c.tests,['e2e/m02-safari-smoke.spec.ts']);
     assert(fs.existsSync(path.join(root,c.tests[0])),'WebKit regression file missing');
-    assert(workflow.includes('npx playwright test -c playwright.m02.config.ts'),
+    assert(workflow.includes('./node_modules/.bin/playwright test -c playwright.m02.config.ts'),
       'WebKit test must be an actual GitHub Actions release gate');
     // M08 may use either direct browser installation or Microsoft's pinned
     // browser + OS-dependency image. Both must still run the real WebKit suite.
     const installsOnHost=workflow.includes('npx playwright install --with-deps webkit');
     const usesPreinstalledBrowser=workflow.includes('mcr.microsoft.com/playwright:v1.57.0-noble') &&
       workflow.includes('docker run --rm --ipc=host') &&
-      workflow.includes('@playwright/test@1.57.0');
+      JSON.parse(read('package-lock.json')).packages['node_modules/@playwright/test']?.version==='1.57.0';
     assert(installsOnHost||usesPreinstalledBrowser,
       'CI must provide a real matching WebKit binary, via Playwright install or pinned image');
     assert(/物理|iPhone/.test(c.note),'must not claim physical-device testing');
