@@ -3906,7 +3906,7 @@
   const recallIsSquare=text=>/(?:广场|朋友圈|动态|发帖|帖子|点赞|评论|social feed|social post|\bposts?\b|\bcomments?\b|\blikes?\b)/i.test(String(text||''));
   const recallStyles={meeting_summary:'线下见面原文',dialogue:'对话原文', 'episode-summary':'已归档情节的原文','daily-summary':'当日情节的原文'};
   const recallTerms=value=>{
-    const cleaned=String(value||'').replace(/(?:还记得|你记得|我记得|记得|想起来?|我是说|我指的是|我说的是|我说的|我指的|说的是|那[次天晚回]|上[次回]|之前|以前|后来|当时|曾经|事情|那件事|怎么样|怎么了|还有什么|是什么|发生了什么|怎么样了)/g,' ')
+    const cleaned=String(value||'').replace(/(?:还记得|你记得|我记得|记得|想起来?|我是说|我指的是|我说的是|我说的|我指的|说的是|那[次天晚回]|上[次回]|之前|以前|后来|当时|曾经|事情|那件事|怎么样|怎么了|还有什么|是什么|(?:还|又)?(?:发生|说|聊|做)(?:了|过)?什么|接下来|后续|后面呢|结果呢|怎么样了)/g,' ')
       .replace(/(?:remember when|do you remember|i (?:mean|meant)|the (?:one|time|day) (?:when|with|we)|that (?:time|day|one)|last time|back then|before|afterwards|what happened|anything else)/gi,' ');
     return extractQueryTerms(cleaned).filter(t=>!/^(?:这次|记不|什么|昨晚|的事|的时|好的|对的|就是|对啊|please|yeah|yes|you|the|that|and|when|which|was|did|what|then|with|about|from|how|more|one|two|first|second|last|time|day|recall|remember|meant|mean|happened|anything|else|\d+)$/.test(t));
   };

@@ -81,7 +81,7 @@ const before=(d)=>new Date(now-d*86400000).toISOString();
  req=await say('后来那次还有什么？','这一次我不能确定。');
  assert.doesNotMatch(req,/已由对方明确指认/,'valid hashes are insufficient if the original user selected a different event');
  e=engine();e.importData(JSON.stringify(beforeReload));await settings();
- req=await say('后来那次还有什么？','红木盒的事，我记得。');
+ req=await say('后来那次发生什么？','红木盒的事，我记得。');
  assert.match(req,/已由对方明确指认/);
  assert.match(req,/红色证据/);
  assert.doesNotMatch(req,/蓝色证据/);
