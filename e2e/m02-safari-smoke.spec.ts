@@ -312,6 +312,78 @@ test('Chat: avatar opens character space and simulated voice stays a transcript 
   expect(errors).toEqual([]);
 });
 
+test('Location: both sides use one edge-to-edge card in day and night',async({page})=>{
+  const longName='北校区图书馆东侧一楼靠近花园的第三个入口和旁边的长椅';
+  await page.goto('/Parallel/',{waitUntil:'domcontentloaded'});
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  await page.evaluate(async(longName)=>{
+    const engine=window.ParallelOffline!;await (engine as any).ready;
+    const pack=JSON.parse(engine.exportData()),pid='location-ui',cid='re-game:leon:re6';
+    const now=new Date();
+    pack.data.profiles=[{id:pid,name:'Location UI',age:25,gender:'female',interested_in:['all'],min_age:18,max_age:65,sources:[],interests:[],bio:'',intent:'',avatar:'',role_character_id:'',created_at:now.toISOString()}];
+    pack.data.relations[pid+'|'+cid]={profile_id:pid,character_id:cid,status:'matched',mode:'chat',updated_at:now.toISOString()};
+    const message={profile_id:pid,character_id:cid,mode:'chat',engine:'live'};
+    pack.data.messages=[
+      {...message,id:'ordinary-fixture',sender:'user',text:'你在哪里？',created_at:new Date(+now-2000).toISOString()},
+      {...message,id:'role-location',sender:'ai',text:'[[LOCATION: '+longName+']]',quote:{id:'ordinary-fixture',sender:'user',text:'你在哪里？'},created_at:new Date(+now-1000).toISOString()},
+      {...message,id:'user-location',sender:'user',text:'[[LOCATION: 学校正门]]',created_at:now.toISOString()}
+    ];
+    engine.importData(JSON.stringify(pack));localStorage.setItem('parallel-active-profile',pid);
+  },longName);
+  for(const theme of ['day','night']){
+    await page.evaluate(theme=>localStorage.setItem('parallel-ui-theme',theme),theme);
+    await page.reload({waitUntil:'domcontentloaded'});
+    const choose=page.locator('#modal-overlay [data-action="choose-api-mode"][data-demo="no"]');
+    await choose.click();
+    await expect(page.locator('#modal-overlay')).toHaveCount(0);
+    await expect(page.locator('html')).toHaveAttribute('data-parallel-theme',theme);
+    await page.locator('#mobile-nav [data-tab="messages"]').click();
+    await page.locator('.thread-card').first().click();
+    const role=page.locator('[data-message-id="role-location"]');
+    const mine=page.locator('[data-message-id="user-location"]');
+    await expect(page.locator('[data-message-id="ordinary-fixture"] .ordinary-text-bubble')).toBeVisible();
+    await expect(role.locator('.mini-avatar').first()).toBeVisible();
+    await expect(role.locator('.chat-quoted-content')).toContainText('你在哪里？');
+    for(const row of [role,mine]){
+      const card=row.locator('.chat-location-card');
+      await expect(card).toBeVisible();
+      await expect(row.locator('.bubble')).toHaveCount(0,{timeout:3000});
+      await expect(row.locator('.chat-time')).toBeVisible();
+      await expect(card.locator('.chat-time')).toHaveCount(0);
+      await expect.poll(()=>card.locator('img').evaluate((img:HTMLImageElement)=>[img.naturalWidth,img.naturalHeight])).toEqual([1672,941]);
+      const fit=await card.evaluate(card=>{
+        const label=card.querySelector('.chat-location-label')!,img=card.querySelector('img')!,r=card.getBoundingClientRect(),i=img.getBoundingClientRect(),t=label.getBoundingClientRect();
+        return Math.abs(i.left-r.left)<1 && Math.abs(i.right-r.right)<1 && Math.abs(i.top-t.bottom)<1 && Math.abs(i.bottom-r.bottom)<1;
+      });
+      expect(fit).toBe(true);
+    }
+    await expect(mine.locator('.chat-time .msg-receipt')).toBeVisible();
+    expect(await role.locator('.chat-location-title').evaluate(el=>{
+      const css=getComputedStyle(el);
+      return el.scrollWidth>el.clientWidth && css.textOverflow==='ellipsis' && css.whiteSpace==='nowrap';
+    })).toBe(true);
+    const positions=await page.locator('.chat-location-card').evaluateAll(cards=>cards.map(card=>card.getBoundingClientRect().left));
+    expect(positions[0]).toBeLessThan(positions[1]);
+    await role.locator('.chat-location-card').click();
+    await expect(page.locator('#modal-overlay h2')).toHaveText(longName);
+    await page.locator('#modal-overlay').getByRole('button',{name:'消息操作'}).click();
+    await page.locator('#modal-overlay').getByRole('button',{name:'引用',exact:true}).click();
+    await expect(page.locator('.chat-quote-compose')).toContainText(longName);
+    await page.locator('[data-action="cancel-chat-quote"]').click();
+    await mine.locator('.chat-location-card').click();
+    await page.locator('#modal-overlay').getByRole('button',{name:'消息操作'}).click();
+    const recall=page.locator('#modal-overlay').getByRole('button',{name:'撤回',exact:true});
+    if(theme==='night'){
+      await recall.click();
+      await expect(page.locator('[data-recalled-id="user-location"]')).toContainText('你撤回了一条消息');
+      await expect(mine).toHaveCount(0);
+    }else{
+      await expect(recall).toBeVisible();
+      await page.locator('#modal-overlay .modal-close').click();
+    }
+  }
+});
+
 test('Voice call: ring, connect, simulated mic, hang up and reopen transcript in mobile WebKit',async({page})=>{
   const errors:string[]=[];page.on('pageerror',e=>errors.push(String(e)));
   await page.goto('/Parallel/');

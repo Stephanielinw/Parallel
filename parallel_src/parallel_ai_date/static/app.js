@@ -1635,12 +1635,13 @@ function chatLocationAsset(){
   return url.href;
 }
 function renderChatLocation(m,name){
-  return '<button type="button" class="chat-location-card" data-action="open-chat-location" data-id="'+esc(m.id)+'" aria-label="查看定位：'+esc(name)+'"><span class="chat-location-title">'+esc(name)+'</span>'+(visibleChatTranslation(m)?'<span class="caption chat-location-translation">'+esc(visibleChatTranslation(m))+'</span>':'')+'<img src="'+esc(chatLocationAsset())+'" alt="模拟定位地图预览" width="1672" height="941" loading="lazy"></button>';
+  const translation=visibleChatTranslation(m);
+  return '<button type="button" class="chat-location-card" data-action="open-chat-location" data-id="'+esc(m.id)+'" aria-label="查看定位：'+esc(name)+'"><span class="chat-location-label"><span class="chat-location-title">'+esc(name)+'</span>'+(translation?'<span class="chat-location-translation">'+esc(translation)+'</span>':'')+'</span><img src="'+esc(chatLocationAsset())+'" alt="模拟定位地图预览" width="1672" height="941" loading="lazy"></button>';
 }
 function openChatLocation(mid){
   const m=state.messages.find(x=>x.id===mid),name=m&&m.mode==='chat'&&!m.recalled&&m.engine!=='recalled'?locationName(m.text):'';
   if(!name)return;
-  modal('<h2>'+esc(name)+'</h2>'+(visibleChatTranslation(m)?'<p>'+esc(visibleChatTranslation(m))+'</p>':'')+'<img class="chat-location-preview" src="'+esc(chatLocationAsset())+'" width="1672" height="941" alt="模拟定位地图预览"><p class="caption">模拟定位 · 不是实时 GPS 或导航地址</p>','<button type="button" class="btn soft" data-action="open-chat-bubble-actions" data-id="'+esc(mid)+'">消息操作</button><button type="button" class="btn primary" data-action="close-modal">关闭</button>');
+  modal('<h2 class="chat-location-detail">'+esc(name)+'</h2>'+(visibleChatTranslation(m)?'<p class="chat-location-detail">'+esc(visibleChatTranslation(m))+'</p>':'')+'<img class="chat-location-preview" src="'+esc(chatLocationAsset())+'" width="1672" height="941" alt="模拟定位地图预览"><p class="caption">模拟定位 · 不是实时 GPS 或导航地址</p>','<button type="button" class="btn soft" data-action="open-chat-bubble-actions" data-id="'+esc(mid)+'">消息操作</button><button type="button" class="btn primary" data-action="close-modal">关闭</button>');
 }
 function openLocationComposer(){
   if(state.chatMode!=='chat'||!state.threadId)return toast('请在手机聊天模式发送定位');
@@ -2088,7 +2089,12 @@ function renderChatMessagesHtml(c){
     const ordinaryText=!m.sticker_id&&!m.photo_kind&&!voice&&!sharedLocation;
     const lookAttrs=ordinaryText?lookBySide[m.sender==='user'?'mine':'role']:'';
     const time=`<span>${phoneTimeHtml(m.created_at)}${m.edited_at?' · 已编辑':''}${m.engine==='demo'?' · 演示回复':''}</span>${receiptHtml}${translationActionBtn}`;
-    return `<div class="bubble-row ${m.sender==='user'?'mine':''}" data-message-id="${esc(m.id||'')}">${m.sender==='ai'?(chatThoughtFor(m.id)?`<button type="button" class="mini-avatar" style="border:0;padding:0;background:transparent;cursor:pointer" data-action="open-chat-thought" data-id="${esc(m.id)}" aria-label="查看角色心声">${avatar({...c,avatar:c.portrait})}</button>`:avatar({...c,avatar:c.portrait})):''}<div><div class="bubble ${m.sticker_id?'sticker-bubble':ordinaryText?'ordinary-text-bubble':''} ${translationHtml?'is-bilingual':''} ${isRealMsg?'bubble-tappable':''}"${lookAttrs} ${isRealMsg?'role="button" tabindex="0" data-action="open-chat-bubble-actions" data-id="'+esc(m.id)+'" aria-label="点击消息查看操作"':''}><div class="bubble-orig">${m.quote?'<div class="chat-quoted-content"><b>引用 '+esc(m.quote.sender==='user'?'自己':displayName(c))+'</b><span>'+esc(m.quote.text||'')+'</span></div>':''}${m.sticker_id?renderChatSticker(m):m.photo_kind?renderChatPhoto(m):voice?renderChatVoice(m,voice):sharedLocation?renderChatLocation(m,sharedLocation):esc(origText)}</div>${voice||sharedLocation?'':translationHtml}</div><div class="chat-time">${time}</div></div></div>`;
+    const senderAvatar=m.sender==='ai'?(chatThoughtFor(m.id)?`<button type="button" class="mini-avatar" style="border:0;padding:0;background:transparent;cursor:pointer" data-action="open-chat-thought" data-id="${esc(m.id)}" aria-label="查看角色心声">${avatar({...c,avatar:c.portrait})}</button>`:avatar({...c,avatar:c.portrait})):'';
+    const quoteHtml=m.quote?'<div class="chat-quoted-content"><b>引用 '+esc(m.quote.sender==='user'?'自己':displayName(c))+'</b><span>'+esc(m.quote.text||'')+'</span></div>':'';
+    if(sharedLocation&&!m.sticker_id&&!m.photo_kind&&!voice){
+      return `<div class="bubble-row ${m.sender==='user'?'mine':''}" data-message-id="${esc(m.id||'')}">${senderAvatar}<div class="chat-location-stack">${quoteHtml}${renderChatLocation(m,sharedLocation)}<div class="chat-time">${time}</div></div></div>`;
+    }
+    return `<div class="bubble-row ${m.sender==='user'?'mine':''}" data-message-id="${esc(m.id||'')}">${senderAvatar}<div><div class="bubble ${m.sticker_id?'sticker-bubble':ordinaryText?'ordinary-text-bubble':''} ${translationHtml?'is-bilingual':''} ${isRealMsg?'bubble-tappable':''}"${lookAttrs} ${isRealMsg?'role="button" tabindex="0" data-action="open-chat-bubble-actions" data-id="'+esc(m.id)+'" aria-label="点击消息查看操作"':''}><div class="bubble-orig">${quoteHtml}${m.sticker_id?renderChatSticker(m):m.photo_kind?renderChatPhoto(m):voice?renderChatVoice(m,voice):esc(origText)}</div>${voice||sharedLocation?'':translationHtml}</div><div class="chat-time">${time}</div></div></div>`;
   }).join('');
 
   const typingHtml=charTyping?`<div class="typing-inline" role="status" aria-live="polite"><span class="typing-label">对方正在输入中</span><span class="typing-ellipsis"><i>.</i><i>.</i><i>.</i></span></div>`:'';
