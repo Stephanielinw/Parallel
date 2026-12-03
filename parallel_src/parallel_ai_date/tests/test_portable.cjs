@@ -119,8 +119,13 @@ function start(){const win={};const context={window:win,localStorage,crypto:requ
 
  await app.request('/message',{profileId:p.id,characterId:cid,text:'你记错了，我们没有去京都看红叶'});
  const memAfterCorr=await app.request(`/memories?profileId=${p.id}&characterId=${encodeURIComponent(cid)}&query=${encodeURIComponent('京都')}`);
- assert(memAfterCorr.memories.some(m=>m.summary.includes('京都看红叶')&&m.disputed===1),'conversational correction marks memory disputed');
- assert(memAfterCorr.memories.some(m=>m.source_type==='correction'),'correction record added');
+ assert(memAfterCorr.memories.some(m=>m.summary.includes('京都看红叶')&&!m.disputed),'not taking a trip does not discredit its earlier invitation/plan');
+ assert(!memAfterCorr.memories.some(m=>m.source_type==='correction'),'a vague same-topic denial must not fabricate a correction record');
+ const oldJob=await app.request('/message',{profileId:p.id,characterId:cid,text:'我的职业是纸灯设计师。'});
+ const newJob=await app.request('/message',{profileId:p.id,characterId:cid,text:'更正，我的职业是铜钟设计师。'});
+ assert.equal(newJob.user.memory_correction?.target.id,oldJob.user.id,'an explicit current assertion attaches to the uniquely grounded prior assertion');
+ const jobPrompt=JSON.stringify(app.buildPromptPreview(p.id,cid,'chat'));
+ assert(jobPrompt.includes('铜钟设计师')&&!jobPrompt.includes('纸灯设计师'),'the obsolete assertion is absent from the live prompt');
 
  // 7. ROUND-02: Meeting prompt compilation structure (core system -> history -> COT + Layer 4 -> assistant bottom pledge -> trailing user turn) & diagnostics
  const r2Pack={format:'elsewhere-preset',schemaVersion:1,entries:[
