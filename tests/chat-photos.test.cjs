@@ -4,21 +4,25 @@ const source=read('public/parallel/offline.js');
 assert.equal(source,read('parallel_src/parallel_ai_date/static/offline.js'));
 assert.equal(read('public/parallel/app.js'),read('parallel_src/parallel_ai_date/static/app.js'));
 const storage=new Map(),photos=new Map(),calls=[];
-let n=0;
+let n=0,failPhotoAt=0,photoAttempt=0;
 const idb={open(name){const req={};Promise.resolve().then(()=>{
   if(name!=='parallel-chat-photos-v1'){req.onerror?.();return;}
   req.result={objectStoreNames:{contains:()=>true},transaction(){
-    const tx={objectStore:()=>({put:(v,k)=>photos.set(k,v),delete:k=>photos.delete(k),get:k=>{
+    const staged=new Map();let aborted=false;
+    const tx={abort(){aborted=true;queueMicrotask(()=>tx.onabort?.());},objectStore:()=>({put:(v,k)=>{
+      if(++photoAttempt===failPhotoAt)throw new DOMException('fixture quota', 'QuotaExceededError');
+      staged.set(k,v);
+    },delete:k=>staged.set(k,undefined),get:k=>{
       const rr={result:photos.get(k)};Promise.resolve().then(()=>rr.onsuccess?.());return rr;
     }})};
-    Promise.resolve().then(()=>tx.oncomplete?.());return tx;
+    Promise.resolve().then(()=>{if(!aborted){for(const [k,v] of staged)v===undefined?photos.delete(k):photos.set(k,v);tx.oncomplete?.();}});return tx;
   }};
   req.onsuccess?.();
 });return req;}};
 const makeEngine=()=>{
   const win={};
   vm.runInNewContext(source,{window:win,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},indexedDB:idb,
-    crypto:{randomUUID:()=> 'm'+(++n)},URLSearchParams,AbortController,TextEncoder,setTimeout,clearTimeout,console,
+    crypto:{randomUUID:()=> 'm'+(++n)},URLSearchParams,AbortController,DOMException,TextEncoder,setTimeout,clearTimeout,console,
     fetch:async(url,opts)=>{calls.push(JSON.parse(opts.body));return {ok:true,status:200,json:async()=>({choices:[{message:{content:"{\"bubbles\":[{\"original\":\"Nice photos.\",\"zh\":\"照片不错。\"},{\"original\":\"[[PHOTO: A coffee mug on a wooden desk.]]\",\"zh\":\"木桌上的咖啡杯。\"},{\"original\":\"[[VOICE: (laughing quietly) Do you want one?]]\",\"zh\":\"（轻笑）你想来一杯吗？\"},{\"original\":\"[[LOCATION: Roadside cafe]]\",\"zh\":\"路边咖啡馆\"}]}"},finish_reason:'stop'}]})}}
   });
   return win.ParallelOffline;
@@ -30,6 +34,14 @@ const makeEngine=()=>{
   e.importData(JSON.stringify(pack));
   await e.request('/settings',{base_url:'https://example.com/v1',api_key:'fake-key',model:'mock-vision',auto_translate:true});
   const payload={profileId:pid,characterId:cid};
+  const beforeMedia=JSON.parse(e.exportData()).data;
+  failPhotoAt=2;
+  await assert.rejects(e.request('/chat-photos',{...payload,items:[{kind:'gallery',data:'data:image/jpeg;base64,AA=='},{kind:'gallery',data:'data:image/jpeg;base64,AQ=='}]}),/存储空间不足/);
+  assert.equal(photos.size,0,'a synchronous failure on photo two must not leave photo one committed');
+  assert.deepEqual(JSON.parse(e.exportData()).data.messages,beforeMedia.messages);
+  assert.deepEqual(JSON.parse(e.exportData()).data.queue,beforeMedia.queue);
+  assert.equal(calls.length,0);
+  failPhotoAt=0;photoAttempt=0;
   const first=await e.request('/chat-photos',{...payload,items:[{kind:'gallery',data:'data:image/jpeg;base64,AA=='},{kind:'gallery',data:'data:image/jpeg;base64,AQ=='},{kind:'virtual',description:'一张虚拟自拍。'}]});
   assert.equal(first.users.length,3);assert.equal(first.queue.pendingIds.length,3);
   await e.request('/message',{...payload,text:'Look at these.'});

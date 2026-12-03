@@ -169,9 +169,20 @@
     const store=await openChatPhotoDb();
     await new Promise((resolve,reject)=>{
       const tx=store.transaction('photos','readwrite'),os=tx.objectStore('photos');
-      for(const row of rows)os.put(row.data,row.ref);
+      const failure=error=>Error(error?.name==='QuotaExceededError'
+        ?'照片未保存：浏览器存储空间不足。请先备份，不要清理本站数据。'
+        :'照片保存失败，可能是浏览器空间不足');
+      let cause;
       tx.oncomplete=()=>resolve();
-      tx.onabort=tx.onerror=()=>reject(Error('照片保存失败，可能是浏览器空间不足'));
+      tx.onerror=e=>{const error=e.target?.error;if(error?.name!=='AbortError')cause||=error;};
+      tx.onabort=()=>reject(failure(cause||tx.error));
+      try{
+        for(const row of rows)os.put(row.data,row.ref);
+      }catch(error){
+        // A synchronous exception does not abort writes already queued in IndexedDB.
+        cause=error;
+        try{tx.abort();}catch{reject(failure(error));}
+      }
     });
   };
   const readChatPhoto=async ref=>{
