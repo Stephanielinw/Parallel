@@ -3534,9 +3534,41 @@ async function verifyBackupFiles(fileList){
 }
 function renderPortableBackup(){const storage=globalThis.ParallelOffline.storageStatus?.();return `<div class="terminal-card"><div class="kicker">LOCAL DATA</div><h3>存档备份</h3>${storage?`<p class="caption">主存档：${storage.mode==='indexeddb'?'IndexedDB 数据库':'旧版 localStorage'} · ${Math.round(storage.bytes/1024)} KiB（未压缩字符数估算）</p>${storage.error?`<div class="notice">${esc(storage.error)}</div>`:''}<div class="inline-row"><button type="button" class="btn soft" data-action="upgrade-main-storage" ${storage.mode==='indexeddb'||!storage.can_migrate?'disabled':''}>迁移至 IndexedDB</button>${storage.error?'<button type="button" class="btn soft" data-action="retry-main-storage">重试保存</button>':''}${storage.mode==='indexeddb'?'<button type="button" class="btn ghost" data-action="export-legacy-storage">导出迁移前文字快照</button>':''}</div>`:''}<p class="caption">单 HTML 版把聊天和 Profile 存在当前浏览器中。移动文件或清理浏览器数据可能导致存档丢失。建议先导出一份完整备份，再复制到两个不同的安全位置，使用「只读核验两份备份」核对相同文件的 SHA-256。此核验不会覆盖当前存档。完整备份包含真实照片，请妥善保管；不包含 API Key 与生成日志。</p>${globalThis.ParallelOffline.storageAvailable?'':`<div class="notice" style="margin:12px 0">当前浏览器禁止本地持久化，刷新页面后存档可能消失。请在结束前导出备份。</div>`}<div class="inline-row" style="margin-top:14px"><button type="button" class="btn soft" data-action="export-backup">${I('book')} 导出完整存档 JSON</button><button type="button" class="btn ghost" data-action="export-text-backup">仅导出文字存档</button><label class="btn soft file-upload">只读核验两份备份<input type="file" id="portable-backup-check" accept=".json,application/json" multiple></label><label class="btn soft file-upload">${I('refresh')} 恢复存档<input type="file" id="portable-restore" accept=".json,application/json"></label></div></div>`}
 async function exportBackup(textOnly=false){try{const raw=textOnly?globalThis.ParallelOffline.exportData():await globalThis.ParallelOffline.exportDataWithPhotos(),blob=new Blob([raw],{type:'application/json'}),href=URL.createObjectURL(blob),a=document.createElement('a');a.href=href;a.download='Parallel_Backup_'+localDateStr()+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(href),2000);toast(textOnly?'文字存档已导出，不包含真实照片':'完整存档已导出（含照片，不含 API Key）')}catch(e){toast('导出失败：'+e.message)}}
-let pendingRestoreText='';
-async function importBackup(file){if(!file)return;try{pendingRestoreText=await file.text();modal(`<h2>恢复存档确认</h2><p>这将用备份文件 <b>${esc(file.name)}</b> 覆盖当前存档。确定继续吗？</p>`,`<button class="btn ghost" data-action="close-modal">取消</button><button class="btn primary" data-action="confirm-restore-backup">确认恢复</button>`)}catch(e){toast('读取备份失败：'+e.message)}}
-async function confirmRestoreBackup(){if(!pendingRestoreText)return;try{const r=await globalThis.ParallelOffline.importDataWithPhotos(pendingRestoreText);chatPhotoCache.clear();pendingRestoreText='';closeModal();state.activeId='';state.profileDraft=null;state.threadId='';state.renderedThreadId='';loadedThreadPair='';typingRequests.clear();bubbleRevealPair='';state.draftInputs={};discoverDecks.clear();discoverRequests.clear();discoverAllSources.clear();state.candidates=[];state.deckIndex=0;state.threads=[];state.messages=[];await bootstrap();toast(`已恢复 ${r.profiles} 个 Profile、${r.messages} 条消息，请重新填写 API Key`)}catch(e){toast('恢复失败：'+e.message)}}
+let pendingBackupRestore=null,backupReadSeq=0,backupRestoreBusy=false;
+async function importBackup(file){
+  if(!file||backupRestoreBusy)return;
+  pendingBackupRestore=null;
+  const readSeq=++backupReadSeq,priorModal=modalRequestSeq;
+  const current=()=>readSeq===backupReadSeq&&priorModal===modalRequestSeq&&state.tab==='terminal';
+  try{
+    const raw=await file.text();
+    if(!current())return;
+    const counts=globalThis.ParallelOffline.inspectBackupPhotoRestore(raw);
+    const textOnly=counts.missingChatPhotos+counts.missingSquarePhotos>0;
+    const name='<b>'+esc(file.name)+'</b>';
+    const cancel='<button class="btn ghost" data-action="close-modal">取消</button>';
+    if(textOnly){
+      modal('<h2>备份缺少照片</h2><p>'+name+' 缺少 '+counts.missingChatPhotos+' 条聊天照片、'+counts.missingSquarePhotos+' 张广场照片。当前存档未改动。</p><p>「仅恢复文字」会覆盖当前存档，保留聊天和广场文字，但不会恢复此备份的任何真实照片（共 '+counts.chatPhotos+' 条聊天照片、'+counts.squarePhotos+' 张广场照片）。建议先导出当前的完整备份。</p>',cancel+'<button type="button" class="btn danger" data-action="confirm-restore-text-backup">仅恢复文字并覆盖</button>');
+    }else{
+      modal('<h2>恢复存档确认</h2><p>这将用备份文件 '+name+' 覆盖当前存档。确定继续吗？</p>',cancel+'<button type="button" class="btn primary" data-action="confirm-restore-backup">确认恢复</button>');
+    }
+    pendingBackupRestore={raw,textOnly,seq:modalRequestSeq};
+  }catch(e){if(current())toast('读取备份失败：'+e.message);}
+}
+async function confirmRestoreBackup(textOnly=false){
+  const job=pendingBackupRestore;
+  if(!job||job.seq!==modalRequestSeq||textOnly!==job.textOnly||backupRestoreBusy)return;
+  backupRestoreBusy=true;pendingBackupRestore=null;
+  const buttons=[...document.querySelectorAll('#modal-overlay button')];buttons.forEach(b=>b.disabled=true);
+  try{
+    const r=await globalThis.ParallelOffline.importDataWithPhotos(job.raw,{textOnly});
+    chatPhotoCache.clear();closeModal();state.activeId='';state.profileDraft=null;state.threadId='';state.renderedThreadId='';loadedThreadPair='';typingRequests.clear();bubbleRevealPair='';state.draftInputs={};discoverDecks.clear();discoverRequests.clear();discoverAllSources.clear();state.candidates=[];state.deckIndex=0;state.threads=[];state.messages=[];await bootstrap();
+    toast(`已${textOnly?'仅恢复文字：':'恢复 '}${r.profiles} 个 Profile、${r.messages} 条消息${textOnly?'，照片未导入':'，请重新填写 API Key'}`);
+  }catch(e){
+    if(job.seq===modalRequestSeq)pendingBackupRestore=job;
+    toast('恢复失败：'+e.message);
+  }finally{backupRestoreBusy=false;buttons.forEach(b=>b.disabled=false);}
+}
 
 const modelPickerConfig={
   chat:{input:'api-model',url:'api-url',key:'api-key',settingUrl:'base_url',hasKey:'has_key',route:'/models',label:'聊天模型'},
@@ -3963,6 +3995,7 @@ async function movePreset(id,dir){const list=state.presets.filter(x=>x.mode===st
 function modal(html,buttons){if(disposeChatLookPreview){disposeChatLookPreview();disposeChatLookPreview=null;}++modalRequestSeq;$('modal-root').innerHTML=`<div class="modal-overlay" id="modal-overlay"><div class="modal" role="dialog" aria-modal="true"><button class="icon-btn modal-close" data-action="close-modal">${I('x')}</button>${html}<div class="modal-actions">${buttons||`<button class="btn soft" data-action="close-modal">好的</button>`}</div></div></div>`}
 function closeModal(){
   if(meetingFinalizePending)return;
+  if(pendingBackupRestore?.seq===modalRequestSeq)pendingBackupRestore=null;
   const returnToCharacterHub=Boolean($('chat-look-title'));
   if(disposeChatLookPreview){disposeChatLookPreview();disposeChatLookPreview=null;}
   ++modalRequestSeq;
@@ -4453,6 +4486,7 @@ if(a==='retry-main-storage'){try{await globalThis.ParallelOffline.retryStorage()
 if(a==='export-backup')return exportBackup();
 if(a==='export-text-backup')return await exportBackup(true);
 if(a==='confirm-restore-backup')return confirmRestoreBackup();
+if(a==='confirm-restore-text-backup')return confirmRestoreBackup(true);
 if(a==='continue-reply')return continueReply();
 if(a==='open-chat-thought')return openChatThought(el.dataset.id);
     if(a==='open-chat-bubble-actions')return openChatBubbleActions(el.dataset.id);
@@ -4511,7 +4545,7 @@ if(a==='delete-preset'){await api('/preset',{action:'delete',id:el.dataset.id});
 addEventListener('pointerdown',()=>{state.lastUserActiveAt=Date.now()},{passive:true});
 addEventListener('change',async e=>{
   if(e.target.id==='portable-backup-check'){await verifyBackupFiles(e.target.files);e.target.value='';return;}
-  if(e.target.id==='portable-restore')importBackup(e.target.files[0]);
+  if(e.target.id==='portable-restore'){const file=e.target.files[0];e.target.value='';void importBackup(file);}
   if(e.target.id==='preset-import-file')choosePresetImport(e.target.files[0]);
   if(e.target.id==='meeting-location-input'&&state.chatMode==='meeting'&&state.activeId&&state.threadId){
     const next=e.target.value.trim();

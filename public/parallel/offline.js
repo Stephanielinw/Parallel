@@ -8210,6 +8210,34 @@
     }
     finally{mainRequestCount--;}
   }
+  // Preflight only parses the selected file; it never reads or writes the live save or photo database.
+  function readPhotoRestore(raw){
+    if(typeof raw!=='string'||raw.length>100*1024*1024)bodyErr('备份体积过大');
+    let pack;try{pack=JSON.parse(raw)}catch{bodyErr('不是有效 JSON 文件')}
+    if(pack?.format!=='parallel-portable-backup'||pack.schemaVersion!==1||!pack.data)bodyErr('这不是 Parallel 单 HTML 版的备份');
+    const d=pack.data;
+    if(!Array.isArray(d.profiles)||!Array.isArray(d.messages)||!Array.isArray(d.events)||!Array.isArray(d.presets)||!d.connection||typeof d.relations!=='object'||!d.swipes||typeof d.swipes!=='object')bodyErr('备份数据缺少必要字段');
+    const byRef=new Map();
+    if(Object.prototype.hasOwnProperty.call(pack,'chatPhotoFiles')){
+      if(!Array.isArray(pack.chatPhotoFiles))bodyErr('照片备份格式无效');
+      for(const row of pack.chatPhotoFiles){
+        if(typeof row?.ref!=='string'||!row.ref||byRef.has(row.ref)||!isGalleryImage(row.data))bodyErr('照片备份数据无效');
+        byRef.set(row.ref,row.data);
+      }
+    }
+    const chat=d.messages.filter(m=>m?.photo_kind==='gallery'&&!m.recalled&&m.engine!=='recalled');
+    const square=[];
+    for(const world of Object.values(d.square||{})){
+      if(!Array.isArray(world?.posts))continue;
+      for(const post of world.posts){
+        const photos=Array.isArray(post?.photos)?post.photos.filter(photo=>photo?.kind==='gallery'):[];
+        if(photos.length)square.push({post,photos});
+      }
+    }
+    const squarePhotos=square.flatMap(x=>x.photos);
+    const counts={chatPhotos:chat.length,squarePhotos:squarePhotos.length,missingChatPhotos:chat.filter(m=>!byRef.has(m.photo_ref)).length,missingSquarePhotos:squarePhotos.filter(m=>!byRef.has(m.ref)).length};
+    return {pack,chat,square,byRef,counts};
+  }
   window.ParallelOffline={
     request:durableRequest,
     ready:mainReady,
@@ -8255,31 +8283,39 @@
       }
       return JSON.stringify(pack);
     },
-    async importDataWithPhotos(raw){
-      if(typeof raw!=='string'||raw.length>100*1024*1024)bodyErr('备份体积过大');
-      let pack;try{pack=JSON.parse(raw)}catch{bodyErr('不是有效 JSON 文件')}
+    inspectBackupPhotoRestore:raw=>readPhotoRestore(raw).counts,
+    async importDataWithPhotos(raw,{textOnly=false}={}){
+      const {pack,chat,square,byRef,counts}=readPhotoRestore(raw);
       await mainReady;
-      if(!Object.prototype.hasOwnProperty.call(pack,'chatPhotoFiles'))return await this.importData(raw);
-      if(pack.format!=='parallel-portable-backup'||pack.schemaVersion!==1||!Array.isArray(pack.data?.messages)||!Array.isArray(pack.chatPhotoFiles))bodyErr('照片备份格式无效');
-      const byRef=new Map();
-      for(const row of pack.chatPhotoFiles){
-        if(typeof row?.ref!=='string'||!row.ref||byRef.has(row.ref)||!isGalleryImage(row.data))bodyErr('照片备份数据无效');
-        byRef.set(row.ref,{ref:uid(),data:row.data});
+      const missing=counts.missingChatPhotos+counts.missingSquarePhotos;
+      if(missing&&textOnly!==true)bodyErr((counts.missingChatPhotos?'备份缺少聊天照片':'备份缺少广场照片')+'，已停止覆盖存档');
+      const rows=[];
+      if(missing&&textOnly===true){
+        for(const message of chat){
+          const note='[照片未恢复]';
+          message.text=message.text==='[照片]'?note:[message.text,note].filter(Boolean).join('\n');
+          delete message.photo_ref;delete message.photo_kind;delete message.photo_description;
+        }
+        for(const {post,photos} of square){
+          post.photos=post.photos.filter(photo=>photo?.kind!=='gallery');
+          const notes=photos.map(photo=>typeof photo.description==='string'?photo.description.trim():'').filter(Boolean);
+          post.text=[post.text,'['+photos.length+' 张照片未恢复]',...notes].filter(Boolean).join('\n');
+        }
+      }else{
+        const staged=new Map();
+        const mapRef=ref=>{
+          if(!staged.has(ref))staged.set(ref,{ref:uid(),data:byRef.get(ref)});
+          return staged.get(ref).ref;
+        };
+        for(const message of chat)message.photo_ref=mapRef(message.photo_ref);
+        for(const {photos} of square)for(const photo of photos)photo.ref=mapRef(photo.ref);
+        rows.push(...staged.values());
       }
-      const needed=new Set();
-      for(const m of pack.data.messages){
-        if(m.photo_kind!=='gallery'||m.recalled||m.engine==='recalled')continue;
-        const row=byRef.get(m.photo_ref);
-        if(!row)bodyErr('备份缺少聊天照片，已停止覆盖存档');
-        needed.add(m.photo_ref);m.photo_ref=row.ref;
-      }
-      for(const photo of squarePhotoItems(pack.data)){const row=byRef.get(photo.ref);if(!row)bodyErr('备份缺少广场照片，已停止覆盖存档');needed.add(photo.ref);photo.ref=row.ref;}
-      const rows=[...needed].map(ref=>byRef.get(ref));
       delete pack.chatPhotoFiles;
       const metadata=JSON.stringify(pack);
       if(metadata.length>20*1024*1024)bodyErr('文字存档体积过大');
       if(rows.length)await saveChatPhotoBatch(rows);
-      try{return await this.importData(metadata)}catch(e){if(mainMode!=='indexeddb'&&!mainMigrating)await removeChatPhotos(rows.map(row=>row.ref)).catch(()=>{});throw e;}
+      try{return await this.importData(metadata)}catch(e){if(rows.length&&mainMode!=='indexeddb'&&!mainMigrating)await removeChatPhotos(rows.map(row=>row.ref)).catch(()=>{});throw e;}
     },
     importData:(raw)=>{
       if(mainLoading||mainBootFailed)throw mainError();

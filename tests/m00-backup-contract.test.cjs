@@ -59,10 +59,39 @@ const meeting={id:'meet-m00',profile_id:pid,character_id:cid,started_at:'2026-11
   await assert.rejects(()=>other.e.importDataWithPhotos(JSON.stringify(invalidPhoto)),/备份缺少聊天照片/);
   assert.deepEqual(JSON.parse(other.e.exportData()).data,savedData);
   assert.equal(other.rows.get(key),savedBytes,'invalid imports cannot replace the persisted save');
+  // Losing the entire manifest is not consent to replace a save with broken image references.
+  const noManifest=structuredClone(invalidPhoto);
+  delete noManifest.chatPhotoFiles;
+  await assert.rejects(()=>other.e.importDataWithPhotos(JSON.stringify(noManifest)),/备份缺少聊天照片/);
+  assert.equal(other.rows.get(key),savedBytes);
+  assert.deepEqual(JSON.parse(other.e.exportData()).data,savedData);
+
+  const withSquare=structuredClone(noManifest);
+  withSquare.data.square[pid]={posts:[{id:'post-a',text:'广场正文',photos:[
+    {kind:'gallery',ref:'square-source',description:'照片手写说明'},
+    {kind:'virtual',description:'保留虚拟照片'}
+  ]}]};
+  assert.deepEqual(JSON.parse(JSON.stringify(other.e.inspectBackupPhotoRestore(JSON.stringify(withSquare)))),
+    {chatPhotos:1,squarePhotos:1,missingChatPhotos:1,missingSquarePhotos:1});
+  await other.e.importDataWithPhotos(JSON.stringify(withSquare),{textOnly:true});
+  const salvage=JSON.parse(other.e.exportData()).data;
+  assert.equal(salvage.messages[0].id,'before');assert.match(salvage.messages[0].text,/今晚见面吗/);
+  assert.match(salvage.messages[0].text,/照片未恢复/);assert.equal(salvage.messages[0].photo_ref,undefined);
+  assert.equal(salvage.messages[0].photo_kind,undefined);
+  assert.deepEqual(salvage.square[pid].posts[0].photos,[{kind:'virtual',description:'保留虚拟照片'}]);
+  assert.match(salvage.square[pid].posts[0].text,/广场正文/);
+  assert.match(salvage.square[pid].posts[0].text,/照片手写说明/);
+  assert.deepEqual(JSON.parse(await other.e.exportDataWithPhotos()).chatPhotoFiles,[]);
+  await other.e.importDataWithPhotos(textBackup); // Genuine legacy text-only data with no image refs stays compatible.
+  const badPhoto=structuredClone(invalidPhoto);badPhoto.chatPhotoFiles=[{ref:'missing',data:'not-a-photo'}];
+  await assert.rejects(()=>other.e.importDataWithPhotos(JSON.stringify(badPhoto),{textOnly:true}),/照片备份数据无效/);
+  await other.e.importDataWithPhotos(allBackup);
+  assert.deepEqual(JSON.parse(other.e.exportData()).data,savedData);
+  const beforeQuota=other.rows.get(key);
   const replacement=JSON.parse(allBackup);replacement.data.profiles[0].name='WRONG REPLACEMENT';
   other.block();
   assert.throws(()=>other.e.importData(JSON.stringify(replacement)),/浏览器本地空间不足或禁止保存/);
-  assert.equal(other.rows.get(key),savedBytes,'quota failure cannot overwrite the persisted save');
+  assert.equal(other.rows.get(key),beforeQuota,'quota failure cannot overwrite the persisted save');
   assert.equal(JSON.parse(other.e.exportData()).data.profiles[0].name,'Backup Fixture','quota failure must restore in-memory data');
   assert(main.e.exportData().includes('今天小狗好安静啊～'),'original source remains untouched');
   console.log('M00 backup contract passed: transcripts, meeting, memory, diary, schedule, presets, Unicode, credentials, isolated restore, invalid input and quota rollback.');
