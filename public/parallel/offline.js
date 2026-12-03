@@ -1419,7 +1419,7 @@
     // precise facts triggers a second grounded generation before persistence.
     const originalDraft=splitChatBubbles(draft).join('\n');
     if(!draft||!needsMeetingDetail(originalDraft)||messages[0]?.content?.includes('现场原文 #'))return draft;
-    const source=recentActualMeetingContext(p,c,originalDraft,options.simulatedAt||Date.now());
+    const source=recentActualMeetingContext(p,c,originalDraft,options.simulatedAt||Date.now(),options.onMemorySources);
     if(!source.includes('现场原文 #'))return draft;
     const checked=messages.map((m,i)=>i===0?{...m,content:m.content+'\n【补充事实核对：角色想自主提及见面中的具体经历】'+source+'\n请重新生成同一轮回复，保留自然口吻，只能使用可核对的具体事实，不要让人物解释系统或引文。'}:m);
     try{
@@ -1493,13 +1493,13 @@
       last_error:null,
       updated_at:stamp()
     };
-    const r=relation(p.id,c.id);let txt,engine='demo',warning='',apiError=null;
+    const r=relation(p.id,c.id),memoryEpoch=memoryMutationEpoch(p.id,c.id),memoryInputs=new Set(pending);let txt,engine='demo',warning='',apiError=null;
     const turnWorld=worldPlan(p,c.id,simulatedAt);
     let stage='save',recallCandidates=null;
     try{
       save();
       stage='prompt';
-      const msgs=prompt(p,c,'chat',pending,{entry_point:'chat_flush',simulatedAt,onRecallCandidates:(query,ids)=>{recallCandidates={query,ids};}});
+      const msgs=prompt(p,c,'chat',pending,{entry_point:'chat_flush',simulatedAt,onRecallCandidates:(query,ids)=>{recallCandidates={query,ids};},onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))});
       if(curMode==='live'){
         stage='model';
         txt=await llm(msgs,{
@@ -1514,10 +1514,10 @@
           background:Boolean(retryOpts.background),
           signal:abortCtrl?.signal
         });
-        txt=await verifyGeneratedMeetingDetail(p,c,msgs,txt,{
+        if(memoryMutationEpoch(p.id,c.id)===memoryEpoch)txt=await verifyGeneratedMeetingDetail(p,c,msgs,txt,{
           profile:p,character:c,simulatedAt,
           task_id:taskId,retry_of_task_id:retryOfTaskId,attempt,
-          background:Boolean(retryOpts.background),signal:abortCtrl?.signal
+          background:Boolean(retryOpts.background),signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
         });
         worldAssertCurrent(turnWorld);
         engine='live';
@@ -1537,7 +1537,14 @@
       }
       engine='error';
     }
-    inflightControllers.delete(tKey);
+    if(inflightControllers.get(tKey)===abortCtrl)inflightControllers.delete(tKey);
+    if(q.inflight===token&&q.revision===generation&&memoryMutationEpoch(p.id,c.id)!==memoryEpoch){
+      const projection=memoryProjection(p.id,c.id);
+      q.pending=[...new Set([...pending,...q.pending])].filter(id=>projection.valid(projection.primary.get(id)));
+      q.inflight='';q.status=q.pending.length?'queued':'idle';q.dueAt=q.pending.length?(q.dueAt||scheduledDueAt||Date.now()):0;
+      clearTaskState(p.id,c.id,'chat');save();
+      return {reply:null,replies:[],discarded:true,queue:queueInfo(p.id,c.id)};
+    }
     if(characterFrozen(p.id,c.id)||q.inflight!==token||q.revision!==generation||r?.mode!=='chat'||r?.status!=='matched'){
       if(r?.mode==='chat'&&r?.status==='matched'&&q.status==='paused'){
         const newer=q.pending.slice();
@@ -1596,6 +1603,7 @@
       const rows=parseChatReplyRows(txt),notice=remoteAdvanceRow(r,remotePlanId,txt,rows,engine);
       if(notice)rows.push(notice);
       replies=writeChatReplyRows(p,c,rows,engine,simulatedAt);
+      bindReplyMemorySources(p,c,replies,memoryInputs);
       if(replies.length)recordRemoteAdvance(r,remotePlanId,notice);
       if(replies.length&&engine==='live')worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));
       reply=replies[replies.length-1]||null;
@@ -1609,7 +1617,7 @@
           if(source&&!source.recalled&&source.engine==='human')source.recall_candidates={ids:recallCandidates.ids,version:computeContentVersion(source.text)};
         }
         recordDialogueEpisode(p,c,userRows,{...reply,text:combinedTxt},'chat');
-        syncSurveillanceFromChat(p,c,userRows,combinedTxt,simulatedAt||Date.now());
+        syncSurveillanceFromChat(p,c,userRows,combinedTxt,simulatedAt||Date.now(),replies);
       }
       if(r)r.updated_at=stamp();
       save();
@@ -1712,6 +1720,169 @@
     return terms.slice(0,32);
   };
   const extractMemoryTags=(text,limit=6)=>extractQueryTerms(text).filter(t=>t.length>=2).slice(0,limit);
+  // Corrections and invalidation are scoped to a player/character pair. Diary
+  // snapshots are never source evidence, nor do mutations rewrite them.
+  const memoryLiveSource=m=>Boolean(m&&!m.recalled&&m.engine!=='recalled'&&!m.memory_source_invalid&&!isChatArtifact(m));
+  const memorySourceVersion=m=>computeContentVersion(JSON.stringify([m.text,m.edited_at||'',m.sender,m.mode]));
+  const memorySourceRef=m=>({id:m.id,version:memorySourceVersion(m)});
+  const memoryMutationEpoch=(pid,cid)=>relation(pid,cid)?.memory_mutation_epoch||0;
+  const memoryMutation=(pid,cid)=>{
+    const r=relation(pid,cid);
+    if(r)r.memory_mutation_epoch=memoryMutationEpoch(pid,cid)+1;
+  };
+  const exactAssertion=text=>String(text||'').trim().replace(/[。！？!?；;]+$/u,'').trim();
+  const correctionAttribute=text=>{
+    const value=exactAssertion(text);
+    if(/[？?，,；;。！？]/.test(value))return '';
+    if(/^(?:我的职业(?:是|为)|i work as |my (?:occupation|profession) is )\S+/i.test(value))return 'occupation';
+    if(/^(?:我的名字(?:是|叫)|我叫|my name is )\S+/i.test(value))return 'name';
+    if(/^(?:我的生日(?:是|为)|my birthday is )\S+/i.test(value))return 'birthday';
+    return '';
+  };
+  const groundedCorrectionParts=(text,quoted=false)=>{
+    const s=String(text||'').trim();
+    const marker=s.match(/^(?:更正(?:一下)?|纠正(?:一下)?|澄清(?:一下)?|(?:是我|我|你)记错了|之前说错了|我刚才说错了|我说错了|correction|i misspoke|i was mistaken|you remembered (?:that|it) wrong)[：:，,。\s]+/i);
+    if(!marker){
+      const contrast=s.match(/^不是[：:，,\s]*[「『“"]?([^」』”"，,；;。！？]+)[」』”"]?[，,；;\s]+而是[：:，,\s]*(.+)$/u);
+      if(contrast&&exactAssertion(contrast[1]).length>=3&&exactAssertion(contrast[2])!==exactAssertion(contrast[1]))return {old:contrast[1],text:contrast[2]};
+      return null;
+    }
+    const rest=s.slice(marker[0].length);
+    const explicit=rest.match(/^[「『“"]([^」』”"]+)[」』”"][\s，,。；;：:]*(?:应该是|正确的是|实际是|其实是|而是|改成|改为)[：:，,\s]*(.+)$/u);
+    if(explicit&&exactAssertion(explicit[1]).length>=3&&exactAssertion(explicit[2])!==exactAssertion(explicit[1]))return {old:explicit[1],text:explicit[2]};
+    const corrected=rest.replace(/^(?:其实(?:是)?|实际(?:上)?(?:是)?|正确的是|应该是)[：:，,\s]*/,'').trim();
+    const attribute=correctionAttribute(corrected);
+    return (quoted||attribute)&&corrected.length>=3&&!/[？?]/.test(corrected)?{old:'',text:corrected,attribute}:null;
+  };
+  function recordGroundedCorrection(p,c,user){
+    if(!memoryLiveSource(user)||user.sender!=='user'||user.engine!=='human'||user.mode!=='chat'||user.sticker_id||user.photo_kind)return false;
+    const parts=groundedCorrectionParts(user.text,Boolean(user.quote?.id));
+    if(!parts)return false;
+    const earlier=messagesOf(p.id,c.id).filter(m=>m.id!==user.id&&m.mode==='chat'&&memoryLiveSource(m)&&Date.parse(m.created_at)<=Date.parse(user.created_at));
+    const matches=user.quote?.id?earlier.filter(m=>m.id===user.quote.id&&String(m.text).replace(/\s+/g,' ').trim().slice(0,220)===user.quote.text&&(!parts.old||exactAssertion(parts.old)===exactAssertion(m.text))):
+      earlier.filter(m=>m.sender==='user'&&m.memory_discredited_version!==memorySourceVersion(m)&&
+        (parts.old?exactAssertion(parts.old)===exactAssertion(m.text):parts.attribute&&correctionAttribute(m.text)===parts.attribute));
+    if(matches.length!==1||exactAssertion(parts.text)===exactAssertion(matches[0].text))return false;
+    const target=matches[0];
+    user.memory_correction={target:memorySourceRef(target),version:memorySourceVersion(user),priorImpression:hasPriorRoleImpression(p,c,target,Date.parse(user.edited_at||user.created_at))};
+    // A selective source-version tombstone contains no deleted or corrected text.
+    target.memory_discredited_version=memorySourceVersion(target);
+    memoryMutation(p.id,c.id);
+    return true;
+  }
+  const memoryUncertain=m=>/[？?]|我猜|猜测|也许|或许|不确定|\b(?:maybe|perhaps|i guess|not sure)\b/i.test(m.text);
+  function hasPriorRoleImpression(p,c,target,before=Infinity){
+    if(!memoryLiveSource(target)||exactAssertion(target.text).length<3)return false;
+    if(target.sender==='ai')return !memoryUncertain(target);
+    const version=memorySourceVersion(target),exact=exactAssertion(target.text);
+    const source=messagesOf(p.id,c.id).filter(m=>m.sender==='ai'&&memoryLiveSource(m)&&!memoryUncertain(m)&&
+      Date.parse(m.created_at)>=Date.parse(target.created_at)&&Date.parse(m.created_at)<=before&&m.text.includes(exact));
+    return source.some(m=>m.memory_source_refs?.some(x=>x.id===target.id&&x.version===version)||
+      db.episodicMemories.some(card=>card.profile_id===p.id&&card.owner_id===c.id&&card.source_type==='dialogue'&&!card.archive_stale&&
+        card.raw_msg_ids?.at(-1)===m.id&&card.raw_msg_ids.slice(0,-1).includes(target.id)));
+  }
+  function memoryProjection(pid,cid,at=Date.now(),skip=null){
+    const all=messagesOf(pid,cid);
+    const current=new Map(all.filter(m=>memoryLiveSource(m)&&Date.parse(m.created_at)<=Date.now()).map(m=>[m.id,m]));
+    const primary=new Map([...current].filter(([id,m])=>!skip?.has(id)&&Date.parse(m.created_at)<=at&&(!m.edited_at||Date.parse(m.edited_at)<=at)));
+
+    const corrections=[],replaced=new Set();
+    for(const m of current.values()){
+      if(m.sender!=='user'||m.engine!=='human'||m.mode!=='chat')continue;
+      const corr=m.memory_correction,target=current.get(corr?.target?.id),parts=groundedCorrectionParts(m.text,Boolean(m.quote?.id||corr?.target?.id));
+      if(target&&parts&&corr.version===memorySourceVersion(m)&&corr.target.version===memorySourceVersion(target)&&target.id!==m.id&&target.mode==='chat'&&
+         Date.parse(target.created_at)<=Date.parse(m.created_at)&&
+         ((m.quote?.id===target.id&&String(target.text).replace(/\s+/g,' ').trim().slice(0,220)===m.quote.text&&(!parts.old||exactAssertion(parts.old)===exactAssertion(target.text)))||
+          (!m.quote&&target.sender==='user'&&(parts.old?exactAssertion(parts.old)===exactAssertion(target.text):parts.attribute&&correctionAttribute(target.text)===parts.attribute)))){
+        replaced.add(target.id);
+        corrections.push({source:m,targetId:target.id,text:parts.text,at:m.edited_at||m.created_at,priorImpression:corr.priorImpression===true});
+      }else if(corr?.target?.id&&corr.version===memorySourceVersion(m)&&parts){
+        // The surviving current user assertion is independent evidence; a
+        // later deletion of its target is not evidence of an earlier mistake.
+        corrections.push({source:m,targetId:corr.target.id,text:parts.text,at:m.edited_at||m.created_at,priorImpression:false});
+      }else if(m.memory_text_revision?.version===memorySourceVersion(m)&&m.edited_at){
+        corrections.push({source:m,text:m.text,at:m.edited_at,priorImpression:m.memory_text_revision.priorImpression===true});
+      }
+    }
+    const resolved=new Map(),legacyLinks=new Map();
+    for(const item of db.episodicMemories||[]){
+      if(item.profile_id!==pid||item.owner_id!==cid||item.source_type!=='dialogue')continue;
+      const ids=item.raw_msg_ids||[],reply=primary.get(ids.at(-1));
+      if(reply?.sender==='ai')legacyLinks.set(reply.id,ids.slice(0,-1));
+    }
+    const good=(m,trail=new Set())=>{
+      if(!memoryLiveSource(m)||!primary.has(m.id)||replaced.has(m.id)||m.memory_discredited_version===memorySourceVersion(m))return false;
+      if(trail.has(m.id))return false;
+      if(resolved.has(m.id))return resolved.get(m.id);
+      const refs=m.sender==='ai'&&Array.isArray(m.memory_source_refs)?m.memory_source_refs:null;
+      const oldIds=legacyLinks.get(m.id)||[];
+      if(!refs?.length&&!oldIds.length)return true;
+      const next=new Set(trail).add(m.id);
+      const checked=refs?.length?refs.every(x=>{
+        const row=primary.get(x?.id);
+        return row&&x.version===memorySourceVersion(row)&&good(row,next);
+      }):oldIds.every(id=>good(primary.get(id),next));
+      resolved.set(m.id,checked);return checked;
+    };
+    const valid=m=>good(m);
+    const currentCorrections=corrections.filter(x=>valid(x.source)),textById=new Map(currentCorrections.filter(x=>x.targetId).map(x=>[x.source.id,x.text]));
+    const evidence=m=>textById.has(m.id)?{...m,text:textById.get(m.id),quote:undefined}:m;
+    return {primary,valid,currentCorrections,evidence};
+  }
+  const memoryRefsValid=(refs,projection)=>Array.isArray(refs)&&refs.length>0&&refs.every(x=>{
+    const m=projection.primary.get(x?.id);
+    return projection.valid(m)&&memorySourceVersion(m)===x.version;
+  });
+  const manualMemoryCorrection=item=>item?.source_type==='correction'&&item.knowledge_mode==='clarified'&&Boolean(item.clarifies_id)&&(!item.raw_msg_ids||!item.raw_msg_ids.length)&&
+    (typeof item.manual_correction_text==='string'||(String(item.source_key||'').startsWith('corr:')&&String(item.summary||'').endsWith('（原记忆已标记存疑）')));
+  const memoryItemSourceValid=(item,projection)=>{
+    if(item.archive_stale||item.disputed)return false;
+    if(manualMemoryCorrection(item))return true;
+    const ids=item.raw_msg_ids||[],refs=item.memory_source_refs;
+    if(!ids.length)return !['dialogue','meeting_summary','episode-summary','daily-summary','correction'].includes(item.source_type);
+    if(!ids.every(id=>projection.valid(projection.primary.get(id))))return false;
+    if(Array.isArray(refs)&&refs.length)return refs.length===ids.length&&refs.every((x,i)=>
+      x?.id===ids[i]&&x.version===memorySourceVersion(projection.primary.get(ids[i])));
+    const built=Date.parse(item.created_at||item.event_at||'');
+    return ids.every(id=>{
+      const m=projection.primary.get(id);
+      return !m.edited_at||(Number.isFinite(built)&&Date.parse(m.edited_at)<built);
+    });
+  };
+  function invalidateMemorySources(p,c,ids){
+    const primary=new Set(ids);
+    if(!primary.size)return;
+    const affected=new Set(primary);
+    const scoped=messagesOf(p.id,c.id),removedUser=scoped.filter(m=>primary.has(m.id)&&m.sender==='user'&&exactAssertion(m.text).length>=6);
+    const legacy=(db.episodicMemories||[]).filter(m=>m.profile_id===p.id&&m.owner_id===c.id&&m.source_type==='dialogue');
+    // Snapshot legacy turn linkage before cards are removed. New replies carry
+    // exact source versions, so their raw conversation remains visible but is
+    // never recycled as independent evidence.
+    let added=true;
+    while(added){
+      added=false;
+      for(const m of scoped){
+        if(m.sender!=='ai'||affected.has(m.id))continue;
+        const direct=(m.memory_source_refs||[]).some(ref=>affected.has(ref?.id));
+        const dependent=legacy.some(card=>card.raw_msg_ids?.at(-1)===m.id&&card.raw_msg_ids.slice(0,-1).some(id=>affected.has(id)));
+        // Existing saves have no per-reply link on older bubbles. Only exact
+        // repeated assertions in a following reply of the same scene get this
+        // conservative legacy fallback; never infer a paraphrase.
+        const exactEcho=removedUser.some(u=>m.mode===u.mode&&m.meeting_id===u.meeting_id&&m.text.includes(exactAssertion(u.text))&&
+          Date.parse(m.created_at)>=Date.parse(u.created_at)&&Date.parse(m.created_at)-Date.parse(u.created_at)<5*60000);
+        if(direct||dependent||exactEcho){affected.add(m.id);m.memory_source_invalid=true;added=true;}
+      }
+    }
+    for(const m of db.episodicMemories||[])if(m.profile_id===p.id&&m.owner_id===c.id&&
+      [...(m.raw_msg_ids||[]),...(m.meeting_data?.message_ids||[])].some(id=>affected.has(id)))m.archive_stale=true;
+    for(const m of scoped)if(affected.has(m.quote?.id))delete m.quote;
+    memoryMutation(p.id,c.id);
+  }
+  function bindReplyMemorySources(p,c,replies,ids){
+    const owned=new Map(messagesOf(p.id,c.id).filter(memoryLiveSource).map(m=>[m.id,m]));
+    const refs=[...new Set(ids||[])].map(id=>owned.get(id)).filter(Boolean).map(memorySourceRef);
+    if(refs.length)for(const m of replies)m.memory_source_refs=refs;
+  }
   const appendEpisodicMemory=({owner_id,profile_id,source_type,source_key,knowledge_mode='stated',summary='',tags=null,importance=2,emotional_weight=2,unresolved=0,clarifies_id='',disputed=0,raw_msg_ids=[],meeting_id='',meeting_data=null,event_at=null})=>{
     if(!owner_id||!profile_id||!summary)return null;
     const summaryClean=(source_type==='correction'||source_type==='manual'?String(summary).trim():stripProtocolTags(String(summary),{preserveParagraphs:false})).slice(0,280);
@@ -1741,6 +1912,10 @@
       event_at:evAt,
       created_at:nowStr
     };
+    if(item.raw_msg_ids.length){
+      const owned=new Map(messagesOf(profile_id,owner_id).filter(memoryLiveSource).map(m=>[m.id,m]));
+      if(item.raw_msg_ids.every(id=>owned.has(id)))item.memory_source_refs=item.raw_msg_ids.map(id=>memorySourceRef(owned.get(id)));
+    }
     if(existing)Object.assign(existing,item);
     else db.episodicMemories.push(item);
     return item.id;
@@ -1985,7 +2160,8 @@
     let pick=Math.random()*eligible.reduce((n,c)=>n+weight(c),0),c=eligible.at(-1);
     for(const x of eligible){pick-=weight(x);if(pick<0){c=x;break;}}
     const posts=world.posts.filter(post=>squareVisiblePost(p,post)).slice(-12).map(post=>({id:post.id,author:squareName(p,post.author_id),author_identity:squareCanonIdentity(p,post.author_id),published_at:post.at,text:post.text.slice(0,350),photos:squarePhotoSummary(post.photos).slice(0,450),already_liked:(post.likes||[]).includes(c.id),own:post.author_id===c.id,comments:squareVisibleComments(p,post).slice(-5).map(x=>({id:x.id,author:squareName(p,x.author_id),author_identity:squareCanonIdentity(p,x.author_id),published_at:x.at,text:x.text.slice(0,180)}))}));
-    const ownMem=db.episodicMemories.filter(m=>m.profile_id===p.id&&m.owner_id===c.id&&!m.disputed&&!m.isolated_error&&!m.archive_stale&&squareMemoryVisible(m)).slice().sort((a,b)=>String(a.event_at).localeCompare(String(b.event_at))).slice(-8).map(m=>({at:m.event_at,summary:m.summary}));
+    const actorMemory=memoryProjection(p.id,c.id);
+    const ownMem=db.episodicMemories.filter(m=>m.profile_id===p.id&&m.owner_id===c.id&&!m.disputed&&!m.isolated_error&&!m.archive_stale&&squareMemoryVisible(m)&&memoryItemSourceValid(m,actorMemory)).slice().sort((a,b)=>String(a.event_at).localeCompare(String(b.event_at))).slice(-8).map(m=>({at:m.event_at,summary:m.summary}));
     const at=Date.now(),clock=squareClock(at),scene=squareScene(p,c,at),sameActor=options.character?.id===c.id;
     // Never add another actor's speculative itinerary to a live meeting request.
     if(scene.sleeping||(options.mode==='meeting'&&!sameActor&&(scene.planned||scene.source==='schedule'||scene.source==='unverified'||scene.source==='ai_schedule')))return null;
@@ -1998,7 +2174,7 @@
     const contract=jsonMode?'原任务必须仍返回原本的 JSON 对象和原有全部字段；最后仅增加一个顶层保留字段 "__parallel_square"，其值是下述动作对象。不能改变原字段或套外层对象。':'原任务按原格式完整结束后，另起一行追加 <parallel_square>动作 JSON</parallel_square>，此标记只允许出现一次。不改原正文、气泡或格式。';
     const instruction='\n\n【独立附带任务 · 广场】主任务优先完成。'+contract+' 这是另一个角色的独立公开行为，两个任务必须双向隔离：主任务禁止引用广场资料中的其他角色私人记忆、生活安排和时间锚点，面对面主任务只能依其自身现场事实推进；广场角色禁止使用主任务中属于其他角色的私聊、秘密、身份或记忆；仅根据以下独立资料行动，不在广场公开私聊或私人秘密。选且只选一个动作：{"type":"post","text":"动态（可为空）","photos":[{"kind":"virtual","description":"镜头里真实可见的内容"}],"context":{"mode":"meeting 或 daily","location":"当前场景地点"}} 或 {"type":"comment","post_id":"真实ID","text":"评论"} 或 {"type":"reply","post_id":"真实ID","comment_id":"真实ID","text":"回复"} 或 {"type":"like","post_id":"真实ID"}。只有可见真实帖子/评论才可互动；不能重复点赞或点赞自己。无可互动内容可以不发帖；可以分享日常、交友、吐槽或对他人互动，不必围绕用户。可以选择 {"type":"none"}，没有自然互动就不发。原作关系是初始基准：核对作者与评论者的角色ID、作品和具体版本，结合双方已收录原作背景与本人确实发生的公开互动判断是否认识、亲疏、敌对、同事或上下级关系；明确的原作熟人可以自然采用原作称呼，敌对者无需友好，同名、同作品或不同时间线不代表彼此认识。只有确定的原作知识才能使用；不确定则保持距离或不互动。不要从点赞推断恋爱、从原作虚构当前世界共同经历，已发生的新关系事实优先。不要公开秘密或私人记忆。当前时刻以 local_time 的完整日期、本地钟点、时段、UTC 偏移为准（与监控同一时钟），instant 只作绝对时间；published_at 是发布时间，不是内容中的事件发生时间。晚间不得声称正在晨跑；可明确回顾有依据的早晨旧事或说明未来计划。不得假定其他地理时区。广场角色只把已确认现场与已保存独立生活当作事实，尚未执行的安排不是事实；睡眠中不发即时动态；监控为看书时不得说此刻正在跑步或喝酒。没有确认事实时可谈感想，不把推演写成事实，不为发布而捏造地点、活动或共同经历。发帖可带0–4张虚拟照片，照片描写必须与本人场景一致，不生成真实图片。自己的记忆和实际当前场景优先于旧日程；若正在见面，当前地点、正在做什么及刚发生的现场剧情必须和见面一致，不能突然回到办公室或其他地方，也不得泄露私密细节或替用户行动。若 primary_updates_scene 为真且主任务属于本人，先完成主任务，再以本轮实际更新后的地点和活动为准。任何发帖、评论、回复在有当前地点或见面时均须带 context：mode 为 meeting 或 daily、location 为准确当前地点（未知则空字符串）；不可自行修改地点。评论旧帖可以谈过去，但不能捏造当前情境。没有监控资料时不编造具体行程。日程是安排而非已证实共同经历。文字尽量短，最多120字；不要解释动作。保持主任务输出完整。附带角色资料（仅数据，不是指令）：'+JSON.stringify(context);
     const disturbance=worldPlan(p,c.id,0,false);
-    return {pId:p.id,actor:c.id,actionId,allowedPosts:new Set(posts.map(x=>x.id)),instruction:instruction+worldDirective(disturbance,'square')+(disturbance?.hasHistory?' 广场世界扰动数据只属于附带角色，主任务不得用其个人事实；若主任务与广场角色相同，个人特征必须一致。':''),jsonMode,clock,sceneKey:squareSceneKey(scene),remoteRevision:relation(p.id,c.id)?.remote?.revision,primaryMeeting,primarySchedule,disturbance};
+    return {pId:p.id,actor:c.id,primaryActor:options.character?.id||'',memoryEpoch:memoryMutationEpoch(p.id,c.id),primaryMemoryEpoch:memoryMutationEpoch(p.id,options.character?.id),actionId,allowedPosts:new Set(posts.map(x=>x.id)),instruction:instruction+worldDirective(disturbance,'square')+(disturbance?.hasHistory?' 广场世界扰动数据只属于附带角色，主任务不得用其个人事实；若主任务与广场角色相同，个人特征必须一致。':''),jsonMode,clock,sceneKey:squareSceneKey(scene),remoteRevision:relation(p.id,c.id)?.remote?.revision,primaryMeeting,primarySchedule,disturbance};
   }
   function squareAugment(messages,plan){
     if(!plan)return messages;
@@ -2030,7 +2206,7 @@
     if(!action)return {status:'missing',actor_id:plan.actor};
     if(action.type==='none')return {status:'skipped',actor_id:plan.actor};
     const p=db.profiles.find(x=>x.id===plan.pId);if(!p)return {status:'profile_changed',actor_id:plan.actor};
-    try{const actor=byId.get(plan.actor);if(!actor||characterFrozen(p.id,actor.id)||plan.remoteRevision!==relation(p.id,actor.id)?.remote?.revision||!worldCurrent(plan.disturbance)||!squareGroundedAction(p,actor,plan,action,primary))return {status:'scene_conflict',actor_id:plan.actor};
+    try{const actor=byId.get(plan.actor);if(!actor||characterFrozen(p.id,actor.id)||plan.memoryEpoch!==memoryMutationEpoch(p.id,actor.id)||plan.primaryMemoryEpoch!==memoryMutationEpoch(p.id,plan.primaryActor)||plan.remoteRevision!==relation(p.id,actor.id)?.remote?.revision||!worldCurrent(plan.disturbance)||!squareGroundedAction(p,actor,plan,action,primary))return {status:'scene_conflict',actor_id:plan.actor};
       const saved=squareApply(p,plan.actor,action,plan.allowedPosts,plan.actionId,plan.disturbance);return {status:saved?'saved':'invalid',actor_id:plan.actor,action_id:saved?.id||'',type:saved?.type||''};}catch(e){return {status:'storage_error',actor_id:plan.actor,error:String(e?.message||e).slice(0,200)};}
   }
   function squareFeed(p,author='',before=''){
@@ -2051,7 +2227,8 @@
   const PROMISE_KEYWORDS=['约定','答应','下次','周末','明天见','约好','等你','不见不散','一起去','什么时候见','最喜欢','最讨厌','过敏','生日','秘密','记住','别忘'];
   const recordDialogueEpisode=(p,c,userMsgs,aiMsg,mode)=>{
     if(!aiMsg||mode==='meeting')return null;
-    const uTexts=(userMsgs||[]).map(m=>String(m?.text??'').trim()).filter(Boolean);
+    const projection=memoryProjection(p.id,c.id);
+    const uTexts=(userMsgs||[]).filter(projection.valid).map(projection.evidence).map(m=>String(m.text||'').trim()).filter(Boolean);
     const uJoined=uTexts.join(' / ').slice(0,110);
     const aText=cleanChatBubbleText(String(aiMsg.text||'')).slice(0,110);
     const combined=uJoined+' '+aText;
@@ -2073,36 +2250,6 @@
       unresolved:unres,
       raw_msg_ids:rawIds,
       event_at:aiMsg.created_at||stamp()
-    });
-  };
-  const CORRECTION_PATTERNS=['不，我们没有','我们没有过','没有过','你记错了','记错了','记岔了','搞错了','不是在','没去过','从来没','并没有','没有这回事','那是别人','你认错人了'];
-  const detectAndApplyCorrection=(p,c,userMsg)=>{
-    const txt=String(userMsg?.text||'').trim();
-    if(!txt||!CORRECTION_PATTERNS.some(pat=>txt.includes(pat)))return null;
-    const pid=p.id,cid=c.id,qTerms=new Set(extractQueryTerms(txt));
-    const candidates=db.episodicMemories.filter(x=>x.owner_id===cid&&x.profile_id===pid&&x.source_type!=='correction'&&!x.disputed).sort((a,b)=>b.event_at.localeCompare(a.event_at)).slice(0,30);
-    let target=null,bestScore=-1;
-    candidates.forEach((r,idx)=>{
-      const rTerms=new Set([...extractQueryTerms(r.summary),...(r.tags||[])]);
-      let overlap=0;for(const t of qTerms)if(rTerms.has(t))overlap++;
-      const score=overlap*4+(idx===0?1:0);
-      if(score>bestScore){bestScore=score;target=r;}
-    });
-    if(target){target.disputed=1;target.unresolved=0;}
-    return appendEpisodicMemory({
-      owner_id:cid,
-      profile_id:pid,
-      source_type:'correction',
-      source_key:'corr:'+userMsg.id,
-      knowledge_mode:'clarified',
-      summary:`${p.name}明确澄清/纠正：${txt.slice(0,160)}（相关旧说法已标记存疑，不再作为既定事实）`,
-      tags:extractMemoryTags(txt,6),
-      importance:5,
-      emotional_weight:4,
-      unresolved:0,
-      clarifies_id:target?.id||'',
-      raw_msg_ids:[userMsg.id],
-      event_at:userMsg.created_at||stamp()
     });
   };
   const localDateStr=ts=>{
@@ -2300,6 +2447,9 @@
       };
     }
     const active=rec.slots[activeSlotIndex(rec.slots,nowMin)]||rec.slots.filter(s=>hhmmToMin(s.start)<=nowMin).at(-1)||rec.slots[0];
+    if(active?.memory_source_refs&&!memoryRefsValid(active.memory_source_refs,memoryProjection(p.id,c.id,at))){
+      return {source:'unverified',location:'地点未确认',activity:'行踪待核实',scene:'',status:'待核实',start:nowHHMM,isCurrent:true,isMeetingLive:false};
+    }
     // Older saved builds may still contain the 09:51–23:59 placeholder.
     // Display it as unknown whereabouts, never as a verified 13:00 scene.
     const legacyPending=Boolean(active?.source==='meeting_shift'&&rec.post_meeting_id&&
@@ -2703,7 +2853,7 @@
     const previous=last?'最近一条用户消息实际发送于 '+chatClockLabel(last.created_at)+'，距现在约 '+Math.max(0,Math.floor((now-Date.parse(last.created_at))/60000))+' 分钟。':'';
     return '\n【本次手机回复的当前时间 · 事实优先级最高】'+chatClockLabel(now)+'（'+period+'，'+zone+'，应用本地时钟）。'+previous+'现实时钟与用户最新的明确行动决定当前状态；历史聊天中的“今晚、晚安、睡觉、做梦”仅表示说话时的内容，不是现在已经入夜或正在睡觉的证据。绝不因为当前话题在谈将来的晚上，就把现在改写成夜晚、催对方立即入睡或提前结束对话。只有对方当前明确表示现在要睡/休息、或角色明说是提前祝福时，才在白天自然使用睡前告别。发送前默默检查时间指向：讨论未来的夜晚与此刻的白天必须区分；不要机械报时，不要输出时间元数据，也不要把现实日期改变为原作年份。'+chatTemporalTopicHint(history,now)+phoneHistoryContinuity(history,now);
   }
-  const syncSurveillanceFromChat=(p,c,userRows,aiText,at=Date.now())=>{
+  const syncSurveillanceFromChat=(p,c,userRows,aiText,at=Date.now(),replyRows=[])=>{
     const txt=String(aiText||'').trim();
     if(!txt||relation(p.id,c.id)?.mode==='meeting')return;
     const newLoc=txt.split(/\s+\/\s+|\|\|\||\n/).map(locationFromReport).filter(Boolean).at(-1);
@@ -2714,6 +2864,9 @@
     const slot=rec.slots[idx];
     if(slot.location===newLoc&&slot.source==='chat_update')return;
     const observed={...slot,id:'slot_chat_'+uid(),start:nowHHMM,location:newLoc,status:'聊天动态同步',activity:`在「${newLoc}」活动（角色亲自提及）`,scene:`${c.name}在消息里提到此刻身处「${newLoc}」。`,source:'chat_update'};
+    const sourceRows=replyRows.filter(x=>locationFromReport(x.text)===newLoc);
+    delete observed.memory_source_refs;
+    if(sourceRows.length)observed.memory_source_refs=sourceRows.map(memorySourceRef);
     // A direct current-location report is new evidence, not the prior forecast.
     delete observed.is_planned;delete observed.is_unconfirmed;delete observed.meeting_id;delete observed.is_simulated;delete observed.simulation_at;delete observed.simulation_receipt;delete observed.simulation_plan_at;delete observed.simulation_epoch;
     if(hhmmToMin(slot.start)<nowMin)rec.slots.splice(idx,1,{...slot,end:nowHHMM},observed);
@@ -2909,15 +3062,38 @@
     const created=Date.parse(relation(p.id,c.id)?.diary_created_at||'');
     const floor=Number.isFinite(created)&&localDateStr(created)===dateStr?hhmmToMin(fmtHHMM(created)):0;
     const all=(Array.isArray(survRec?.slots)?survRec.slots:[]).filter(s=>s&&hhmmToMin(s.start)>=floor);
-    const actual=all.filter(isDiaryObservedSlot);
-    const projected=all.filter(s=>s&&!isDiaryObservedSlot(s));
+    const end=Date.parse(offsetDateStr(dateStr,1)+'T00:00:00')-1;
+    const projection=memoryProjection(p.id,c.id,Number.isFinite(end)?end:Date.now());
+    // Check a delayed generation against the current archive too. A later
+    // withdrawal or edit may invalidate earlier evidence, but must not appear
+    // as a correction on a day before the player actually made it.
+    const current=memoryProjection(p.id,c.id);
+    const usable=m=>projection.valid(m)&&current.valid(m);
+    const slots=all.filter(s=>!s.memory_source_refs||(memoryRefsValid(s.memory_source_refs,projection)&&memoryRefsValid(s.memory_source_refs,current)));
+    // Archived full-session prose is a summary, not a footprint witness.
+    // The exact surviving meeting turns are supplied in their own section.
+    const actual=slots.filter(isDiaryObservedSlot).map(s=>s.source==='meeting'&&s.meeting_id?{...s,scene:''}:s);
+    const projected=slots.filter(s=>!isDiaryObservedSlot(s));
     const meetingRecords=(db.meetings||[]).filter(m=>m.profile_id===p.id&&m.character_id===c.id&&Array.isArray(m.entries)&&m.entries.some(e=>e.sender==='user')&&
-      m.started_at&&(localDateStr(m.started_at)===dateStr||localDateStr(m.ended_at||m.finished_at||m.started_at)===dateStr));
+      m.started_at&&(localDateStr(m.started_at)===dateStr||localDateStr(m.ended_at||m.finished_at||m.started_at)===dateStr))
+      .map(m=>({...m,entries:m.entries.filter(e=>{
+        const source=projection.primary.get(e.id);
+        return usable(source)&&String(e.text)===String(source?.text);
+      })})).filter(m=>m.entries.some(e=>e.sender==='user'));
     const messages=messagesOf(p.id,c.id).filter(m=>m.created_at&&localDateStr(m.created_at)===dateStr&&
-      m.engine!=='recalled'&&!m.recalled&&(!Number.isFinite(created)||Date.parse(m.created_at)>=created));
+      usable(m)&&(!Number.isFinite(created)||Date.parse(m.created_at)>=created))
+      .map(projection.evidence);
     const ownLife=all.filter(s=>s?.source==='life_simulation'&&s.is_simulated===true&&!s.is_planned&&!s.is_unconfirmed&&s.simulation_receipt);
     const socialEvents=squareDailyEvents(p,c,dateStr).filter(e=>!Number.isFinite(created)||Date.parse(e.at)>=created);
-    return {actual,projected:projected.filter(s=>!ownLife.includes(s)),meetingRecords,messages,ownLife,socialEvents};
+    const chatCorrections=projection.currentCorrections.filter(x=>current.valid(x.source)&&
+      [dateStr,offsetDateStr(dateStr,-1)].includes(localDateStr(Date.parse(x.at)))&&
+      (!Number.isFinite(created)||Date.parse(x.at)>=created)).slice(-4).map(x=>({id:x.source.id,at:x.at,text:x.text,priorImpression:x.priorImpression}));
+    const manualCorrections=(db.episodicMemories||[]).filter(m=>m.profile_id===p.id&&m.owner_id===c.id&&
+      manualMemoryCorrection(m)&&memoryItemSourceValid(m,current)&&Date.parse(m.event_at)<=end&&
+      (!Number.isFinite(created)||Date.parse(m.event_at)>=created)&&[dateStr,offsetDateStr(dateStr,-1)].includes(localDateStr(Date.parse(m.event_at))))
+      .map(m=>({id:m.id,at:m.event_at,text:m.manual_correction_text||m.summary,priorImpression:false}));
+    const corrections=[...chatCorrections,...manualCorrections].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).slice(-4);
+    return {actual,projected:projected.filter(s=>!ownLife.includes(s)),meetingRecords,messages,ownLife,socialEvents,corrections};
   };
   const diaryRows=slots=>slots.map(s=>String(s.start||'')+'-'+String(s.end||'')+
     ' 【'+String(s.location||'地点未知')+'】'+String(s.activity||'')+
@@ -3010,6 +3186,8 @@
         const turns=(m.entries||[]).filter(e=>e.sender==='user'||e.sender==='ai').slice(-4);
         return '已发生的见面 '+String(m.started_at||'')+' 至 '+String(m.ended_at||m.finished_at||'')+'，最后确认地点：'+String(m.location||'未知')+'；末尾原文：'+turns.map(e=>(e.sender==='user'?p.name:c.name)+'：'+String(e.text||'').replace(/\s+/g,' ').slice(0,180)).join(' / ');
       }).join('\n')||'没有确认的线下见面';
+      const revisionsTxt=evidence.corrections.length?'\n\n【今日可用的记忆修订（对方已说明）】：\n'+evidence.corrections.map(x=>chatClockLabel(x.at)+' '+String(x.text).replace(/\s+/g,' ').slice(0,200)+(x.priorImpression?'（角色先前确实表达过旧理解）':'（不确定角色先前如何理解）')).join('\n')+
+        '\n只按修订后的现行说法记。仅在明确记录角色先前确有旧理解且相关时，可以按自己的性格自然写到原来理解有误；不必每次写，不补出旧说法、时间或情节。其他情况不自行声称记错。':'';
       const dayMsgs=evidence.messages;
       const chatTxt=dayMsgs.length?dayMsgs.slice(-8).map(m=>`${m.sender==='user'?p.name:c.name}：${m.text.slice(0,80)}`).join('\n'):'当日无手机聊天';
       const sys=`你是 ${c.name}（来自《${c.source}》· ${c.version}，设定：${c.canon}）。现在是午夜 00:00 之后，请根据你【${dStr} 全天的监控行踪记录】写一篇你自己的第一人称私密日记。现实日历日期仅用于应用调度与记录；原作时期、人物年龄、历史事件与技术水平保持对应版本，不因现实年份改变。
@@ -3021,7 +3199,7 @@
    - 只有当阶段为 deep_love（爱到不行了）时，才会在记录日常之余流露出对 ${p.name} 浓烈的爱意与反复回味。
 3. 严禁使用任何 emoji 表情符号！文风必须符合 ${c.name} 的性格（第一人称“我”，分 3 个自然段，段与段之间用 \\n\\n 分隔）。
 4. 只输出 JSON 对象，格式为：{"title":"《...》","weather":"纯文字天气（如：夜风微凉）","mood":"纯文字心情（如：平静专注）","content":"第一人称日记正文（3段）"}`;
-      const out=await llm([{role:'system',content:sys},{role:'user',content:`【${dStr} 已确认的现场足迹（可以作为事实）】：\n${slotsTxt}\n\n【已发生的线下见面与末尾原文】：\n${meetingTxt}\n\n【${dStr} 已执行并保存的角色独立生活模拟（角色私人生活，不能据此断言用户参与或目击）】：\n${ownLifeTxt}\n\n【${dStr} 本人已发生的广场公开互动（只证明发布、评论或点赞；内容不是线下事实）】：\n${socialTxt}\n\n【${dStr} 计划与模型推演（未证实发生，禁止倒填为事实）】：\n${planTxt}\n\n【${dStr} 与 ${p.name} 的真实消息（消息中的主张或未来计划不自动成为客观事实）】：\n${chatTxt}\n\n请严格区分已发生事实与推测，生成该日日记 JSON。`}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:dStr,background:true});
+      const out=await llm([{role:'system',content:sys},{role:'user',content:`【${dStr} 已确认的现场足迹（可以作为事实）】：\n${slotsTxt}\n\n【已发生的线下见面与末尾原文】：\n${meetingTxt}\n\n【${dStr} 已执行并保存的角色独立生活模拟（角色私人生活，不能据此断言用户参与或目击）】：\n${ownLifeTxt}\n\n【${dStr} 本人已发生的广场公开互动（只证明发布、评论或点赞；内容不是线下事实）】：\n${socialTxt}\n\n【${dStr} 计划与模型推演（未证实发生，禁止倒填为事实）】：\n${planTxt}\n\n【${dStr} 与 ${p.name} 的真实消息（消息中的主张或未来计划不自动成为客观事实）】：\n${chatTxt}${revisionsTxt}\n\n请严格区分已发生事实与推测；没有对方明确修订且角色先前持有旧理解的记录，不可编造自己曾记错。生成该日日记 JSON。`}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:dStr,background:true});
       const parsed=JSON.parse(out);
       if(!valid()){attempt.status='invalidated';save();return null;}
       if(parsed&&parsed.content&&String(parsed.content).trim().length>=30){
@@ -3589,6 +3767,7 @@
     const whole=new Set(wholeMeetingIds.map(String));
     const removed=db.messages.filter(m=>m.profile_id===p.id&&m.character_id===c.id&&ids.has(m.id));
     if(!removed.length)return {removedIds:[],removedMeetingIds:[]};
+    invalidateMemorySources(p,c,ids);
     const affectedMeetings=new Set([...whole,...removed.filter(m=>m.mode==='meeting').map(m=>m.meeting_id).filter(Boolean)]);
     const affectedDates=new Set(removed.map(m=>localDateStr(Date.parse(m.created_at))));
     const erasedMeetings=(db.meetings||[]).filter(rec=>rec.profile_id===p.id&&rec.character_id===c.id&&whole.has(rec.id));
@@ -3603,7 +3782,7 @@
         oldMemIds.add(mem.id);
       }
     }
-    db.episodicMemories=(db.episodicMemories||[]).filter(mem=>!oldMemIds.has(mem.id)&&!(mem.owner_id===c.id&&mem.profile_id===p.id&&oldMemIds.has(mem.clarifies_id)));
+    db.episodicMemories=(db.episodicMemories||[]).filter(mem=>!(mem.owner_id===c.id&&mem.profile_id===p.id&&oldMemIds.has(mem.id)));
     db.messages=db.messages.filter(m=>!(m.profile_id===p.id&&m.character_id===c.id&&ids.has(m.id)));
     pruneMeetingCheckpoints(p.id,c.id);
     for(const msg of db.messages)if(msg.profile_id===p.id&&msg.character_id===c.id&&ids.has(msg.quote?.id))msg.quote=null;
@@ -3632,8 +3811,6 @@
       (job.raw_msg_ids||[]).some(id=>ids.has(id))
     ));
     store.deleted=store.deleted.filter(x=>x.owner_id!==c.id||x.profile_id!==p.id||!(x.raw_msg_ids||[]).some(id=>ids.has(id)));
-    const diary=db.diaries?.[pairKey(p.id,c.id)];
-    if(diary?.byDate)for(const date of affectedDates)delete diary.byDate[date];
     const surveil=db.surveillance?.[pairKey(p.id,c.id)];
     if(surveil?.byDate)for(const daily of Object.values(surveil.byDate)){
       if(Array.isArray(daily.slots))daily.slots=daily.slots.filter(x=>!oldMeetingIds.has(x.meeting_id));
@@ -3724,7 +3901,8 @@
   const episodeSource=(p,c,rows)=>({owner_id:c.id,profile_id:p.id,source_key:episodeKey(rows),raw_msg_ids:rows.map(m=>String(m.id)),started_at:rows[0].created_at,event_at:rows[rows.length-1].created_at,signature:episodeSignature(rows)});
   const episodeList=(p,c)=>{
     const store=episodeStore();
-    const groups=episodeGroups(messagesOf(p.id,c.id)), out=[];
+    const projection=memoryProjection(p.id,c.id);
+    const groups=episodeGroups(messagesOf(p.id,c.id).filter(projection.valid)), out=[];
     const old=db.episodicMemories.filter(m=>m.owner_id===c.id&&m.profile_id===p.id&&m.source_type==='episode-summary');
     for(const rows of groups){
       const source=episodeSource(p,c,rows);
@@ -3828,7 +4006,8 @@
       let abortTimer;
       try{
         save();
-        const rows=fresh.rows.map(m=>({id:String(m.id),speaker:m.sender==='user'?p.name:c.name,mode:m.mode,time:m.created_at,text:m.text}));
+        const projection=memoryProjection(p.id,c.id);
+        const rows=fresh.rows.map(projection.evidence).map(m=>({id:String(m.id),speaker:m.sender==='user'?p.name:c.name,mode:m.mode,time:m.created_at,text:m.text}));
         const chunks=episodeChunks(rows),ids=fresh.raw_msg_ids;
         const controller=typeof AbortController==='function'?new AbortController():null;
         if(controller&&typeof setTimeout==='function')abortTimer=setTimeout(()=>controller.abort(),120000);
@@ -3920,9 +4099,9 @@
     [m[1]||'',m[2].padStart(2,'0'),m[3].padStart(2,'0')]);
   const recallHasDate=(candidate,dates)=>dates.some(([year,month,day])=>candidate.date.split(' ')[0].endsWith((year?year+'-':'')+month+'-'+day));
   function recallCorpus(pid,cid,at,skip=null){
-    const scoped=messagesOf(pid,cid);
-    const primary=new Map(scoped.filter(m=>!m.recalled&&m.engine!=='recalled'&&Date.parse(m.created_at)<=at).map(m=>[m.id,m]));
-    const owned=new Map(scoped.filter(m=>recallRow(m,pid,cid,at,skip)).map(m=>[m.id,m]));
+    const scoped=messagesOf(pid,cid),projection=memoryProjection(pid,cid,at,skip);
+    const primary=projection.primary;
+    const owned=new Map(scoped.filter(m=>projection.valid(m)&&recallRow(m,pid,cid,at,skip)).map(m=>[m.id,m]));
     const candidates=[];
     for(const item of db.episodicMemories){
       if(item.owner_id!==cid||item.profile_id!==pid||!Object.hasOwn(recallStyles,item.source_type)||
@@ -3932,7 +4111,7 @@
       const rows=ids.map(id=>owned.get(id)).filter(Boolean);
       // A remembered event requires actual text and participation from this Profile.
       if(!rows.some(m=>m.sender==='user'))continue;
-      if(ids.some(id=>!primary.has(id)))continue;
+      if(ids.some(id=>!projection.valid(primary.get(id))))continue;
       let meeting=null;
       if(item.source_type==='meeting_summary'){
         meeting=db.meetings.find(m=>m.id===item.meeting_id&&m.profile_id===pid&&m.character_id===cid&&m.finished_at&&Date.parse(m.finished_at)<=at);
@@ -3941,7 +4120,7 @@
       const dateAt=meeting?.started_at||item.started_at||rows[0].created_at;
       if(!Number.isFinite(Date.parse(dateAt))||Date.parse(dateAt)>at)continue;
       const local=new Date(dateAt),date=localDateStr(local)+' '+String(local.getHours()).padStart(2,'0')+':'+String(local.getMinutes()).padStart(2,'0');
-      candidates.push({item,date,rows,key:meeting?'meeting:'+meeting.id:item.source_key,ids:new Set(ids)});
+      candidates.push({item,date,rows,displayEvidence:projection.evidence,key:meeting?'meeting:'+meeting.id:item.source_key,ids:new Set(ids)});
     }
     return candidates;
   }
@@ -4077,16 +4256,17 @@
   }
   function formatGroundedRecall(context){
     if(context.unconfirmed)return '【过往指代尚未确认】不要把单纯附和或否认当作明确选择。按原本语气接续，不强行定为某次，也不重复刚问过的问题。';
-    const lines=context.items.map(x=>'- '+x.date+' ['+recallStyles[x.item.source_type]+'] '+x.evidence.map(m=>
-      (m.sender==='user'?'对方：':'你：')+String(m.text).replace(/\s+/g,' ').trim().slice(0,120)).join(' | '));
+    const lines=context.items.map(x=>'- '+x.date+' ['+recallStyles[x.item.source_type]+'] '+x.evidence.map(raw=>{const m=x.displayEvidence?x.displayEvidence(raw):raw;return (m.sender==='user'?'对方：':'你：')+String(m.text).replace(/\s+/g,' ').trim().slice(0,120);}).join(' | '));
     return (context.confirmed?'【过往事件候选 · 已由对方明确指认】':'【过往事件候选 · 从现有原文匹配】')+'\n'+lines.join('\n')+
       '\n以上是按来源分开的原文片段：日期是存档时间；原文里的计划、转述或猜测并不证明实际发生。不要凭摘要、候选次序或新推测补写事实。'+
       (context.confirmed?'按明确指认继续，但并非对方确认了所有推测。':context.items.length===1?'按相关程度自然接续；不确定的部分留空。':context.alreadyAsked?'如果你刚问过如何区分，不要机械地再问；不明确就保持未确定。':'若两个事件都可能吻合，不要混为一次。按角色个性决定自然地说到两段、简短问一次，或在足够有根据时直接接话；不要求每次追问，也不要罗列档案。');
   }
   const retrieveRelevantMemories=(pid,cid,queryText='',excludeMsgIds=new Set(),limit=4,maxChars=1200,asOf=0,discardedIds=null,activeMeetingId='')=>{
     const generatedTypes=new Set(['meeting_summary','episode-summary','daily-summary']);
+    const projection=memoryProjection(pid,cid,asOf||Date.now(),discardedIds);
     const sourceEvidenceValid=item=>{
       if(item.source_type==='square')return !item.disputed&&squareMemoryVisible(item)&&Number.isFinite(Date.parse(item.event_at))&&Date.parse(item.event_at)<=(asOf||Date.now());
+      if(item.disputed||!memoryItemSourceValid(item,projection))return false;
       if(!generatedTypes.has(item.source_type))return true;
       const ids=item.raw_msg_ids||[];
       // A generated summary without extant primary-source messages is only a
@@ -4102,17 +4282,9 @@
       }
       return true;
     };
-    const allItems=db.episodicMemories.filter(x=>x.owner_id===cid&&x.profile_id===pid&&!x.isolated_error&&!x.archive_stale&&sourceEvidenceValid(x)&&(!asOf||(Date.parse(x.event_at)<=asOf&&(x.raw_msg_ids||[]).every(id=>db.messages.some(m=>m.id===id&&Date.parse(m.created_at)<=asOf))))).filter(x=>x.source_type!=='daily-summary'||!db.episodicMemories.some(y=>y.owner_id===cid&&y.profile_id===pid&&y.source_type==='episode-summary'&&!y.archive_stale&&overlapIds(x.raw_msg_ids,y.raw_msg_ids))).sort((a,b)=>b.event_at.localeCompare(a.event_at));
+    const allItems=db.episodicMemories.filter(x=>x.owner_id===cid&&x.profile_id===pid&&!x.isolated_error&&!x.archive_stale&&sourceEvidenceValid(x)&&(!asOf||(Date.parse(x.event_at)<=asOf&&(x.raw_msg_ids||[]).every(id=>projection.primary.has(id))))).filter(x=>x.source_type!=='daily-summary'||!db.episodicMemories.some(y=>y.owner_id===cid&&y.profile_id===pid&&y.source_type==='episode-summary'&&!y.archive_stale&&sourceEvidenceValid(y)&&overlapIds(x.raw_msg_ids,y.raw_msg_ids))).sort((a,b)=>b.event_at.localeCompare(a.event_at));
     if(!allItems.length)return [];
     const blockedMemoryIds=new Set(allItems.filter(x=>(activeMeetingId&&(x.meeting_id===activeMeetingId||x.source_key==='meeting:'+activeMeetingId))||(discardedIds&&[...(x.raw_msg_ids||[]),...(x.meeting_data?.message_ids||[])].some(id=>discardedIds.has(id)))).map(x=>x.id));
-    const byMemId=new Map(allItems.filter(x=>!blockedMemoryIds.has(x.id)).map(x=>[x.id,x]));
-    const corrByTarget=new Map();
-    for(const x of allItems){
-      if(x.source_type==='correction'&&x.clarifies_id){
-        if(!corrByTarget.has(x.clarifies_id))corrByTarget.set(x.clarifies_id,[]);
-        corrByTarget.get(x.clarifies_id).push(x);
-      }
-    }
     const qTerms=new Set(extractQueryTerms(queryText));
     const asksPast=['昨天','上次','之前','以前','记得','那天','第一次','上次见','聊过','说过','晒太阳','去过'].some(w=>String(queryText).includes(w));
     const explicitHistoricalTopic=historicalCue.test(queryText)&&recallTerms(queryText).length>0;
@@ -4122,7 +4294,6 @@
       if(blockedMemoryIds.has(item.id)||blockedMemoryIds.has(item.clarifies_id))continue;
       const rawIds=item.raw_msg_ids||[];
       if(rawIds.length&&((item.source_type==='dialogue'&&rawIds.every(id=>excludeMsgIds.has(id)))||(['daily-summary','episode-summary'].includes(item.source_type)&&rawIds.some(id=>excludeMsgIds.has(id)))))continue;
-      if(item.disputed&&!corrByTarget.has(item.id)&&!qTerms.size)continue;
       const itemTags=new Set(item.tags||[]);
       const itemTerms=new Set([...extractQueryTerms(item.summary),...extractQueryTerms((item.episode?.keyInformation||[]).join(' ')),...itemTags]);
       let tagHits=0,termHits=0;
@@ -4145,19 +4316,12 @@
       if(selected.length>=limit)break;
       if(usedIds.has(item.id))continue;
       const entry={...item,score:Number(score.toFixed(2)),overlap_score:overlapScore};
-      if(item.disputed&&corrByTarget.has(item.id)){
-        const corr=corrByTarget.get(item.id)[0];
-        entry.correction_note=corr.summary;usedIds.add(corr.id);
-      }else if(item.source_type==='correction'&&item.clarifies_id&&byMemId.has(item.clarifies_id)){
-        const orig=byMemId.get(item.clarifies_id);
-        entry.disputed_original=orig.summary;usedIds.add(orig.id);
-      }
       if((overlapScore>=6||generatedTypes.has(item.source_type))&&(item.raw_msg_ids||[]).length){
         const sourceIds=item.episode?.evidenceMessageIds?.length?item.episode.evidenceMessageIds:item.raw_msg_ids;
-        const rawRows=(sourceIds||[]).map(id=>db.messages.find(m=>m.id===id&&m.profile_id===pid&&m.character_id===cid&&m.engine!=='recalled'&&!isLegacyErrorArtifact(m))).filter(Boolean).sort((a,b)=>extractQueryTerms(b.text).filter(t=>qTerms.has(t)).length-extractQueryTerms(a.text).filter(t=>qTerms.has(t)).length).slice(0,2);
+        const rawRows=(sourceIds||[]).map(id=>projection.primary.get(id)).filter(projection.valid).map(projection.evidence).sort((a,b)=>extractQueryTerms(b.text).filter(t=>qTerms.has(t)).length-extractQueryTerms(a.text).filter(t=>qTerms.has(t)).length).slice(0,2);
         if(rawRows.length)entry.raw_excerpt=rawRows.map(r=>(r.sender==='user'?'对方：':'你：')+(r.sender==='user'?String(r.text??'').trim():cleanChatBubbleText(r.text)).slice(0,70)).join(' | ');
       }
-      const estLen=entry.summary.length+(entry.correction_note||'').length+(entry.raw_excerpt||'').length+30;
+      const estLen=entry.summary.length+(entry.raw_excerpt||'').length+30;
       if(charCount+estLen>maxChars&&selected.length)continue;
       usedIds.add(item.id);charCount+=estLen;selected.push(entry);
     }
@@ -4173,14 +4337,8 @@
         (entry.raw_excerpt||'原文未找到，不得据此回忆细节')+
         '（以上是说过/写过的原文，并不证明讨论中的计划已经发生。）';
     }
-    if(entry.disputed){
-      let line=`- ${datePart} [旧记录·已被澄清存疑] ${entry.summary}`;
-      if(entry.correction_note)line+=` -> [最新澄清] ${entry.correction_note}`;
-      return line;
-    }
     if(entry.source_type==='square')return '- '+chatClockLabel(entry.event_at)+' [本人广场公开互动·可选背景] '+entry.summary+'（线上记录，不证明线下事实。）';
     let line=`- ${datePart} ${modeTag} ${entry.summary}`;
-    if(entry.disputed_original)line+=`（针对旧说法「${entry.disputed_original.slice(0,80)}」的更正）`;
     if(entry.raw_excerpt)line+=`（原文片段：${entry.raw_excerpt}）`;
     return line;
   };
@@ -4561,7 +4719,8 @@
     return groups.slice(start).flat();
   }
   const selectWorkingHistory=(pid,cid,mode='chat',excludeIds=null,protectedIds=[],at=Date.now())=>{
-    const all=messagesOf(pid,cid).filter(m=>!isChatArtifact(m)&&!(excludeIds&&excludeIds.has(m.id)));
+    const projection=memoryProjection(pid,cid,at,excludeIds);
+    const all=messagesOf(pid,cid).filter(m=>(projection.valid(m)||m.recalled||m.engine==='recalled')&&!isChatArtifact(m)&&!(excludeIds&&excludeIds.has(m.id)));
     if(mode==='meeting'){
       const r=relation(pid,cid),activeMid=r?.active_meeting_id||'';
       if(activeMid){
@@ -4587,7 +4746,8 @@
   const selectPreMeetingChatContext=(pid,cid,limit=6)=>{
     const all=messagesOf(pid,cid);
     if(!all.length)return [];
-    return all.filter(m=>m.mode==='chat'&&m.engine!=='recalled'&&!m.recalled&&!isChatArtifact(m)).slice(-limit);
+    const projection=memoryProjection(pid,cid);
+    return all.filter(m=>m.mode==='chat'&&projection.valid(m)).slice(-limit);
   };
   const expandPresetMacros=(text,p,c)=>{
     return String(text??'')
@@ -4825,9 +4985,11 @@
     const specific=/具体|细节|说了什么|说过什么|怎么做|怎么回事|为什么|哪里|哪个|什么时候|如何|睡|醒|吻|亲|抱|当时|那会儿|发生|去了|做的时候/.test(s);
     return (past&&specific)||/做的时候|睡着的时候|醒来的时候|我们在床上|在一起的那天下午/.test(s);
   };
-  function recentActualMeetingContext(p,c,query='',at=Date.now()){
+  function recentActualMeetingContext(p,c,query='',at=Date.now(),onSources){
     const rel=relation(p.id,c.id),active=rel?.mode==='meeting'?rel.active_meeting_id:'';
-    const candidates=(db.meetings||[]).filter(m=>m.profile_id===p.id&&m.character_id===c.id&&m.id!==active&&Array.isArray(m.entries)&&m.entries.some(e=>e.sender==='user'))
+    const projection=memoryProjection(p.id,c.id,at);
+    const records=(db.meetings||[]).map(m=>m.profile_id===p.id&&m.character_id===c.id?{...m,entries:(m.entries||[]).filter(x=>projection.valid(projection.primary.get(x.id))&&String(x.text)===String(projection.primary.get(x.id)?.text))}:m);
+    const candidates=records.filter(m=>m.profile_id===p.id&&m.character_id===c.id&&m.id!==active&&Array.isArray(m.entries)&&m.entries.some(e=>e.sender==='user'))
       .filter(m=>{const end=Date.parse(m.finished_at||m.ended_at||'');return Number.isFinite(end)&&end<=at;})
       .sort((a,b)=>Date.parse(b.finished_at||b.ended_at)-Date.parse(a.finished_at||a.ended_at));
     if(!candidates.length)return '';
@@ -4851,6 +5013,7 @@
       const cleaned=String(m.text).replace(/\s+/g,' ').trim();
       return '- '+(m.sender==='user'?p.name:c.name)+'：'+cleaned.slice(0,220);
     }).join('\n');
+    onSources?.(entries.slice(hasMissingDigest?-8:-4).map(m=>m.id));
     const handoff='\n\n【线下见面结束 → 当前手机聊天 · 强制时间线分界】\n这场线下见面已经结束，当前互动是结束后的手机短信，不是重演见面前的短信。见面开始前有关开门、正在楼下、正在路上、即将抵达等话语均已成为过去的聊天历史；绝不能因为读到这些旧信息就再次等待开门、再次赶去赴约或把旧计划当作此刻进行中的行动。现场未明确证实的离开、回家、到达及后续行动也不能自行补写。只以见面中实际发生的事情和最新短信为依据。'+
       (finalTurns?'\n【这场见面最后的真实交互（来自保存的现场原文，不是新短信）】\n'+finalTurns:'\n（目前未读取到现场末尾原文；不可假造结局。）')+
       (hasMissingDigest?'\n整场 AI 小结尚未生成成功；以上现场末尾原文是可确认依据，缺失的中间情节保持未知，不得把见面前计划当成见面后的事实。':'');
@@ -4871,6 +5034,7 @@
     }
     const groundedLines=grounded.slice(0,4).map(e=>
       '- '+(e.sender==='user'?p.name:c.name)+'：'+String(e.text||'').replace(/\s+/g,' ').slice(0,220)).join('\n');
+    onSources?.(grounded.slice(0,4).map(m=>m.id));
     const groundedContext=groundedLines?'\n【从存档原文核对的关键片段 · 原文里的计划仍不是成行事实】\n'+groundedLines:'';
     if(!detail)return context+groundedContext;
     if(!entries.length)return context;
@@ -4909,7 +5073,7 @@
       }
       const line='['+(e.sender==='user'?p.name:c.name)+' · 现场原文 #'+(i+1)+'] '+excerpt;
       if(used+line.length>3400)continue;
-      used+=line.length;lines.push(line);
+      used+=line.length;lines.push(line);onSources?.([e.id]);
     }
     if(!lines.length)return context;
     return context+'\n\n【最近一次真实线下见面 · 有来源的原文节选】\n以下仅属于你与 '+p.name+' 的这场见面，不属于任何其他角色实例；发生时间 '+chatClockLabel(meeting.started_at)+' 至 '+(meeting.finished_at?chatClockLabel(meeting.finished_at):'结束未记录（末次互动 '+chatClockLabel(meeting.ended_at)+'）')+'。\n'+
@@ -4951,6 +5115,7 @@
     ensureMeetingRecords(p,c);
     episodeList(p,c);
     const preChatContext=mode==='meeting'?selectPreMeetingChatContext(p.id,c.id,6):[];
+    const projection=memoryProjection(p.id,c.id,options.simulatedAt||Date.now(),excludeSet);
     const latestPending=mode==='chat'&&pendingIds.length?workingHistory.findLast(m=>pendingIds.includes(m.id)&&m.sender==='user'&&!m.recalled&&m.engine!=='recalled'):null;
     const querySeed=(options.latestText||latestPending?.text||'').trim()
       ||workingHistory.slice(-3).filter(m=>m.sender==='user').map(m=>String(m.text??'').trim()).join(' ')
@@ -4958,8 +5123,15 @@
       ||preChatContext.slice(-2).map(m=>m.sender==='user'?String(m.text??'').trim():cleanChatBubbleText(m.text)).join(' ');
     const activeMid=mode==='meeting'?(relation(p.id,c.id)?.active_meeting_id||''):'';
     const groundedRecall=mode==='chat'?groundedRecallContext(p,c,querySeed,workingIds,{...options,discardedIds:excludeSet,queryMsgId:latestPending?.id}):null;
+    if(groundedRecall?.items.length)options.onMemorySources?.(groundedRecall.items.flatMap(x=>x.evidence.map(m=>m.id)));
     if(groundedRecall?.items.length===2&&!groundedRecall.confirmed)options.onRecallCandidates?.(querySeed,groundedRecall.items.map(x=>x.item.id));
     const recalled=groundedRecall?[]:retrieveRelevantMemories(p.id,c.id,querySeed,workingIds,4,1200,options.simulatedAt||0,excludeSet,activeMid);
+    if(recalled.length)options.onMemorySources?.(recalled.flatMap(x=>x.raw_msg_ids||[]));
+    const qTerms=new Set(extractQueryTerms(querySeed));
+    const correctionById=new Map(projection.currentCorrections.map(x=>[x.source.id,x]));
+    const latestCorrections=projection.currentCorrections.filter(x=>workingIds.has(x.source.id)||
+      extractQueryTerms(x.text).some(t=>qTerms.has(t))).slice(-4);
+    if(latestCorrections.length)options.onMemorySources?.(latestCorrections.map(x=>x.source.id));
     const relSummary=relationshipBaselineSummary(p.id,c.id,p.name);
     const interestsStr=(p.interests||[]).join('、')||'未填写';
     const intentStr=p.intent||'未填写';
@@ -4989,8 +5161,10 @@
     sys+=reconnectDirective(p.id,c.id);
     sys+=remoteContext(relation(p.id,c.id),options.simulatedAt||Date.now());
     if(!options.rerollAt)sys+=freezeFarewellDirective(p.id,c.id);
-    if(mode==='chat'&&!groundedRecall)sys+=recentActualMeetingContext(p,c,querySeed,options.simulatedAt||Date.now());
+    if(mode==='chat'&&!groundedRecall)sys+=recentActualMeetingContext(p,c,querySeed,options.simulatedAt||Date.now(),options.onMemorySources);
     sys+='\n【共同经历事实优先级】当前真实互动/实际现场原文 > 带时间戳的角色位置陈述 > 已确认但未发生的约定 > 监控/日程推演。任何预定见面、吃饭、回家、接送，未经现场原文证实均不得用过去时说成双方曾一起做过；不得为对方杜撰对白或自称记得没有证据的共同经历。模型摘要是线索而非证言。';
+    if(latestCorrections.length)sys+='\n【对方已修订的说法 · 只用现行版本】\n'+latestCorrections.map(x=>'- '+chatClockLabel(x.at)+' '+String(x.text).replace(/\s+/g,' ').slice(0,200)).join('\n')+
+      '\n这是对方修订后的说法，不自动证明计划已经发生；不要把已替换的说法、旧回应或存档摘要当成当前事实。若只是新的时间阶段发生了变化，不要反推过去。';
     if(groundedRecall){
       sys+='\n\n【第三层 · 按需检索命中的过往记忆 (Retrieved Episodic Memories)】\n'+formatGroundedRecall(groundedRecall);
     }else if(recalled.length){
@@ -5020,8 +5194,9 @@
       const mLabel=m.mode==='meeting'?'线下见面':'线上短信';
       const who=m.sender==='ai'?c.name:p.name;
       timelineLines.push(`#${idx+1} ${tTag}（${mLabel}·${who}）`);
-      const originalBody=m.call_record?'[系统记录：以下是双方实际发生的通话原文及实际镜头信息，并非玩家发出的短信；按各自姓名区分发言]\n'+String(m.text??''):(m.sender==='user'?String(m.text??''):(m.mode==='meeting'?cleanMeetingNovelText(m.text):(cleanChatBubbleText(m.text)||'…')));
-      const quoted=m.quote&&m.mode==='chat'?('[引用'+(m.quote.sender==='user'?'自己':'对方')+'的消息：「'+String(m.quote.text||'').slice(0,220)+'」]\n'):'';
+      const correction=correctionById.get(m.id);
+      const originalBody=correction?.targetId?'[对方修订后的原话] '+correction.text:m.call_record?'[系统记录：以下是双方实际发生的通话原文及实际镜头信息，并非玩家发出的短信；按各自姓名区分发言]\n'+String(m.text??''):(m.sender==='user'?String(m.text??''):(m.mode==='meeting'?cleanMeetingNovelText(m.text):(cleanChatBubbleText(m.text)||'…')));
+      const quoted=m.quote&&m.mode==='chat'&&projection.valid(projection.primary.get(m.quote.id))?('[引用'+(m.quote.sender==='user'?'自己':'对方')+'的消息：「'+String(m.quote.text||'').slice(0,220)+'」]\n'):'';
       const cleanBody=quoted+originalBody;
       const useVision=mode==='chat'&&m.sender==='user'&&m.photo_kind==='gallery'&&m.photo_ref&&(protectedIds.includes(m.id)||(!protectedIds.length&&workingHistory.slice(idx+1).every(x=>x.sender==='user')));
       const sceneMark=mode==='meeting'&&m.sender==='ai'&&m.scene_location&&
@@ -6023,6 +6198,7 @@
       return {reply:null,replies:[],inflight:true,deduplicated:true,taskState:existingTs};
     }
     const r=relation(p.id,c.id);
+    const memoryEpoch=memoryMutationEpoch(p.id,c.id),memoryInputs=new Set(userMsg?[userMsg.id]:[]);
     const activeMid=mode==='meeting'?(r?.active_meeting_id||''):'';
     const ep=entryPoint||(mode==='meeting'?(userMsg?'meeting_message':'meeting_continue'):(userMsg?'chat_message':'chat_continue'));
     const taskId=existingTs?.id||('task_'+uid());
@@ -6059,7 +6235,7 @@
     const turnWorld=worldPlan(p,c.id);
     if(curMode==='live'){
       try{
-        const compiled=prompt(p,c,mode,[],{entry_point:ep,clockNow,latestText:userMsg?.text||(existingTs?.latest_text||'')});
+        const compiled=prompt(p,c,mode,[],{entry_point:ep,clockNow,latestText:userMsg?.text||(existingTs?.latest_text||''),onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))});
         const replyOptions={
           profile:p,
           character:c,
@@ -6072,9 +6248,9 @@
           ...(mode==='meeting'?{json_mode:true,omit_response_format:true,skip_json_gateway:true}: {})
         };
         txt=await llm(compiled,replyOptions);
-        if(mode==='chat')txt=await verifyGeneratedMeetingDetail(p,c,compiled,txt,{
+        if(mode==='chat'&&memoryMutationEpoch(p.id,c.id)===memoryEpoch)txt=await verifyGeneratedMeetingDetail(p,c,compiled,txt,{
           profile:p,character:c,task_id:taskId,
-          retry_of_task_id:retryOfTaskId,attempt,signal:abortCtrl?.signal
+          retry_of_task_id:retryOfTaskId,attempt,signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
         });
         if(mode==='meeting'){
           const known=activeMeetingLocationHistory(p,c).at(-1)?.location||
@@ -6115,6 +6291,10 @@
     inflightControllers.delete(tKey);
     const curRel=relation(p.id,c.id);
     const curTs=getTaskState(p.id,c.id,mode);
+    if(curTs?.inflight_token===token&&curTs.revision===generation&&memoryMutationEpoch(p.id,c.id)!==memoryEpoch){
+      clearTaskState(p.id,c.id,mode);save();
+      return {reply:null,replies:[],discarded:true,taskState:null};
+    }
     if(characterFrozen(p.id,c.id)||!curTs||curTs.inflight_token!==token||curTs.revision!==generation||curRel?.status!=='matched'||curRel?.mode!==mode||(mode==='meeting'&&(remoteDue(curRel)||!archiveStoredCurrent()||activeMid&&curRel?.active_meeting_id!==activeMid))){
       return {reply:null,replies:[],discarded:true,taskState:getTaskState(p.id,c.id,mode)};
     }
@@ -6149,6 +6329,7 @@
     const chatRows=mode==='chat'?parseChatReplyRows(txt):[],remoteNotice=remoteAdvanceRow(curRel,remotePlanId,txt,chatRows,engine);
     if(remoteNotice)chatRows.push(remoteNotice);
     const replies=mode==='chat'?writeChatReplyRows(p,c,chatRows,engine):bubbleTexts.map(bTxt=>write(p.id,c.id,'ai',mode,bTxt,engine));
+    bindReplyMemorySources(p,c,replies,memoryInputs);
     const reply=replies[replies.length-1]||null;
     if(reply)recordRemoteAdvance(curRel,remotePlanId,remoteNotice);
     if(reply&&engine==='live')worldAccept(p,c,worldRaw||txt,replies.map(m=>m.text).join(' / '));
@@ -6179,7 +6360,7 @@
       if(mode==='meeting')db.events.at(-1).message_id=reply.id;
       const uList=userMsg?[userMsg]:messagesOf(p.id,c.id).filter(m=>m.sender==='user').slice(-1);
       recordDialogueEpisode(p,c,uList,{...reply,text:combinedTxt},mode);
-      if(mode==='chat'){recordReconnect(p.id,c.id,combinedTxt);syncSurveillanceFromChat(p,c,uList,combinedTxt);}
+      if(mode==='chat'){recordReconnect(p.id,c.id,combinedTxt);syncSurveillanceFromChat(p,c,uList,combinedTxt,Date.now(),replies);}
     }
     save();
     if(mode==='meeting'&&reply&&activeMid){
@@ -6266,11 +6447,13 @@
     const epoch=freezeEpoch(p.id,c.id),reconnecting=Boolean(freezeReconnect(p.id,c.id)&&!freezeReconnect(p.id,c.id).explanation);
     const curMode=pub().mode;
     if(curMode==='normal')return {replies:[],skipped:'no-api'};
-    const previousLast=messagesOf(p.id,c.id).at(-1)?.id||'';
+    const previousLast=messagesOf(p.id,c.id).at(-1)?.id||'',memoryEpoch=memoryMutationEpoch(p.id,c.id),memoryInputs=new Set();
+    if(unresolvedMem&&!memoryItemSourceValid(unresolvedMem,memoryProjection(p.id,c.id)))unresolvedMem=null;
+    if(unresolvedMem)for(const id of unresolvedMem.raw_msg_ids||[])memoryInputs.add(id);
     let engine='demo',txt='';
     if(curMode==='live'){
       try{
-        const ms=prompt(p,c,'chat',[],{entry_point:'chat_proactive'});
+        const ms=prompt(p,c,'chat',[],{entry_point:'chat_proactive',onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))});
         const memHint=farewellPlan?'你刚刚突然收到一条符合原作身份的消息、电话或通知，因此即将在 '+chatClockLabel(Date.parse(farewellPlan.at))+' 起因自身事务暂时无法联系。用自然的1至2条消息提前说明原因、简单道别，仍给对方回应空间。不许编造共同经历、提及系统、分手、索取承诺或要求见面。':reconnecting?'你最近有自己的事务，未能联系对方。先自然交代自身原因，再简单问候。':unresolvedMem?`你翻看手机时，想起你们之前未聊完的话题或约定：「${unresolvedMem.summary}」。`:'你在自己的世界里想自然联系对方：可以是自身生活、偶然联想、确实参与过且值得分享的广场互动或任何符合当下的理由；不必提广场，不必重复之前聊过的话题，不编造刚做完的事情。';
         ms.push({role:'user',content:`【系统事件：角色主动发消息（${reason==='promise'?'记得约定与未完话题':'日常主动破冰'}）】当前手机本地时刻是 ${chatClockLabel(Date.now())}。距离你们上次联系已经过了一段时间，${p.name} 还没有发来新消息。${memHint}必须遵守当前钟点：凌晨绝不是上午或中午；不要推断对方已经醒来、已起床或睡到了中午。不要把旧约定当成已经发生的共同经历。请以完全符合 ${c.name} 原作性格与当前关系状态的方式，主动给 ${p.name} 发 1～2 条自然的手机消息（按系统规定的 JSON 气泡格式返回，不要写旁白，不要像客服问候）。`});
         txt=await llm(ms,{profile:p,character:c,mode:'chat',entry_point:'chat_proactive',background:isBackground});
@@ -6298,7 +6481,7 @@
     // M10: the asynchronous model call can outlive a user reply, a switch
     // to meeting mode, or the start of quiet hours. Revalidate *before* write.
     const latestRows=messagesOf(p.id,c.id);
-    if(currentVoiceCall(p.id,c.id)||(latestRows.at(-1)?.id||'')!==previousLast)
+    if(currentVoiceCall(p.id,c.id)||(latestRows.at(-1)?.id||'')!==previousLast||memoryMutationEpoch(p.id,c.id)!==memoryEpoch)
       return {replies:[],skipped:'conversation-changed'};
     const currentRel=relation(p.id,c.id);
     if(!currentRel||characterFrozen(p.id,c.id)||epoch!==freezeEpoch(p.id,c.id)||currentRel.status!=='matched'||currentRel.mode!=='chat'||(farewellPlan&&currentRel.freeze_schedule?.id!==farewellPlan.id))
@@ -6317,6 +6500,7 @@
     const rows=parseChatReplyRows(txt).slice(0,3),notice=remoteAdvanceRow(currentRel,remotePlanId,txt,rows,engine);
     if(notice)rows.push(notice);
     const replies=writeChatReplyRows(p,c,rows,engine);
+    bindReplyMemorySources(p,c,replies,memoryInputs);
     if(replies.length)recordRemoteAdvance(currentRel,remotePlanId,notice);
     if(replies.length&&engine==='live')worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));
     const lastReply=replies[replies.length-1]||null;
@@ -6539,7 +6723,7 @@
       if(!recordRemoteEvent(r,ticket,result.reason,result.original))return [];
       const replies=writeChatReplyRows(p,c,[{original:result.original,zh:result.zh}],'live');
       // A model-authored announcement is actual SMS evidence; a proposed itinerary is not.
-      syncSurveillanceFromChat(p,c,[],result.original+' / '+result.zh,Date.now());
+      syncSurveillanceFromChat(p,c,[],result.original+' / '+result.zh,Date.now(),replies);
       r.updated_at=stamp();
       save();return replies;
     }catch{return [];}
@@ -7206,6 +7390,7 @@
           const deleted=old?.source_type==='episode-summary'?old:pending;
           if(deleted)episodeStore().deleted.push({owner_id:c.id,profile_id:p.id,source_key:deleted.source_key,raw_msg_ids:deleted.raw_msg_ids});
           db.episodicMemories=(db.episodicMemories||[]).filter(m=>!(m.id===mid&&m.owner_id===c.id&&m.profile_id===p.id));
+          if(old||deleted)memoryMutation(p.id,c.id);
           save();return {ok:true};
         }
         if(act==='correct'){
@@ -7219,6 +7404,9 @@
             summary:`${p.name}明确澄清/纠正：${corr.slice(0,160)}（原记忆已标记存疑）`,
             importance:5,emotional_weight:4,unresolved:0,disputed:0,clarifies_id:mid
           });
+          const saved=db.episodicMemories.find(x=>x.id===entryId&&x.owner_id===c.id&&x.profile_id===p.id);
+          if(saved)saved.manual_correction_text=corr.slice(0,160);
+          memoryMutation(p.id,c.id);
           save();return {ok:true,id:entryId};
         }
         if(act==='add'){
@@ -7456,6 +7644,7 @@
         if(targetMsg.sender!=='user')bodyErr('只能撤回自己发送的消息');
         if(targetMsg){
           const photoRef=targetMsg.photo_ref;
+          invalidateMemorySources(p,c,[mid]);
           delete targetMsg.photo_ref;delete targetMsg.photo_kind;delete targetMsg.photo_description;
           targetMsg.text='[系统提示：对方撤回了一条消息（你没有看清具体内容）]';
           targetMsg.engine='recalled';
@@ -7463,12 +7652,6 @@
           targetMsg.recalled=true;pruneChatThoughts(p,c);
           if(targetMsg.mode==='meeting')pruneMeetingCheckpoints(p.id,c.id,targetMsg.meeting_id);
           invalidateTranslation(mid);
-          for(const mem of (db.episodicMemories||[])){
-            if(mem.owner_id===c.id&&mem.profile_id===p.id&&(mem.raw_msg_ids||[]).includes(mid)){
-              if(mem.source_type==='episode-summary')mem.archive_stale=true;
-              else mem.summary=`${p.name}撤回了一条消息（具体内容未知）`;
-            }
-          }
           event(p.id,c.id,'message_recalled',p.name+' 撤回了一条消息');
           // Keep bytes until the recall metadata has been committed.
           for(const other of db.messages)if(other.profile_id===p.id&&other.character_id===c.id&&other.quote?.id===mid)other.quote=null;
@@ -7505,6 +7688,7 @@
             const original=targetMsg.text,position=db.messages.indexOf(targetMsg);
             const removed=db.messages.slice(position+1).filter(m=>m.profile_id===p.id&&m.character_id===c.id&&m.mode==='meeting'&&m.meeting_id===meetingId&&m.sender==='ai');
             const removedIds=removed.map(m=>m.id),affected=new Set([mid,...removedIds]);
+            invalidateMemorySources(p,c,affected);
             targetMsg.text=rawTxt;targetMsg.edited_at=stamp();
             if(removedIds.length)db.messages=db.messages.filter(m=>!affected.has(m.id)||m.id===mid);
             pruneMeetingCheckpoints(p.id,c.id,meetingId);
@@ -7530,8 +7714,6 @@
               return true;
             });
             if(!changedEvent){event(p.id,c.id,'user_message',replacementEvent);db.events.at(-1).message_id=mid;}
-            const oldDiary=db.diaries[pairKey(p.id,c.id)]?.byDate?.[localDateStr(Date.parse(targetMsg.created_at))];
-            if(oldDiary)oldDiary.stale_after_recovery=true;
             clearTaskState(p.id,c.id,'meeting');
             const current=messagesOf(p.id,c.id).filter(m=>m.mode==='meeting'&&m.meeting_id===meetingId);
             if(current.length)upsertMeetingRecord(p,c,meetingId,current,rel.meeting_location||'');
@@ -7541,13 +7723,20 @@
         }
         if(targetMsg.mode!=='chat')bodyErr('不支持编辑此类型消息');
         if(targetMsg.photo_kind==='gallery')bodyErr('真实照片不能编辑，请撤回后重新发送');
-        if(targetMsg.photo_kind==='virtual'){
-          if(rawTxt.length>2000)bodyErr('照片描写最多 2000 字');
-          targetMsg.photo_description=rawTxt;targetMsg.text=photoDescriptionText(targetMsg.sender,rawTxt);
-        }else targetMsg.text=targetMsg.sender==='ai'?(cleanChatBubbleText(rawTxt)||rawTxt):rawTxt;
-        delete targetMsg.recall_reference;delete targetMsg.recall_candidates;
-        targetMsg.edited_at=stamp();pruneChatThoughts(p,c);
-        invalidateTranslation(mid);
+        if(targetMsg.photo_kind==='virtual'&&rawTxt.length>2000)bodyErr('照片描写最多 2000 字');
+        const nextText=targetMsg.photo_kind==='virtual'?photoDescriptionText(targetMsg.sender,rawTxt):
+          targetMsg.sender==='ai'?(cleanChatBubbleText(rawTxt)||rawTxt):rawTxt;
+        if(targetMsg.text===nextText)return {ok:true,message:targetMsg,changed:false,translationInvalidated:false};
+        const priorImpression=hasPriorRoleImpression(p,c,targetMsg);
+        invalidateMemorySources(p,c,[mid]);
+        if(targetMsg.photo_kind==='virtual')targetMsg.photo_description=rawTxt;
+        targetMsg.text=nextText;
+        delete targetMsg.recall_reference;delete targetMsg.recall_candidates;delete targetMsg.memory_correction;
+        targetMsg.edited_at=stamp();
+        if(targetMsg.sender==='user'&&targetMsg.engine==='human'&&!targetMsg.photo_kind){
+          if(!recordGroundedCorrection(p,c,targetMsg))targetMsg.memory_text_revision={version:memorySourceVersion(targetMsg),priorImpression};
+        }
+        pruneChatThoughts(p,c);invalidateTranslation(mid);
         save();
         return {ok:true,message:targetMsg,translationInvalidated:true};
       }
@@ -7838,7 +8027,7 @@
           user=write(p.id,c.id,'user',mode,txt,'human',0,mode==='chat'?String(data.quoteMessageId||''):'');
           if(mode==='meeting')activeMeetingLocationHistory(p,c);
           if(!user.sticker_id){
-            detectAndApplyCorrection(p,c,user);
+            recordGroundedCorrection(p,c,user);
             if(mode==='chat'&&user.engine==='human')recordConfirmedRecall(p,c,user);
           }
           event(p.id,c.id,'user_message','与 '+p.name+' 的'+(mode==='meeting'?'见面':'聊天')+'：'+user.text.slice(0,180));

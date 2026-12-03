@@ -34,6 +34,7 @@ jobs:
           node tests/square-social-memory.test.cjs
           python3 parallel_src/parallel_ai_date/tests/test_task_token_budgets.py
           node tests/chat-anchor-memory.test.cjs
+          node tests/align21-memory-revision.test.cjs
           node tests/chat-bubble-menu-quote.test.cjs
           node tests/recent-meeting-chat-memory.test.cjs
           node tests/post-meeting-chat-handoff.test.cjs

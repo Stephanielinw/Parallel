@@ -28,7 +28,8 @@
   const episodeSource=(p,c,rows)=>({owner_id:c.id,profile_id:p.id,source_key:episodeKey(rows),raw_msg_ids:rows.map(m=>String(m.id)),started_at:rows[0].created_at,event_at:rows[rows.length-1].created_at,signature:episodeSignature(rows)});
   const episodeList=(p,c)=>{
     const store=episodeStore();
-    const groups=episodeGroups(messagesOf(p.id,c.id)), out=[];
+    const projection=memoryProjection(p.id,c.id);
+    const groups=episodeGroups(messagesOf(p.id,c.id).filter(projection.valid)), out=[];
     const old=db.episodicMemories.filter(m=>m.owner_id===c.id&&m.profile_id===p.id&&m.source_type==='episode-summary');
     for(const rows of groups){
       const source=episodeSource(p,c,rows);
@@ -132,7 +133,8 @@
       let abortTimer;
       try{
         save();
-        const rows=fresh.rows.map(m=>({id:String(m.id),speaker:m.sender==='user'?p.name:c.name,mode:m.mode,time:m.created_at,text:m.text}));
+        const projection=memoryProjection(p.id,c.id);
+        const rows=fresh.rows.map(projection.evidence).map(m=>({id:String(m.id),speaker:m.sender==='user'?p.name:c.name,mode:m.mode,time:m.created_at,text:m.text}));
         const chunks=episodeChunks(rows),ids=fresh.raw_msg_ids;
         const controller=typeof AbortController==='function'?new AbortController():null;
         if(controller&&typeof setTimeout==='function')abortTimer=setTimeout(()=>controller.abort(),120000);
@@ -224,9 +226,9 @@
     [m[1]||'',m[2].padStart(2,'0'),m[3].padStart(2,'0')]);
   const recallHasDate=(candidate,dates)=>dates.some(([year,month,day])=>candidate.date.split(' ')[0].endsWith((year?year+'-':'')+month+'-'+day));
   function recallCorpus(pid,cid,at,skip=null){
-    const scoped=messagesOf(pid,cid);
-    const primary=new Map(scoped.filter(m=>!m.recalled&&m.engine!=='recalled'&&Date.parse(m.created_at)<=at).map(m=>[m.id,m]));
-    const owned=new Map(scoped.filter(m=>recallRow(m,pid,cid,at,skip)).map(m=>[m.id,m]));
+    const scoped=messagesOf(pid,cid),projection=memoryProjection(pid,cid,at,skip);
+    const primary=projection.primary;
+    const owned=new Map(scoped.filter(m=>projection.valid(m)&&recallRow(m,pid,cid,at,skip)).map(m=>[m.id,m]));
     const candidates=[];
     for(const item of db.episodicMemories){
       if(item.owner_id!==cid||item.profile_id!==pid||!Object.hasOwn(recallStyles,item.source_type)||
@@ -236,7 +238,7 @@
       const rows=ids.map(id=>owned.get(id)).filter(Boolean);
       // A remembered event requires actual text and participation from this Profile.
       if(!rows.some(m=>m.sender==='user'))continue;
-      if(ids.some(id=>!primary.has(id)))continue;
+      if(ids.some(id=>!projection.valid(primary.get(id))))continue;
       let meeting=null;
       if(item.source_type==='meeting_summary'){
         meeting=db.meetings.find(m=>m.id===item.meeting_id&&m.profile_id===pid&&m.character_id===cid&&m.finished_at&&Date.parse(m.finished_at)<=at);
@@ -245,7 +247,7 @@
       const dateAt=meeting?.started_at||item.started_at||rows[0].created_at;
       if(!Number.isFinite(Date.parse(dateAt))||Date.parse(dateAt)>at)continue;
       const local=new Date(dateAt),date=localDateStr(local)+' '+String(local.getHours()).padStart(2,'0')+':'+String(local.getMinutes()).padStart(2,'0');
-      candidates.push({item,date,rows,key:meeting?'meeting:'+meeting.id:item.source_key,ids:new Set(ids)});
+      candidates.push({item,date,rows,displayEvidence:projection.evidence,key:meeting?'meeting:'+meeting.id:item.source_key,ids:new Set(ids)});
     }
     return candidates;
   }
@@ -381,16 +383,17 @@
   }
   function formatGroundedRecall(context){
     if(context.unconfirmed)return '【过往指代尚未确认】不要把单纯附和或否认当作明确选择。按原本语气接续，不强行定为某次，也不重复刚问过的问题。';
-    const lines=context.items.map(x=>'- '+x.date+' ['+recallStyles[x.item.source_type]+'] '+x.evidence.map(m=>
-      (m.sender==='user'?'对方：':'你：')+String(m.text).replace(/\s+/g,' ').trim().slice(0,120)).join(' | '));
+    const lines=context.items.map(x=>'- '+x.date+' ['+recallStyles[x.item.source_type]+'] '+x.evidence.map(raw=>{const m=x.displayEvidence?x.displayEvidence(raw):raw;return (m.sender==='user'?'对方：':'你：')+String(m.text).replace(/\s+/g,' ').trim().slice(0,120);}).join(' | '));
     return (context.confirmed?'【过往事件候选 · 已由对方明确指认】':'【过往事件候选 · 从现有原文匹配】')+'\n'+lines.join('\n')+
       '\n以上是按来源分开的原文片段：日期是存档时间；原文里的计划、转述或猜测并不证明实际发生。不要凭摘要、候选次序或新推测补写事实。'+
       (context.confirmed?'按明确指认继续，但并非对方确认了所有推测。':context.items.length===1?'按相关程度自然接续；不确定的部分留空。':context.alreadyAsked?'如果你刚问过如何区分，不要机械地再问；不明确就保持未确定。':'若两个事件都可能吻合，不要混为一次。按角色个性决定自然地说到两段、简短问一次，或在足够有根据时直接接话；不要求每次追问，也不要罗列档案。');
   }
   const retrieveRelevantMemories=(pid,cid,queryText='',excludeMsgIds=new Set(),limit=4,maxChars=1200,asOf=0,discardedIds=null,activeMeetingId='')=>{
     const generatedTypes=new Set(['meeting_summary','episode-summary','daily-summary']);
+    const projection=memoryProjection(pid,cid,asOf||Date.now(),discardedIds);
     const sourceEvidenceValid=item=>{
       if(item.source_type==='square')return !item.disputed&&squareMemoryVisible(item)&&Number.isFinite(Date.parse(item.event_at))&&Date.parse(item.event_at)<=(asOf||Date.now());
+      if(item.disputed||!memoryItemSourceValid(item,projection))return false;
       if(!generatedTypes.has(item.source_type))return true;
       const ids=item.raw_msg_ids||[];
       // A generated summary without extant primary-source messages is only a
@@ -406,17 +409,9 @@
       }
       return true;
     };
-    const allItems=db.episodicMemories.filter(x=>x.owner_id===cid&&x.profile_id===pid&&!x.isolated_error&&!x.archive_stale&&sourceEvidenceValid(x)&&(!asOf||(Date.parse(x.event_at)<=asOf&&(x.raw_msg_ids||[]).every(id=>db.messages.some(m=>m.id===id&&Date.parse(m.created_at)<=asOf))))).filter(x=>x.source_type!=='daily-summary'||!db.episodicMemories.some(y=>y.owner_id===cid&&y.profile_id===pid&&y.source_type==='episode-summary'&&!y.archive_stale&&overlapIds(x.raw_msg_ids,y.raw_msg_ids))).sort((a,b)=>b.event_at.localeCompare(a.event_at));
+    const allItems=db.episodicMemories.filter(x=>x.owner_id===cid&&x.profile_id===pid&&!x.isolated_error&&!x.archive_stale&&sourceEvidenceValid(x)&&(!asOf||(Date.parse(x.event_at)<=asOf&&(x.raw_msg_ids||[]).every(id=>projection.primary.has(id))))).filter(x=>x.source_type!=='daily-summary'||!db.episodicMemories.some(y=>y.owner_id===cid&&y.profile_id===pid&&y.source_type==='episode-summary'&&!y.archive_stale&&sourceEvidenceValid(y)&&overlapIds(x.raw_msg_ids,y.raw_msg_ids))).sort((a,b)=>b.event_at.localeCompare(a.event_at));
     if(!allItems.length)return [];
     const blockedMemoryIds=new Set(allItems.filter(x=>(activeMeetingId&&(x.meeting_id===activeMeetingId||x.source_key==='meeting:'+activeMeetingId))||(discardedIds&&[...(x.raw_msg_ids||[]),...(x.meeting_data?.message_ids||[])].some(id=>discardedIds.has(id)))).map(x=>x.id));
-    const byMemId=new Map(allItems.filter(x=>!blockedMemoryIds.has(x.id)).map(x=>[x.id,x]));
-    const corrByTarget=new Map();
-    for(const x of allItems){
-      if(x.source_type==='correction'&&x.clarifies_id){
-        if(!corrByTarget.has(x.clarifies_id))corrByTarget.set(x.clarifies_id,[]);
-        corrByTarget.get(x.clarifies_id).push(x);
-      }
-    }
     const qTerms=new Set(extractQueryTerms(queryText));
     const asksPast=['昨天','上次','之前','以前','记得','那天','第一次','上次见','聊过','说过','晒太阳','去过'].some(w=>String(queryText).includes(w));
     const explicitHistoricalTopic=historicalCue.test(queryText)&&recallTerms(queryText).length>0;
@@ -426,7 +421,6 @@
       if(blockedMemoryIds.has(item.id)||blockedMemoryIds.has(item.clarifies_id))continue;
       const rawIds=item.raw_msg_ids||[];
       if(rawIds.length&&((item.source_type==='dialogue'&&rawIds.every(id=>excludeMsgIds.has(id)))||(['daily-summary','episode-summary'].includes(item.source_type)&&rawIds.some(id=>excludeMsgIds.has(id)))))continue;
-      if(item.disputed&&!corrByTarget.has(item.id)&&!qTerms.size)continue;
       const itemTags=new Set(item.tags||[]);
       const itemTerms=new Set([...extractQueryTerms(item.summary),...extractQueryTerms((item.episode?.keyInformation||[]).join(' ')),...itemTags]);
       let tagHits=0,termHits=0;
@@ -449,19 +443,12 @@
       if(selected.length>=limit)break;
       if(usedIds.has(item.id))continue;
       const entry={...item,score:Number(score.toFixed(2)),overlap_score:overlapScore};
-      if(item.disputed&&corrByTarget.has(item.id)){
-        const corr=corrByTarget.get(item.id)[0];
-        entry.correction_note=corr.summary;usedIds.add(corr.id);
-      }else if(item.source_type==='correction'&&item.clarifies_id&&byMemId.has(item.clarifies_id)){
-        const orig=byMemId.get(item.clarifies_id);
-        entry.disputed_original=orig.summary;usedIds.add(orig.id);
-      }
       if((overlapScore>=6||generatedTypes.has(item.source_type))&&(item.raw_msg_ids||[]).length){
         const sourceIds=item.episode?.evidenceMessageIds?.length?item.episode.evidenceMessageIds:item.raw_msg_ids;
-        const rawRows=(sourceIds||[]).map(id=>db.messages.find(m=>m.id===id&&m.profile_id===pid&&m.character_id===cid&&m.engine!=='recalled'&&!isLegacyErrorArtifact(m))).filter(Boolean).sort((a,b)=>extractQueryTerms(b.text).filter(t=>qTerms.has(t)).length-extractQueryTerms(a.text).filter(t=>qTerms.has(t)).length).slice(0,2);
+        const rawRows=(sourceIds||[]).map(id=>projection.primary.get(id)).filter(projection.valid).map(projection.evidence).sort((a,b)=>extractQueryTerms(b.text).filter(t=>qTerms.has(t)).length-extractQueryTerms(a.text).filter(t=>qTerms.has(t)).length).slice(0,2);
         if(rawRows.length)entry.raw_excerpt=rawRows.map(r=>(r.sender==='user'?'对方：':'你：')+(r.sender==='user'?String(r.text??'').trim():cleanChatBubbleText(r.text)).slice(0,70)).join(' | ');
       }
-      const estLen=entry.summary.length+(entry.correction_note||'').length+(entry.raw_excerpt||'').length+30;
+      const estLen=entry.summary.length+(entry.raw_excerpt||'').length+30;
       if(charCount+estLen>maxChars&&selected.length)continue;
       usedIds.add(item.id);charCount+=estLen;selected.push(entry);
     }
@@ -477,14 +464,8 @@
         (entry.raw_excerpt||'原文未找到，不得据此回忆细节')+
         '（以上是说过/写过的原文，并不证明讨论中的计划已经发生。）';
     }
-    if(entry.disputed){
-      let line=`- ${datePart} [旧记录·已被澄清存疑] ${entry.summary}`;
-      if(entry.correction_note)line+=` -> [最新澄清] ${entry.correction_note}`;
-      return line;
-    }
     if(entry.source_type==='square')return '- '+chatClockLabel(entry.event_at)+' [本人广场公开互动·可选背景] '+entry.summary+'（线上记录，不证明线下事实。）';
     let line=`- ${datePart} ${modeTag} ${entry.summary}`;
-    if(entry.disputed_original)line+=`（针对旧说法「${entry.disputed_original.slice(0,80)}」的更正）`;
     if(entry.raw_excerpt)line+=`（原文片段：${entry.raw_excerpt}）`;
     return line;
   };

@@ -193,6 +193,9 @@
       };
     }
     const active=rec.slots[activeSlotIndex(rec.slots,nowMin)]||rec.slots.filter(s=>hhmmToMin(s.start)<=nowMin).at(-1)||rec.slots[0];
+    if(active?.memory_source_refs&&!memoryRefsValid(active.memory_source_refs,memoryProjection(p.id,c.id,at))){
+      return {source:'unverified',location:'地点未确认',activity:'行踪待核实',scene:'',status:'待核实',start:nowHHMM,isCurrent:true,isMeetingLive:false};
+    }
     // Older saved builds may still contain the 09:51–23:59 placeholder.
     // Display it as unknown whereabouts, never as a verified 13:00 scene.
     const legacyPending=Boolean(active?.source==='meeting_shift'&&rec.post_meeting_id&&
@@ -596,7 +599,7 @@
     const previous=last?'最近一条用户消息实际发送于 '+chatClockLabel(last.created_at)+'，距现在约 '+Math.max(0,Math.floor((now-Date.parse(last.created_at))/60000))+' 分钟。':'';
     return '\n【本次手机回复的当前时间 · 事实优先级最高】'+chatClockLabel(now)+'（'+period+'，'+zone+'，应用本地时钟）。'+previous+'现实时钟与用户最新的明确行动决定当前状态；历史聊天中的“今晚、晚安、睡觉、做梦”仅表示说话时的内容，不是现在已经入夜或正在睡觉的证据。绝不因为当前话题在谈将来的晚上，就把现在改写成夜晚、催对方立即入睡或提前结束对话。只有对方当前明确表示现在要睡/休息、或角色明说是提前祝福时，才在白天自然使用睡前告别。发送前默默检查时间指向：讨论未来的夜晚与此刻的白天必须区分；不要机械报时，不要输出时间元数据，也不要把现实日期改变为原作年份。'+chatTemporalTopicHint(history,now)+phoneHistoryContinuity(history,now);
   }
-  const syncSurveillanceFromChat=(p,c,userRows,aiText,at=Date.now())=>{
+  const syncSurveillanceFromChat=(p,c,userRows,aiText,at=Date.now(),replyRows=[])=>{
     const txt=String(aiText||'').trim();
     if(!txt||relation(p.id,c.id)?.mode==='meeting')return;
     const newLoc=txt.split(/\s+\/\s+|\|\|\||\n/).map(locationFromReport).filter(Boolean).at(-1);
@@ -607,6 +610,9 @@
     const slot=rec.slots[idx];
     if(slot.location===newLoc&&slot.source==='chat_update')return;
     const observed={...slot,id:'slot_chat_'+uid(),start:nowHHMM,location:newLoc,status:'聊天动态同步',activity:`在「${newLoc}」活动（角色亲自提及）`,scene:`${c.name}在消息里提到此刻身处「${newLoc}」。`,source:'chat_update'};
+    const sourceRows=replyRows.filter(x=>locationFromReport(x.text)===newLoc);
+    delete observed.memory_source_refs;
+    if(sourceRows.length)observed.memory_source_refs=sourceRows.map(memorySourceRef);
     // A direct current-location report is new evidence, not the prior forecast.
     delete observed.is_planned;delete observed.is_unconfirmed;delete observed.meeting_id;delete observed.is_simulated;delete observed.simulation_at;delete observed.simulation_receipt;delete observed.simulation_plan_at;delete observed.simulation_epoch;
     if(hhmmToMin(slot.start)<nowMin)rec.slots.splice(idx,1,{...slot,end:nowHHMM},observed);
@@ -802,15 +808,38 @@
     const created=Date.parse(relation(p.id,c.id)?.diary_created_at||'');
     const floor=Number.isFinite(created)&&localDateStr(created)===dateStr?hhmmToMin(fmtHHMM(created)):0;
     const all=(Array.isArray(survRec?.slots)?survRec.slots:[]).filter(s=>s&&hhmmToMin(s.start)>=floor);
-    const actual=all.filter(isDiaryObservedSlot);
-    const projected=all.filter(s=>s&&!isDiaryObservedSlot(s));
+    const end=Date.parse(offsetDateStr(dateStr,1)+'T00:00:00')-1;
+    const projection=memoryProjection(p.id,c.id,Number.isFinite(end)?end:Date.now());
+    // Check a delayed generation against the current archive too. A later
+    // withdrawal or edit may invalidate earlier evidence, but must not appear
+    // as a correction on a day before the player actually made it.
+    const current=memoryProjection(p.id,c.id);
+    const usable=m=>projection.valid(m)&&current.valid(m);
+    const slots=all.filter(s=>!s.memory_source_refs||(memoryRefsValid(s.memory_source_refs,projection)&&memoryRefsValid(s.memory_source_refs,current)));
+    // Archived full-session prose is a summary, not a footprint witness.
+    // The exact surviving meeting turns are supplied in their own section.
+    const actual=slots.filter(isDiaryObservedSlot).map(s=>s.source==='meeting'&&s.meeting_id?{...s,scene:''}:s);
+    const projected=slots.filter(s=>!isDiaryObservedSlot(s));
     const meetingRecords=(db.meetings||[]).filter(m=>m.profile_id===p.id&&m.character_id===c.id&&Array.isArray(m.entries)&&m.entries.some(e=>e.sender==='user')&&
-      m.started_at&&(localDateStr(m.started_at)===dateStr||localDateStr(m.ended_at||m.finished_at||m.started_at)===dateStr));
+      m.started_at&&(localDateStr(m.started_at)===dateStr||localDateStr(m.ended_at||m.finished_at||m.started_at)===dateStr))
+      .map(m=>({...m,entries:m.entries.filter(e=>{
+        const source=projection.primary.get(e.id);
+        return usable(source)&&String(e.text)===String(source?.text);
+      })})).filter(m=>m.entries.some(e=>e.sender==='user'));
     const messages=messagesOf(p.id,c.id).filter(m=>m.created_at&&localDateStr(m.created_at)===dateStr&&
-      m.engine!=='recalled'&&!m.recalled&&(!Number.isFinite(created)||Date.parse(m.created_at)>=created));
+      usable(m)&&(!Number.isFinite(created)||Date.parse(m.created_at)>=created))
+      .map(projection.evidence);
     const ownLife=all.filter(s=>s?.source==='life_simulation'&&s.is_simulated===true&&!s.is_planned&&!s.is_unconfirmed&&s.simulation_receipt);
     const socialEvents=squareDailyEvents(p,c,dateStr).filter(e=>!Number.isFinite(created)||Date.parse(e.at)>=created);
-    return {actual,projected:projected.filter(s=>!ownLife.includes(s)),meetingRecords,messages,ownLife,socialEvents};
+    const chatCorrections=projection.currentCorrections.filter(x=>current.valid(x.source)&&
+      [dateStr,offsetDateStr(dateStr,-1)].includes(localDateStr(Date.parse(x.at)))&&
+      (!Number.isFinite(created)||Date.parse(x.at)>=created)).slice(-4).map(x=>({id:x.source.id,at:x.at,text:x.text,priorImpression:x.priorImpression}));
+    const manualCorrections=(db.episodicMemories||[]).filter(m=>m.profile_id===p.id&&m.owner_id===c.id&&
+      manualMemoryCorrection(m)&&memoryItemSourceValid(m,current)&&Date.parse(m.event_at)<=end&&
+      (!Number.isFinite(created)||Date.parse(m.event_at)>=created)&&[dateStr,offsetDateStr(dateStr,-1)].includes(localDateStr(Date.parse(m.event_at))))
+      .map(m=>({id:m.id,at:m.event_at,text:m.manual_correction_text||m.summary,priorImpression:false}));
+    const corrections=[...chatCorrections,...manualCorrections].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).slice(-4);
+    return {actual,projected:projected.filter(s=>!ownLife.includes(s)),meetingRecords,messages,ownLife,socialEvents,corrections};
   };
   const diaryRows=slots=>slots.map(s=>String(s.start||'')+'-'+String(s.end||'')+
     ' 【'+String(s.location||'地点未知')+'】'+String(s.activity||'')+
@@ -903,6 +932,8 @@
         const turns=(m.entries||[]).filter(e=>e.sender==='user'||e.sender==='ai').slice(-4);
         return '已发生的见面 '+String(m.started_at||'')+' 至 '+String(m.ended_at||m.finished_at||'')+'，最后确认地点：'+String(m.location||'未知')+'；末尾原文：'+turns.map(e=>(e.sender==='user'?p.name:c.name)+'：'+String(e.text||'').replace(/\s+/g,' ').slice(0,180)).join(' / ');
       }).join('\n')||'没有确认的线下见面';
+      const revisionsTxt=evidence.corrections.length?'\n\n【今日可用的记忆修订（对方已说明）】：\n'+evidence.corrections.map(x=>chatClockLabel(x.at)+' '+String(x.text).replace(/\s+/g,' ').slice(0,200)+(x.priorImpression?'（角色先前确实表达过旧理解）':'（不确定角色先前如何理解）')).join('\n')+
+        '\n只按修订后的现行说法记。仅在明确记录角色先前确有旧理解且相关时，可以按自己的性格自然写到原来理解有误；不必每次写，不补出旧说法、时间或情节。其他情况不自行声称记错。':'';
       const dayMsgs=evidence.messages;
       const chatTxt=dayMsgs.length?dayMsgs.slice(-8).map(m=>`${m.sender==='user'?p.name:c.name}：${m.text.slice(0,80)}`).join('\n'):'当日无手机聊天';
       const sys=`你是 ${c.name}（来自《${c.source}》· ${c.version}，设定：${c.canon}）。现在是午夜 00:00 之后，请根据你【${dStr} 全天的监控行踪记录】写一篇你自己的第一人称私密日记。现实日历日期仅用于应用调度与记录；原作时期、人物年龄、历史事件与技术水平保持对应版本，不因现实年份改变。
@@ -914,7 +945,7 @@
    - 只有当阶段为 deep_love（爱到不行了）时，才会在记录日常之余流露出对 ${p.name} 浓烈的爱意与反复回味。
 3. 严禁使用任何 emoji 表情符号！文风必须符合 ${c.name} 的性格（第一人称“我”，分 3 个自然段，段与段之间用 \\n\\n 分隔）。
 4. 只输出 JSON 对象，格式为：{"title":"《...》","weather":"纯文字天气（如：夜风微凉）","mood":"纯文字心情（如：平静专注）","content":"第一人称日记正文（3段）"}`;
-      const out=await llm([{role:'system',content:sys},{role:'user',content:`【${dStr} 已确认的现场足迹（可以作为事实）】：\n${slotsTxt}\n\n【已发生的线下见面与末尾原文】：\n${meetingTxt}\n\n【${dStr} 已执行并保存的角色独立生活模拟（角色私人生活，不能据此断言用户参与或目击）】：\n${ownLifeTxt}\n\n【${dStr} 本人已发生的广场公开互动（只证明发布、评论或点赞；内容不是线下事实）】：\n${socialTxt}\n\n【${dStr} 计划与模型推演（未证实发生，禁止倒填为事实）】：\n${planTxt}\n\n【${dStr} 与 ${p.name} 的真实消息（消息中的主张或未来计划不自动成为客观事实）】：\n${chatTxt}\n\n请严格区分已发生事实与推测，生成该日日记 JSON。`}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:dStr,background:true});
+      const out=await llm([{role:'system',content:sys},{role:'user',content:`【${dStr} 已确认的现场足迹（可以作为事实）】：\n${slotsTxt}\n\n【已发生的线下见面与末尾原文】：\n${meetingTxt}\n\n【${dStr} 已执行并保存的角色独立生活模拟（角色私人生活，不能据此断言用户参与或目击）】：\n${ownLifeTxt}\n\n【${dStr} 本人已发生的广场公开互动（只证明发布、评论或点赞；内容不是线下事实）】：\n${socialTxt}\n\n【${dStr} 计划与模型推演（未证实发生，禁止倒填为事实）】：\n${planTxt}\n\n【${dStr} 与 ${p.name} 的真实消息（消息中的主张或未来计划不自动成为客观事实）】：\n${chatTxt}${revisionsTxt}\n\n请严格区分已发生事实与推测；没有对方明确修订且角色先前持有旧理解的记录，不可编造自己曾记错。生成该日日记 JSON。`}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:dStr,background:true});
       const parsed=JSON.parse(out);
       if(!valid()){attempt.status='invalidated';save();return null;}
       if(parsed&&parsed.content&&String(parsed.content).trim().length>=30){

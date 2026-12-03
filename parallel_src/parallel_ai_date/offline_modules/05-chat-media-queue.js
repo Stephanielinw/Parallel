@@ -650,7 +650,7 @@
     // precise facts triggers a second grounded generation before persistence.
     const originalDraft=splitChatBubbles(draft).join('\n');
     if(!draft||!needsMeetingDetail(originalDraft)||messages[0]?.content?.includes('现场原文 #'))return draft;
-    const source=recentActualMeetingContext(p,c,originalDraft,options.simulatedAt||Date.now());
+    const source=recentActualMeetingContext(p,c,originalDraft,options.simulatedAt||Date.now(),options.onMemorySources);
     if(!source.includes('现场原文 #'))return draft;
     const checked=messages.map((m,i)=>i===0?{...m,content:m.content+'\n【补充事实核对：角色想自主提及见面中的具体经历】'+source+'\n请重新生成同一轮回复，保留自然口吻，只能使用可核对的具体事实，不要让人物解释系统或引文。'}:m);
     try{
@@ -724,13 +724,13 @@
       last_error:null,
       updated_at:stamp()
     };
-    const r=relation(p.id,c.id);let txt,engine='demo',warning='',apiError=null;
+    const r=relation(p.id,c.id),memoryEpoch=memoryMutationEpoch(p.id,c.id),memoryInputs=new Set(pending);let txt,engine='demo',warning='',apiError=null;
     const turnWorld=worldPlan(p,c.id,simulatedAt);
     let stage='save',recallCandidates=null;
     try{
       save();
       stage='prompt';
-      const msgs=prompt(p,c,'chat',pending,{entry_point:'chat_flush',simulatedAt,onRecallCandidates:(query,ids)=>{recallCandidates={query,ids};}});
+      const msgs=prompt(p,c,'chat',pending,{entry_point:'chat_flush',simulatedAt,onRecallCandidates:(query,ids)=>{recallCandidates={query,ids};},onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))});
       if(curMode==='live'){
         stage='model';
         txt=await llm(msgs,{
@@ -745,10 +745,10 @@
           background:Boolean(retryOpts.background),
           signal:abortCtrl?.signal
         });
-        txt=await verifyGeneratedMeetingDetail(p,c,msgs,txt,{
+        if(memoryMutationEpoch(p.id,c.id)===memoryEpoch)txt=await verifyGeneratedMeetingDetail(p,c,msgs,txt,{
           profile:p,character:c,simulatedAt,
           task_id:taskId,retry_of_task_id:retryOfTaskId,attempt,
-          background:Boolean(retryOpts.background),signal:abortCtrl?.signal
+          background:Boolean(retryOpts.background),signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
         });
         worldAssertCurrent(turnWorld);
         engine='live';
@@ -768,7 +768,14 @@
       }
       engine='error';
     }
-    inflightControllers.delete(tKey);
+    if(inflightControllers.get(tKey)===abortCtrl)inflightControllers.delete(tKey);
+    if(q.inflight===token&&q.revision===generation&&memoryMutationEpoch(p.id,c.id)!==memoryEpoch){
+      const projection=memoryProjection(p.id,c.id);
+      q.pending=[...new Set([...pending,...q.pending])].filter(id=>projection.valid(projection.primary.get(id)));
+      q.inflight='';q.status=q.pending.length?'queued':'idle';q.dueAt=q.pending.length?(q.dueAt||scheduledDueAt||Date.now()):0;
+      clearTaskState(p.id,c.id,'chat');save();
+      return {reply:null,replies:[],discarded:true,queue:queueInfo(p.id,c.id)};
+    }
     if(characterFrozen(p.id,c.id)||q.inflight!==token||q.revision!==generation||r?.mode!=='chat'||r?.status!=='matched'){
       if(r?.mode==='chat'&&r?.status==='matched'&&q.status==='paused'){
         const newer=q.pending.slice();
@@ -827,6 +834,7 @@
       const rows=parseChatReplyRows(txt),notice=remoteAdvanceRow(r,remotePlanId,txt,rows,engine);
       if(notice)rows.push(notice);
       replies=writeChatReplyRows(p,c,rows,engine,simulatedAt);
+      bindReplyMemorySources(p,c,replies,memoryInputs);
       if(replies.length)recordRemoteAdvance(r,remotePlanId,notice);
       if(replies.length&&engine==='live')worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));
       reply=replies[replies.length-1]||null;
@@ -840,7 +848,7 @@
           if(source&&!source.recalled&&source.engine==='human')source.recall_candidates={ids:recallCandidates.ids,version:computeContentVersion(source.text)};
         }
         recordDialogueEpisode(p,c,userRows,{...reply,text:combinedTxt},'chat');
-        syncSurveillanceFromChat(p,c,userRows,combinedTxt,simulatedAt||Date.now());
+        syncSurveillanceFromChat(p,c,userRows,combinedTxt,simulatedAt||Date.now(),replies);
       }
       if(r)r.updated_at=stamp();
       save();

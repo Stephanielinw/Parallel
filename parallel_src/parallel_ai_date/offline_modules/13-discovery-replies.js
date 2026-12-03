@@ -331,6 +331,7 @@
       return {reply:null,replies:[],inflight:true,deduplicated:true,taskState:existingTs};
     }
     const r=relation(p.id,c.id);
+    const memoryEpoch=memoryMutationEpoch(p.id,c.id),memoryInputs=new Set(userMsg?[userMsg.id]:[]);
     const activeMid=mode==='meeting'?(r?.active_meeting_id||''):'';
     const ep=entryPoint||(mode==='meeting'?(userMsg?'meeting_message':'meeting_continue'):(userMsg?'chat_message':'chat_continue'));
     const taskId=existingTs?.id||('task_'+uid());
@@ -367,7 +368,7 @@
     const turnWorld=worldPlan(p,c.id);
     if(curMode==='live'){
       try{
-        const compiled=prompt(p,c,mode,[],{entry_point:ep,clockNow,latestText:userMsg?.text||(existingTs?.latest_text||'')});
+        const compiled=prompt(p,c,mode,[],{entry_point:ep,clockNow,latestText:userMsg?.text||(existingTs?.latest_text||''),onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))});
         const replyOptions={
           profile:p,
           character:c,
@@ -380,9 +381,9 @@
           ...(mode==='meeting'?{json_mode:true,omit_response_format:true,skip_json_gateway:true}: {})
         };
         txt=await llm(compiled,replyOptions);
-        if(mode==='chat')txt=await verifyGeneratedMeetingDetail(p,c,compiled,txt,{
+        if(mode==='chat'&&memoryMutationEpoch(p.id,c.id)===memoryEpoch)txt=await verifyGeneratedMeetingDetail(p,c,compiled,txt,{
           profile:p,character:c,task_id:taskId,
-          retry_of_task_id:retryOfTaskId,attempt,signal:abortCtrl?.signal
+          retry_of_task_id:retryOfTaskId,attempt,signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
         });
         if(mode==='meeting'){
           const known=activeMeetingLocationHistory(p,c).at(-1)?.location||
@@ -423,6 +424,10 @@
     inflightControllers.delete(tKey);
     const curRel=relation(p.id,c.id);
     const curTs=getTaskState(p.id,c.id,mode);
+    if(curTs?.inflight_token===token&&curTs.revision===generation&&memoryMutationEpoch(p.id,c.id)!==memoryEpoch){
+      clearTaskState(p.id,c.id,mode);save();
+      return {reply:null,replies:[],discarded:true,taskState:null};
+    }
     if(characterFrozen(p.id,c.id)||!curTs||curTs.inflight_token!==token||curTs.revision!==generation||curRel?.status!=='matched'||curRel?.mode!==mode||(mode==='meeting'&&(remoteDue(curRel)||!archiveStoredCurrent()||activeMid&&curRel?.active_meeting_id!==activeMid))){
       return {reply:null,replies:[],discarded:true,taskState:getTaskState(p.id,c.id,mode)};
     }
@@ -457,6 +462,7 @@
     const chatRows=mode==='chat'?parseChatReplyRows(txt):[],remoteNotice=remoteAdvanceRow(curRel,remotePlanId,txt,chatRows,engine);
     if(remoteNotice)chatRows.push(remoteNotice);
     const replies=mode==='chat'?writeChatReplyRows(p,c,chatRows,engine):bubbleTexts.map(bTxt=>write(p.id,c.id,'ai',mode,bTxt,engine));
+    bindReplyMemorySources(p,c,replies,memoryInputs);
     const reply=replies[replies.length-1]||null;
     if(reply)recordRemoteAdvance(curRel,remotePlanId,remoteNotice);
     if(reply&&engine==='live')worldAccept(p,c,worldRaw||txt,replies.map(m=>m.text).join(' / '));
@@ -487,7 +493,7 @@
       if(mode==='meeting')db.events.at(-1).message_id=reply.id;
       const uList=userMsg?[userMsg]:messagesOf(p.id,c.id).filter(m=>m.sender==='user').slice(-1);
       recordDialogueEpisode(p,c,uList,{...reply,text:combinedTxt},mode);
-      if(mode==='chat'){recordReconnect(p.id,c.id,combinedTxt);syncSurveillanceFromChat(p,c,uList,combinedTxt);}
+      if(mode==='chat'){recordReconnect(p.id,c.id,combinedTxt);syncSurveillanceFromChat(p,c,uList,combinedTxt,Date.now(),replies);}
     }
     save();
     if(mode==='meeting'&&reply&&activeMid){
@@ -574,11 +580,13 @@
     const epoch=freezeEpoch(p.id,c.id),reconnecting=Boolean(freezeReconnect(p.id,c.id)&&!freezeReconnect(p.id,c.id).explanation);
     const curMode=pub().mode;
     if(curMode==='normal')return {replies:[],skipped:'no-api'};
-    const previousLast=messagesOf(p.id,c.id).at(-1)?.id||'';
+    const previousLast=messagesOf(p.id,c.id).at(-1)?.id||'',memoryEpoch=memoryMutationEpoch(p.id,c.id),memoryInputs=new Set();
+    if(unresolvedMem&&!memoryItemSourceValid(unresolvedMem,memoryProjection(p.id,c.id)))unresolvedMem=null;
+    if(unresolvedMem)for(const id of unresolvedMem.raw_msg_ids||[])memoryInputs.add(id);
     let engine='demo',txt='';
     if(curMode==='live'){
       try{
-        const ms=prompt(p,c,'chat',[],{entry_point:'chat_proactive'});
+        const ms=prompt(p,c,'chat',[],{entry_point:'chat_proactive',onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))});
         const memHint=farewellPlan?'你刚刚突然收到一条符合原作身份的消息、电话或通知，因此即将在 '+chatClockLabel(Date.parse(farewellPlan.at))+' 起因自身事务暂时无法联系。用自然的1至2条消息提前说明原因、简单道别，仍给对方回应空间。不许编造共同经历、提及系统、分手、索取承诺或要求见面。':reconnecting?'你最近有自己的事务，未能联系对方。先自然交代自身原因，再简单问候。':unresolvedMem?`你翻看手机时，想起你们之前未聊完的话题或约定：「${unresolvedMem.summary}」。`:'你在自己的世界里想自然联系对方：可以是自身生活、偶然联想、确实参与过且值得分享的广场互动或任何符合当下的理由；不必提广场，不必重复之前聊过的话题，不编造刚做完的事情。';
         ms.push({role:'user',content:`【系统事件：角色主动发消息（${reason==='promise'?'记得约定与未完话题':'日常主动破冰'}）】当前手机本地时刻是 ${chatClockLabel(Date.now())}。距离你们上次联系已经过了一段时间，${p.name} 还没有发来新消息。${memHint}必须遵守当前钟点：凌晨绝不是上午或中午；不要推断对方已经醒来、已起床或睡到了中午。不要把旧约定当成已经发生的共同经历。请以完全符合 ${c.name} 原作性格与当前关系状态的方式，主动给 ${p.name} 发 1～2 条自然的手机消息（按系统规定的 JSON 气泡格式返回，不要写旁白，不要像客服问候）。`});
         txt=await llm(ms,{profile:p,character:c,mode:'chat',entry_point:'chat_proactive',background:isBackground});
@@ -606,7 +614,7 @@
     // M10: the asynchronous model call can outlive a user reply, a switch
     // to meeting mode, or the start of quiet hours. Revalidate *before* write.
     const latestRows=messagesOf(p.id,c.id);
-    if(currentVoiceCall(p.id,c.id)||(latestRows.at(-1)?.id||'')!==previousLast)
+    if(currentVoiceCall(p.id,c.id)||(latestRows.at(-1)?.id||'')!==previousLast||memoryMutationEpoch(p.id,c.id)!==memoryEpoch)
       return {replies:[],skipped:'conversation-changed'};
     const currentRel=relation(p.id,c.id);
     if(!currentRel||characterFrozen(p.id,c.id)||epoch!==freezeEpoch(p.id,c.id)||currentRel.status!=='matched'||currentRel.mode!=='chat'||(farewellPlan&&currentRel.freeze_schedule?.id!==farewellPlan.id))
@@ -625,6 +633,7 @@
     const rows=parseChatReplyRows(txt).slice(0,3),notice=remoteAdvanceRow(currentRel,remotePlanId,txt,rows,engine);
     if(notice)rows.push(notice);
     const replies=writeChatReplyRows(p,c,rows,engine);
+    bindReplyMemorySources(p,c,replies,memoryInputs);
     if(replies.length)recordRemoteAdvance(currentRel,remotePlanId,notice);
     if(replies.length&&engine==='live')worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));
     const lastReply=replies[replies.length-1]||null;

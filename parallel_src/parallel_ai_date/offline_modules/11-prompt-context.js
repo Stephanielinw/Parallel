@@ -109,7 +109,8 @@
     return groups.slice(start).flat();
   }
   const selectWorkingHistory=(pid,cid,mode='chat',excludeIds=null,protectedIds=[],at=Date.now())=>{
-    const all=messagesOf(pid,cid).filter(m=>!isChatArtifact(m)&&!(excludeIds&&excludeIds.has(m.id)));
+    const projection=memoryProjection(pid,cid,at,excludeIds);
+    const all=messagesOf(pid,cid).filter(m=>(projection.valid(m)||m.recalled||m.engine==='recalled')&&!isChatArtifact(m)&&!(excludeIds&&excludeIds.has(m.id)));
     if(mode==='meeting'){
       const r=relation(pid,cid),activeMid=r?.active_meeting_id||'';
       if(activeMid){
@@ -135,7 +136,8 @@
   const selectPreMeetingChatContext=(pid,cid,limit=6)=>{
     const all=messagesOf(pid,cid);
     if(!all.length)return [];
-    return all.filter(m=>m.mode==='chat'&&m.engine!=='recalled'&&!m.recalled&&!isChatArtifact(m)).slice(-limit);
+    const projection=memoryProjection(pid,cid);
+    return all.filter(m=>m.mode==='chat'&&projection.valid(m)).slice(-limit);
   };
   const expandPresetMacros=(text,p,c)=>{
     return String(text??'')
@@ -373,9 +375,11 @@
     const specific=/具体|细节|说了什么|说过什么|怎么做|怎么回事|为什么|哪里|哪个|什么时候|如何|睡|醒|吻|亲|抱|当时|那会儿|发生|去了|做的时候/.test(s);
     return (past&&specific)||/做的时候|睡着的时候|醒来的时候|我们在床上|在一起的那天下午/.test(s);
   };
-  function recentActualMeetingContext(p,c,query='',at=Date.now()){
+  function recentActualMeetingContext(p,c,query='',at=Date.now(),onSources){
     const rel=relation(p.id,c.id),active=rel?.mode==='meeting'?rel.active_meeting_id:'';
-    const candidates=(db.meetings||[]).filter(m=>m.profile_id===p.id&&m.character_id===c.id&&m.id!==active&&Array.isArray(m.entries)&&m.entries.some(e=>e.sender==='user'))
+    const projection=memoryProjection(p.id,c.id,at);
+    const records=(db.meetings||[]).map(m=>m.profile_id===p.id&&m.character_id===c.id?{...m,entries:(m.entries||[]).filter(x=>projection.valid(projection.primary.get(x.id))&&String(x.text)===String(projection.primary.get(x.id)?.text))}:m);
+    const candidates=records.filter(m=>m.profile_id===p.id&&m.character_id===c.id&&m.id!==active&&Array.isArray(m.entries)&&m.entries.some(e=>e.sender==='user'))
       .filter(m=>{const end=Date.parse(m.finished_at||m.ended_at||'');return Number.isFinite(end)&&end<=at;})
       .sort((a,b)=>Date.parse(b.finished_at||b.ended_at)-Date.parse(a.finished_at||a.ended_at));
     if(!candidates.length)return '';
@@ -399,6 +403,7 @@
       const cleaned=String(m.text).replace(/\s+/g,' ').trim();
       return '- '+(m.sender==='user'?p.name:c.name)+'：'+cleaned.slice(0,220);
     }).join('\n');
+    onSources?.(entries.slice(hasMissingDigest?-8:-4).map(m=>m.id));
     const handoff='\n\n【线下见面结束 → 当前手机聊天 · 强制时间线分界】\n这场线下见面已经结束，当前互动是结束后的手机短信，不是重演见面前的短信。见面开始前有关开门、正在楼下、正在路上、即将抵达等话语均已成为过去的聊天历史；绝不能因为读到这些旧信息就再次等待开门、再次赶去赴约或把旧计划当作此刻进行中的行动。现场未明确证实的离开、回家、到达及后续行动也不能自行补写。只以见面中实际发生的事情和最新短信为依据。'+
       (finalTurns?'\n【这场见面最后的真实交互（来自保存的现场原文，不是新短信）】\n'+finalTurns:'\n（目前未读取到现场末尾原文；不可假造结局。）')+
       (hasMissingDigest?'\n整场 AI 小结尚未生成成功；以上现场末尾原文是可确认依据，缺失的中间情节保持未知，不得把见面前计划当成见面后的事实。':'');
@@ -419,6 +424,7 @@
     }
     const groundedLines=grounded.slice(0,4).map(e=>
       '- '+(e.sender==='user'?p.name:c.name)+'：'+String(e.text||'').replace(/\s+/g,' ').slice(0,220)).join('\n');
+    onSources?.(grounded.slice(0,4).map(m=>m.id));
     const groundedContext=groundedLines?'\n【从存档原文核对的关键片段 · 原文里的计划仍不是成行事实】\n'+groundedLines:'';
     if(!detail)return context+groundedContext;
     if(!entries.length)return context;
@@ -457,7 +463,7 @@
       }
       const line='['+(e.sender==='user'?p.name:c.name)+' · 现场原文 #'+(i+1)+'] '+excerpt;
       if(used+line.length>3400)continue;
-      used+=line.length;lines.push(line);
+      used+=line.length;lines.push(line);onSources?.([e.id]);
     }
     if(!lines.length)return context;
     return context+'\n\n【最近一次真实线下见面 · 有来源的原文节选】\n以下仅属于你与 '+p.name+' 的这场见面，不属于任何其他角色实例；发生时间 '+chatClockLabel(meeting.started_at)+' 至 '+(meeting.finished_at?chatClockLabel(meeting.finished_at):'结束未记录（末次互动 '+chatClockLabel(meeting.ended_at)+'）')+'。\n'+
@@ -499,6 +505,7 @@
     ensureMeetingRecords(p,c);
     episodeList(p,c);
     const preChatContext=mode==='meeting'?selectPreMeetingChatContext(p.id,c.id,6):[];
+    const projection=memoryProjection(p.id,c.id,options.simulatedAt||Date.now(),excludeSet);
     const latestPending=mode==='chat'&&pendingIds.length?workingHistory.findLast(m=>pendingIds.includes(m.id)&&m.sender==='user'&&!m.recalled&&m.engine!=='recalled'):null;
     const querySeed=(options.latestText||latestPending?.text||'').trim()
       ||workingHistory.slice(-3).filter(m=>m.sender==='user').map(m=>String(m.text??'').trim()).join(' ')
@@ -506,8 +513,15 @@
       ||preChatContext.slice(-2).map(m=>m.sender==='user'?String(m.text??'').trim():cleanChatBubbleText(m.text)).join(' ');
     const activeMid=mode==='meeting'?(relation(p.id,c.id)?.active_meeting_id||''):'';
     const groundedRecall=mode==='chat'?groundedRecallContext(p,c,querySeed,workingIds,{...options,discardedIds:excludeSet,queryMsgId:latestPending?.id}):null;
+    if(groundedRecall?.items.length)options.onMemorySources?.(groundedRecall.items.flatMap(x=>x.evidence.map(m=>m.id)));
     if(groundedRecall?.items.length===2&&!groundedRecall.confirmed)options.onRecallCandidates?.(querySeed,groundedRecall.items.map(x=>x.item.id));
     const recalled=groundedRecall?[]:retrieveRelevantMemories(p.id,c.id,querySeed,workingIds,4,1200,options.simulatedAt||0,excludeSet,activeMid);
+    if(recalled.length)options.onMemorySources?.(recalled.flatMap(x=>x.raw_msg_ids||[]));
+    const qTerms=new Set(extractQueryTerms(querySeed));
+    const correctionById=new Map(projection.currentCorrections.map(x=>[x.source.id,x]));
+    const latestCorrections=projection.currentCorrections.filter(x=>workingIds.has(x.source.id)||
+      extractQueryTerms(x.text).some(t=>qTerms.has(t))).slice(-4);
+    if(latestCorrections.length)options.onMemorySources?.(latestCorrections.map(x=>x.source.id));
     const relSummary=relationshipBaselineSummary(p.id,c.id,p.name);
     const interestsStr=(p.interests||[]).join('、')||'未填写';
     const intentStr=p.intent||'未填写';
@@ -537,8 +551,10 @@
     sys+=reconnectDirective(p.id,c.id);
     sys+=remoteContext(relation(p.id,c.id),options.simulatedAt||Date.now());
     if(!options.rerollAt)sys+=freezeFarewellDirective(p.id,c.id);
-    if(mode==='chat'&&!groundedRecall)sys+=recentActualMeetingContext(p,c,querySeed,options.simulatedAt||Date.now());
+    if(mode==='chat'&&!groundedRecall)sys+=recentActualMeetingContext(p,c,querySeed,options.simulatedAt||Date.now(),options.onMemorySources);
     sys+='\n【共同经历事实优先级】当前真实互动/实际现场原文 > 带时间戳的角色位置陈述 > 已确认但未发生的约定 > 监控/日程推演。任何预定见面、吃饭、回家、接送，未经现场原文证实均不得用过去时说成双方曾一起做过；不得为对方杜撰对白或自称记得没有证据的共同经历。模型摘要是线索而非证言。';
+    if(latestCorrections.length)sys+='\n【对方已修订的说法 · 只用现行版本】\n'+latestCorrections.map(x=>'- '+chatClockLabel(x.at)+' '+String(x.text).replace(/\s+/g,' ').slice(0,200)).join('\n')+
+      '\n这是对方修订后的说法，不自动证明计划已经发生；不要把已替换的说法、旧回应或存档摘要当成当前事实。若只是新的时间阶段发生了变化，不要反推过去。';
     if(groundedRecall){
       sys+='\n\n【第三层 · 按需检索命中的过往记忆 (Retrieved Episodic Memories)】\n'+formatGroundedRecall(groundedRecall);
     }else if(recalled.length){
@@ -568,8 +584,9 @@
       const mLabel=m.mode==='meeting'?'线下见面':'线上短信';
       const who=m.sender==='ai'?c.name:p.name;
       timelineLines.push(`#${idx+1} ${tTag}（${mLabel}·${who}）`);
-      const originalBody=m.call_record?'[系统记录：以下是双方实际发生的通话原文及实际镜头信息，并非玩家发出的短信；按各自姓名区分发言]\n'+String(m.text??''):(m.sender==='user'?String(m.text??''):(m.mode==='meeting'?cleanMeetingNovelText(m.text):(cleanChatBubbleText(m.text)||'…')));
-      const quoted=m.quote&&m.mode==='chat'?('[引用'+(m.quote.sender==='user'?'自己':'对方')+'的消息：「'+String(m.quote.text||'').slice(0,220)+'」]\n'):'';
+      const correction=correctionById.get(m.id);
+      const originalBody=correction?.targetId?'[对方修订后的原话] '+correction.text:m.call_record?'[系统记录：以下是双方实际发生的通话原文及实际镜头信息，并非玩家发出的短信；按各自姓名区分发言]\n'+String(m.text??''):(m.sender==='user'?String(m.text??''):(m.mode==='meeting'?cleanMeetingNovelText(m.text):(cleanChatBubbleText(m.text)||'…')));
+      const quoted=m.quote&&m.mode==='chat'&&projection.valid(projection.primary.get(m.quote.id))?('[引用'+(m.quote.sender==='user'?'自己':'对方')+'的消息：「'+String(m.quote.text||'').slice(0,220)+'」]\n'):'';
       const cleanBody=quoted+originalBody;
       const useVision=mode==='chat'&&m.sender==='user'&&m.photo_kind==='gallery'&&m.photo_ref&&(protectedIds.includes(m.id)||(!protectedIds.length&&workingHistory.slice(idx+1).every(x=>x.sender==='user')));
       const sceneMark=mode==='meeting'&&m.sender==='ai'&&m.scene_location&&

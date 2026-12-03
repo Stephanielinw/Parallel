@@ -512,6 +512,7 @@
     const whole=new Set(wholeMeetingIds.map(String));
     const removed=db.messages.filter(m=>m.profile_id===p.id&&m.character_id===c.id&&ids.has(m.id));
     if(!removed.length)return {removedIds:[],removedMeetingIds:[]};
+    invalidateMemorySources(p,c,ids);
     const affectedMeetings=new Set([...whole,...removed.filter(m=>m.mode==='meeting').map(m=>m.meeting_id).filter(Boolean)]);
     const affectedDates=new Set(removed.map(m=>localDateStr(Date.parse(m.created_at))));
     const erasedMeetings=(db.meetings||[]).filter(rec=>rec.profile_id===p.id&&rec.character_id===c.id&&whole.has(rec.id));
@@ -526,7 +527,7 @@
         oldMemIds.add(mem.id);
       }
     }
-    db.episodicMemories=(db.episodicMemories||[]).filter(mem=>!oldMemIds.has(mem.id)&&!(mem.owner_id===c.id&&mem.profile_id===p.id&&oldMemIds.has(mem.clarifies_id)));
+    db.episodicMemories=(db.episodicMemories||[]).filter(mem=>!(mem.owner_id===c.id&&mem.profile_id===p.id&&oldMemIds.has(mem.id)));
     db.messages=db.messages.filter(m=>!(m.profile_id===p.id&&m.character_id===c.id&&ids.has(m.id)));
     pruneMeetingCheckpoints(p.id,c.id);
     for(const msg of db.messages)if(msg.profile_id===p.id&&msg.character_id===c.id&&ids.has(msg.quote?.id))msg.quote=null;
@@ -555,8 +556,6 @@
       (job.raw_msg_ids||[]).some(id=>ids.has(id))
     ));
     store.deleted=store.deleted.filter(x=>x.owner_id!==c.id||x.profile_id!==p.id||!(x.raw_msg_ids||[]).some(id=>ids.has(id)));
-    const diary=db.diaries?.[pairKey(p.id,c.id)];
-    if(diary?.byDate)for(const date of affectedDates)delete diary.byDate[date];
     const surveil=db.surveillance?.[pairKey(p.id,c.id)];
     if(surveil?.byDate)for(const daily of Object.values(surveil.byDate)){
       if(Array.isArray(daily.slots))daily.slots=daily.slots.filter(x=>!oldMeetingIds.has(x.meeting_id));

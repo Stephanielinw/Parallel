@@ -123,7 +123,7 @@
       if(!recordRemoteEvent(r,ticket,result.reason,result.original))return [];
       const replies=writeChatReplyRows(p,c,[{original:result.original,zh:result.zh}],'live');
       // A model-authored announcement is actual SMS evidence; a proposed itinerary is not.
-      syncSurveillanceFromChat(p,c,[],result.original+' / '+result.zh,Date.now());
+      syncSurveillanceFromChat(p,c,[],result.original+' / '+result.zh,Date.now(),replies);
       r.updated_at=stamp();
       save();return replies;
     }catch{return [];}
@@ -790,6 +790,7 @@
           const deleted=old?.source_type==='episode-summary'?old:pending;
           if(deleted)episodeStore().deleted.push({owner_id:c.id,profile_id:p.id,source_key:deleted.source_key,raw_msg_ids:deleted.raw_msg_ids});
           db.episodicMemories=(db.episodicMemories||[]).filter(m=>!(m.id===mid&&m.owner_id===c.id&&m.profile_id===p.id));
+          if(old||deleted)memoryMutation(p.id,c.id);
           save();return {ok:true};
         }
         if(act==='correct'){
@@ -803,6 +804,9 @@
             summary:`${p.name}明确澄清/纠正：${corr.slice(0,160)}（原记忆已标记存疑）`,
             importance:5,emotional_weight:4,unresolved:0,disputed:0,clarifies_id:mid
           });
+          const saved=db.episodicMemories.find(x=>x.id===entryId&&x.owner_id===c.id&&x.profile_id===p.id);
+          if(saved)saved.manual_correction_text=corr.slice(0,160);
+          memoryMutation(p.id,c.id);
           save();return {ok:true,id:entryId};
         }
         if(act==='add'){
@@ -1040,6 +1044,7 @@
         if(targetMsg.sender!=='user')bodyErr('只能撤回自己发送的消息');
         if(targetMsg){
           const photoRef=targetMsg.photo_ref;
+          invalidateMemorySources(p,c,[mid]);
           delete targetMsg.photo_ref;delete targetMsg.photo_kind;delete targetMsg.photo_description;
           targetMsg.text='[系统提示：对方撤回了一条消息（你没有看清具体内容）]';
           targetMsg.engine='recalled';
@@ -1047,12 +1052,6 @@
           targetMsg.recalled=true;pruneChatThoughts(p,c);
           if(targetMsg.mode==='meeting')pruneMeetingCheckpoints(p.id,c.id,targetMsg.meeting_id);
           invalidateTranslation(mid);
-          for(const mem of (db.episodicMemories||[])){
-            if(mem.owner_id===c.id&&mem.profile_id===p.id&&(mem.raw_msg_ids||[]).includes(mid)){
-              if(mem.source_type==='episode-summary')mem.archive_stale=true;
-              else mem.summary=`${p.name}撤回了一条消息（具体内容未知）`;
-            }
-          }
           event(p.id,c.id,'message_recalled',p.name+' 撤回了一条消息');
           // Keep bytes until the recall metadata has been committed.
           for(const other of db.messages)if(other.profile_id===p.id&&other.character_id===c.id&&other.quote?.id===mid)other.quote=null;
@@ -1089,6 +1088,7 @@
             const original=targetMsg.text,position=db.messages.indexOf(targetMsg);
             const removed=db.messages.slice(position+1).filter(m=>m.profile_id===p.id&&m.character_id===c.id&&m.mode==='meeting'&&m.meeting_id===meetingId&&m.sender==='ai');
             const removedIds=removed.map(m=>m.id),affected=new Set([mid,...removedIds]);
+            invalidateMemorySources(p,c,affected);
             targetMsg.text=rawTxt;targetMsg.edited_at=stamp();
             if(removedIds.length)db.messages=db.messages.filter(m=>!affected.has(m.id)||m.id===mid);
             pruneMeetingCheckpoints(p.id,c.id,meetingId);
@@ -1114,8 +1114,6 @@
               return true;
             });
             if(!changedEvent){event(p.id,c.id,'user_message',replacementEvent);db.events.at(-1).message_id=mid;}
-            const oldDiary=db.diaries[pairKey(p.id,c.id)]?.byDate?.[localDateStr(Date.parse(targetMsg.created_at))];
-            if(oldDiary)oldDiary.stale_after_recovery=true;
             clearTaskState(p.id,c.id,'meeting');
             const current=messagesOf(p.id,c.id).filter(m=>m.mode==='meeting'&&m.meeting_id===meetingId);
             if(current.length)upsertMeetingRecord(p,c,meetingId,current,rel.meeting_location||'');
@@ -1125,13 +1123,20 @@
         }
         if(targetMsg.mode!=='chat')bodyErr('不支持编辑此类型消息');
         if(targetMsg.photo_kind==='gallery')bodyErr('真实照片不能编辑，请撤回后重新发送');
-        if(targetMsg.photo_kind==='virtual'){
-          if(rawTxt.length>2000)bodyErr('照片描写最多 2000 字');
-          targetMsg.photo_description=rawTxt;targetMsg.text=photoDescriptionText(targetMsg.sender,rawTxt);
-        }else targetMsg.text=targetMsg.sender==='ai'?(cleanChatBubbleText(rawTxt)||rawTxt):rawTxt;
-        delete targetMsg.recall_reference;delete targetMsg.recall_candidates;
-        targetMsg.edited_at=stamp();pruneChatThoughts(p,c);
-        invalidateTranslation(mid);
+        if(targetMsg.photo_kind==='virtual'&&rawTxt.length>2000)bodyErr('照片描写最多 2000 字');
+        const nextText=targetMsg.photo_kind==='virtual'?photoDescriptionText(targetMsg.sender,rawTxt):
+          targetMsg.sender==='ai'?(cleanChatBubbleText(rawTxt)||rawTxt):rawTxt;
+        if(targetMsg.text===nextText)return {ok:true,message:targetMsg,changed:false,translationInvalidated:false};
+        const priorImpression=hasPriorRoleImpression(p,c,targetMsg);
+        invalidateMemorySources(p,c,[mid]);
+        if(targetMsg.photo_kind==='virtual')targetMsg.photo_description=rawTxt;
+        targetMsg.text=nextText;
+        delete targetMsg.recall_reference;delete targetMsg.recall_candidates;delete targetMsg.memory_correction;
+        targetMsg.edited_at=stamp();
+        if(targetMsg.sender==='user'&&targetMsg.engine==='human'&&!targetMsg.photo_kind){
+          if(!recordGroundedCorrection(p,c,targetMsg))targetMsg.memory_text_revision={version:memorySourceVersion(targetMsg),priorImpression};
+        }
+        pruneChatThoughts(p,c);invalidateTranslation(mid);
         save();
         return {ok:true,message:targetMsg,translationInvalidated:true};
       }
@@ -1422,7 +1427,7 @@
           user=write(p.id,c.id,'user',mode,txt,'human',0,mode==='chat'?String(data.quoteMessageId||''):'');
           if(mode==='meeting')activeMeetingLocationHistory(p,c);
           if(!user.sticker_id){
-            detectAndApplyCorrection(p,c,user);
+            recordGroundedCorrection(p,c,user);
             if(mode==='chat'&&user.engine==='human')recordConfirmedRecall(p,c,user);
           }
           event(p.id,c.id,'user_message','与 '+p.name+' 的'+(mode==='meeting'?'见面':'聊天')+'：'+user.text.slice(0,180));
