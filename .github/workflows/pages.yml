@@ -150,6 +150,8 @@ jobs:
             playwright-report/
             test-results/
           if-no-files-found: ignore
+      - name: Verify release artifact hashes after browser tests
+        run: node scripts/m09-release-manifest.cjs --check
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request'
         with:

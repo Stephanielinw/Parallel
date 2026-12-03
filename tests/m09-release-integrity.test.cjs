@@ -32,4 +32,10 @@ run('--write');
 assert.equal(fs.readFileSync(filename,'utf8'),initial,'Repeated builds must create identical metadata without timestamps');
 const webkit=fs.readFileSync(path.join(__dirname,'../.github/workflows/pages.yml'),'utf8');
 assert(webkit.includes('node tests/m09-release-integrity.test.cjs'),'Release provenance tests must gate Pages deployment');
+const browserStep=webkit.indexOf('name: Run mobile-size WebKit regression suite');
+const uploadStep=webkit.indexOf('uses: actions/upload-pages-artifact@v3');
+assert(browserStep>=0&&uploadStep>browserStep);
+assert.match(webkit.slice(browserStep,uploadStep),
+  /run: node scripts\/m09-release-manifest\.cjs --check/,
+  'Read-only manifest check must run after browser tests and before Pages upload');
 console.log('M09: release fingerprints, deterministic manifest, static asset cache bust, tamper rejection passed.');
