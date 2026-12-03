@@ -1,0 +1,140 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const {webcrypto}=require('node:crypto');
+let now=Date.parse('2026-12-03T12:00:00Z');
+const Clock=class extends Date{constructor(...a){super(...(a.length?a:[now]));}static now(){return now;}};
+const source=fs.readFileSync(require('node:path').join(__dirname,'../public/parallel/offline.js'),'utf8');
+const store=new Map(),requests=[],results=[];
+function engine(){
+ const window={};
+ vm.runInNewContext(source,{window,localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},crypto:webcrypto,Date:Clock,URLSearchParams,AbortController,TextEncoder,TextDecoder,setTimeout,clearTimeout,console,fetch:async(url,opts)=>{
+  requests.push(JSON.parse(opts.body));const text=results.shift();assert.ok(text,'no unplanned model call');
+  return {ok:true,status:200,json:async()=>({choices:[{message:{content:JSON.stringify({bubbles:[{original:text,zh:''}]})},finish_reason:'stop'}]})};
+ }});
+ return window.ParallelOffline;
+}
+const pair={profileId:'p-recall',characterId:'re-game:leon:re6'},other={...pair,profileId:'p-other'},different={...pair,characterId:'re-game:leon:re2'};
+const before=(d)=>new Date(now-d*86400000).toISOString();
+(async()=>{
+ let e=engine();const pack=JSON.parse(e.exportData()),d=pack.data;
+ for(const scoped of [pair,other,different]){
+  const {profileId,characterId}=scoped;
+  if(!d.profiles.some(p=>p.id===profileId))d.profiles.push({id:profileId,name:'Tester',age:25,sources:[],interests:[],bio:'',intent:'',created_at:before(80)});
+  d.relations[profileId+'|'+characterId]={profile_id:profileId,character_id:characterId,status:'matched',mode:'chat',updated_at:before(0)};
+ }
+ const fixture=(scope,id,days,text,summary='generated summary must not appear')=>{
+  const {profileId,characterId}=scope,raw='raw-'+id;
+  d.messages.push({id:raw,profile_id:profileId,character_id:characterId,mode:'chat',sender:'user',engine:'human',text,created_at:before(days)});
+  const m={id,owner_id:characterId,profile_id:profileId,source_type:'daily-summary',source_key:'ep-'+id,knowledge_mode:'experienced',summary,tags:['屋顶','茶会'],raw_msg_ids:[raw],importance:3,event_at:before(days),started_at:before(days)};
+  d.episodicMemories.push(m);
+  return m;
+ };
+ const november=fixture(pair,'november-tea',23,'屋顶茶会结束时，我收了蓝风铃。蓝色证据');
+ const october=fixture(pair,'october-tea',40,'屋顶茶会结束时，我收了红木盒。红色证据');
+ const guess={id:'unconfirmed-actor',profile_id:pair.profileId,character_id:pair.characterId,mode:'chat',sender:'ai',engine:'live',text:'我猜是不是河边那次？',created_at:before(42)};
+ d.messages.push(guess);october.raw_msg_ids.push(guess.id);
+ const doppel={...october,id:'october-same-source',source_type:'dialogue',source_key:'duplicate-october'};
+ d.episodicMemories.push(doppel);
+ fixture(other,'other-profile',29,'屋顶茶会的别的身份秘密标记');
+ fixture(different,'other-actor',30,'屋顶茶会的别的角色秘密标记');
+ fixture(pair,'unrelated',27,'她记得的是修海边收音机。');
+ fixture(pair,'stale',26,'失效的屋顶茶会记录').archive_stale=true;
+ for(let i=0;i<34;i++)d.messages.push({id:'filler'+i,profile_id:pair.profileId,character_id:pair.characterId,mode:'chat',sender:i%2?'ai':'user',engine:i%2?'live':'human',text:'今天平安',created_at:before(1)});
+ e.importData(JSON.stringify(pack));
+ const settings=()=>e.request('/settings',{base_url:'https://example.com/v1',api_key:'fake',model:'mock',auto_translate:false});
+ await settings();
+ const say=async(text,result,scope=pair)=>{
+  now+=1000;
+  await e.request('/message',{...scope,text});
+  results.push(result);
+  const reply=await e.request('/chat-flush',{...scope,force:true});
+  assert.equal(reply.replies.at(-1)?.text,result);
+  return requests.at(-1).messages[0].content.split('【独立附带任务 · 广场】')[0];
+ };
+ const refs=()=>JSON.parse(e.exportData()).data.messages.filter(x=>x.recall_reference);
+ const ask='还记得之前那次屋顶茶会吗？';
+ let req=await say(ask,'你说蓝风铃那次，还是红木盒那次？');
+ assert.doesNotMatch(req,/我猜是不是河边/);
+ assert.match(req,/过往事件候选/);
+ assert.match(req,/蓝色证据/);assert.match(req,/红色证据/);
+ assert.match(req,/2026-10-24/);assert.match(req,/2026-11-10/);
+ assert.equal((req.match(/红色证据/g)||[]).length,1,'a second archive alias with the same message IDs is not a second candidate');
+ assert.doesNotMatch(req,/别的身份秘密标记|别的角色秘密标记|海边收音机|失效的屋顶茶会记录|generated summary/);
+ assert.equal(refs().length,0,'model phrasing may not confirm an event');
+ assert.match(await say('嗯，对。','我先不乱猜。'),/过往指代尚未确认/);
+ assert.equal(refs().length,0,'bare agreement cannot select between two events');
+ await say('不是蓝风铃那次。','好，我先不猜是哪回。');
+ assert.equal(refs().length,0,'negation is not confirmation');
+ await say(ask,'你说的是哪一回？');
+ await say('我是说河边那次。','哪场我还不确定。');
+ assert.equal(refs().length,0,'an old guess authored by the actor cannot confirm which event');
+ await say(ask,'你说的是哪一回？');
+ await say('我是说红木盒那次。','明白了。');
+ const confirmed=refs();
+ assert.equal(confirmed.length,1);
+ assert.equal(confirmed[0].recall_reference.target_id,october.id);
+ assert.ok(confirmed[0].recall_reference.evidence.length>=1,'reference carries saved user confirmation and candidate evidence');
+ const beforeReload=JSON.parse(e.exportData());
+ const forged=JSON.parse(JSON.stringify(beforeReload));
+ Object.assign(forged.data.messages.find(m=>m.id===confirmed[0].id).recall_reference,{target_id:november.id,evidence:[{id:'raw-november-tea',version:e.computeContentVersion('屋顶茶会结束时，我收了蓝风铃。蓝色证据')}]});
+ e=engine();e.importData(JSON.stringify(forged));await settings();
+ req=await say('后来那次还有什么？','这一次我不能确定。');
+ assert.doesNotMatch(req,/已由对方明确指认/,'valid hashes are insufficient if the original user selected a different event');
+ e=engine();e.importData(JSON.stringify(beforeReload));await settings();
+ req=await say('后来那次还有什么？','红木盒的事，我记得。');
+ assert.match(req,/已由对方明确指认/);
+ assert.match(req,/红色证据/);
+ assert.doesNotMatch(req,/蓝色证据/);
+ // A different historical topic closes the old reference even after casual SMS.
+ await say('还记得之前那次修海边收音机吗？','那件事我记得。');
+ req=await say('后来那次还有什么？','先说清你指的是哪次。');
+ assert.doesNotMatch(req,/已由对方明确指认|红色证据/);
+ await say(ask,'哪一回？');
+ await say('我是说红木盒那次。','红木盒那回。');
+ await say('不是红木盒那次。','好，不指那一回。');
+ req=await say('后来那次还有什么？','我不确定。');
+ assert.doesNotMatch(req,/已由对方明确指认|红色证据/);
+ req=await say('今天天气如何？','很晴朗。');
+ assert.doesNotMatch(req,/过往事件候选|已由对方明确指认/);
+ req=await say('那次红木盒后来怎么样？','我记不清后续。',other);
+ assert.doesNotMatch(req,/红色证据|已由对方明确指认/);
+ await e.request('/message-delete',{...pair,messageId:confirmed[0].id});
+ req=await say('后来那次还有什么？','这一次我不能确定。');
+ assert.doesNotMatch(req,/已由对方明确指认/);
+ req=await say('你记得 2026-11-10 那次屋顶茶会吗？','蓝风铃那回？');
+ assert.match(req,/2026-11-10/);assert.match(req,/蓝色证据/);assert.doesNotMatch(req,/红色证据/);
+ await say(ask,'你是指哪天？');
+ await say('我是说 2026-11-10 那次。','那天啊。');
+ const dated=refs().find(m=>m.recall_reference.target_id===november.id);
+ assert.ok(dated,'explicit source date confirms a unique candidate');
+ req=await say('后来那次还有什么？','我只记得蓝风铃。');
+ assert.match(req,/已由对方明确指认/);assert.match(req,/蓝色证据/);assert.doesNotMatch(req,/红色证据/);
+ // Ordinary edits are allowed; the prior pointer must not be carried by new text.
+ await e.request('/message-edit',{...pair,messageId:dated.id,text:'我并没有指认任何一回。'});
+ req=await say('后来那次还有什么？','我说不准。');
+ assert.doesNotMatch(req,/已由对方明确指认/);
+ assert.equal(requests.length,23,'one provider request per text turn, no classification call');
+ // Meeting-source candidates are independent of the legacy latest-scene handoff.
+ const meetingPack=JSON.parse(e.exportData());
+ const putMeeting=(id,days,text)=>{
+  const begin=before(days),end=new Date(Date.parse(begin)+60*60000).toISOString();
+  const raw={id:'source-'+id,profile_id:pair.profileId,character_id:pair.characterId,mode:'meeting',meeting_id:id,sender:'user',engine:'human',text,created_at:begin};
+  meetingPack.data.messages.push(raw);
+  meetingPack.data.meetings.push({id,profile_id:pair.profileId,character_id:pair.characterId,started_at:begin,ended_at:end,finished_at:end,
+   location:'旧影剧场',message_ids:[raw.id],entries:[{id:raw.id,sender:'user',text,created_at:begin}],summary:'伪摘要用语'});
+ };
+ putMeeting('movie-a',25,'胶片放映那次，我把荧光徽章带来了。');
+ putMeeting('movie-b',30,'胶片放映那次，我拿出了青铜钥匙。');
+ e=engine();e.importData(JSON.stringify(meetingPack));await settings();
+ req=await say('上次胶片放映那回你记得吗？','你想的是哪一场？');
+ assert.equal((req.match(/线下见面原文/g)||[]).length,2);
+ assert.match(req,/荧光徽章/);assert.match(req,/青铜钥匙/);assert.doesNotMatch(req,/伪摘要用语/);
+ await say('我是说青铜钥匙那次。','青铜钥匙，我记得。');
+ const sceneRef=refs().find(r=>r.recall_reference.evidence.some(x=>x.id==='source-movie-b'));
+ assert.ok(sceneRef,'the actual scene row grounds a confirmed reference');
+ await e.request('/meeting-forget',{...pair,meetingId:'movie-b'});
+ req=await say('后来那次发生什么？','我不确定。');
+ assert.doesNotMatch(req,/已由对方明确指认|青铜钥匙/);
+ assert.equal(requests.length,26);
+ console.log('ALIGN-20 grounded historical ambiguity, scoped confirmation across reload, recall/delete/privacy, no extra model calls passed.');
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -140,6 +140,7 @@ function start(){const win={};const context={window:win,localStorage,crypto:requ
  assert(meetPreview[meetPreview.length-1].role==='user' && (meetPreview[meetPreview.length-1].content.includes('【第一幕 · 候场镜头') || meetPreview[meetPreview.length-1].content.includes('【继续推进】')),'trailing message in meeting mode is always user role');
 
  await require('../../../tests/align19-first-party-presets.test.cjs')();
+ require('node:child_process').execFileSync(process.execPath,[require('node:path').join(__dirname,'../../../tests/align20-grounded-recall.test.cjs')],{stdio:'inherit',env:{...process.env,TZ:'UTC'}});
  console.log('Portable HTML data tests passed: profile role exclusion, timeline, mode, reply, reunion, persistence, backup, v0.5 4-layer memory, and ROUND-02 preset compilation');
 })().catch(e=>{console.error(e);process.exit(1)});
 

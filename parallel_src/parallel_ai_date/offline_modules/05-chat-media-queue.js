@@ -726,11 +726,11 @@
     };
     const r=relation(p.id,c.id);let txt,engine='demo',warning='',apiError=null;
     const turnWorld=worldPlan(p,c.id,simulatedAt);
-    let stage='save';
+    let stage='save',recallCandidates=null;
     try{
       save();
       stage='prompt';
-      const msgs=prompt(p,c,'chat',pending,{entry_point:'chat_flush',simulatedAt});
+      const msgs=prompt(p,c,'chat',pending,{entry_point:'chat_flush',simulatedAt,onRecallCandidates:(query,ids)=>{recallCandidates={query,ids};}});
       if(curMode==='live'){
         stage='model';
         txt=await llm(msgs,{
@@ -835,6 +835,10 @@
       event(p.id,c.id,'ai_message',c.name+' 回应 '+p.name+'：'+combinedTxt.slice(0,180),simulatedAt);
       const userRows=pending.map(mid=>db.messages.find(m=>m.id===mid)).filter(Boolean);
       if(reply){
+        if(engine==='live'&&recallCandidates){
+          const source=userRows.findLast(m=>m.sender==='user'&&m.mode==='chat'&&String(m.text).trim()===recallCandidates.query);
+          if(source&&!source.recalled&&source.engine==='human')source.recall_candidates={ids:recallCandidates.ids,version:computeContentVersion(source.text)};
+        }
         recordDialogueEpisode(p,c,userRows,{...reply,text:combinedTxt},'chat');
         syncSurveillanceFromChat(p,c,userRows,combinedTxt,simulatedAt||Date.now());
       }

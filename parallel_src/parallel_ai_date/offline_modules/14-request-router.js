@@ -1043,6 +1043,7 @@
           delete targetMsg.photo_ref;delete targetMsg.photo_kind;delete targetMsg.photo_description;
           targetMsg.text='[系统提示：对方撤回了一条消息（你没有看清具体内容）]';
           targetMsg.engine='recalled';
+          delete targetMsg.recall_reference;delete targetMsg.recall_candidates;
           targetMsg.recalled=true;pruneChatThoughts(p,c);
           if(targetMsg.mode==='meeting')pruneMeetingCheckpoints(p.id,c.id,targetMsg.meeting_id);
           invalidateTranslation(mid);
@@ -1128,6 +1129,7 @@
           if(rawTxt.length>2000)bodyErr('照片描写最多 2000 字');
           targetMsg.photo_description=rawTxt;targetMsg.text=photoDescriptionText(targetMsg.sender,rawTxt);
         }else targetMsg.text=targetMsg.sender==='ai'?(cleanChatBubbleText(rawTxt)||rawTxt):rawTxt;
+        delete targetMsg.recall_reference;delete targetMsg.recall_candidates;
         targetMsg.edited_at=stamp();pruneChatThoughts(p,c);
         invalidateTranslation(mid);
         save();
@@ -1419,7 +1421,10 @@
           if(txt.includes('[[STICKER:')&&(mode!=='chat'||!stickerById(p,parseChatSticker(txt))))bodyErr('表情包不存在或不属于当前身份');
           user=write(p.id,c.id,'user',mode,txt,'human',0,mode==='chat'?String(data.quoteMessageId||''):'');
           if(mode==='meeting')activeMeetingLocationHistory(p,c);
-          if(!user.sticker_id)detectAndApplyCorrection(p,c,user);
+          if(!user.sticker_id){
+            detectAndApplyCorrection(p,c,user);
+            if(mode==='chat'&&user.engine==='human')recordConfirmedRecall(p,c,user);
+          }
           event(p.id,c.id,'user_message','与 '+p.name+' 的'+(mode==='meeting'?'见面':'聊天')+'：'+user.text.slice(0,180));
           if(mode==='chat'){
             const queue=enqueue(p.id,c.id,user.id,user.text);

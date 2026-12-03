@@ -499,12 +499,15 @@
     ensureMeetingRecords(p,c);
     episodeList(p,c);
     const preChatContext=mode==='meeting'?selectPreMeetingChatContext(p.id,c.id,6):[];
-    const querySeed=(options.latestText||'').trim()
+    const latestPending=mode==='chat'&&pendingIds.length?workingHistory.findLast(m=>pendingIds.includes(m.id)&&m.sender==='user'&&!m.recalled&&m.engine!=='recalled'):null;
+    const querySeed=(options.latestText||latestPending?.text||'').trim()
       ||workingHistory.slice(-3).filter(m=>m.sender==='user').map(m=>String(m.text??'').trim()).join(' ')
       ||workingHistory.slice(-2).map(m=>m.sender==='user'?String(m.text??'').trim():cleanChatBubbleText(m.text)).join(' ')
       ||preChatContext.slice(-2).map(m=>m.sender==='user'?String(m.text??'').trim():cleanChatBubbleText(m.text)).join(' ');
     const activeMid=mode==='meeting'?(relation(p.id,c.id)?.active_meeting_id||''):'';
-    const recalled=retrieveRelevantMemories(p.id,c.id,querySeed,workingIds,4,1200,options.simulatedAt||0,excludeSet,activeMid);
+    const groundedRecall=mode==='chat'?groundedRecallContext(p,c,querySeed,workingIds,{...options,discardedIds:excludeSet,queryMsgId:latestPending?.id}):null;
+    if(groundedRecall?.items.length===2&&!groundedRecall.confirmed)options.onRecallCandidates?.(querySeed,groundedRecall.items.map(x=>x.item.id));
+    const recalled=groundedRecall?[]:retrieveRelevantMemories(p.id,c.id,querySeed,workingIds,4,1200,options.simulatedAt||0,excludeSet,activeMid);
     const relSummary=relationshipBaselineSummary(p.id,c.id,p.name);
     const interestsStr=(p.interests||[]).join('、')||'未填写';
     const intentStr=p.intent||'未填写';
@@ -534,9 +537,11 @@
     sys+=reconnectDirective(p.id,c.id);
     sys+=remoteContext(relation(p.id,c.id),options.simulatedAt||Date.now());
     if(!options.rerollAt)sys+=freezeFarewellDirective(p.id,c.id);
-    if(mode==='chat')sys+=recentActualMeetingContext(p,c,querySeed,options.simulatedAt||Date.now());
+    if(mode==='chat'&&!groundedRecall)sys+=recentActualMeetingContext(p,c,querySeed,options.simulatedAt||Date.now());
     sys+='\n【共同经历事实优先级】当前真实互动/实际现场原文 > 带时间戳的角色位置陈述 > 已确认但未发生的约定 > 监控/日程推演。任何预定见面、吃饭、回家、接送，未经现场原文证实均不得用过去时说成双方曾一起做过；不得为对方杜撰对白或自称记得没有证据的共同经历。模型摘要是线索而非证言。';
-    if(recalled.length){
+    if(groundedRecall){
+      sys+='\n\n【第三层 · 按需检索命中的过往记忆 (Retrieved Episodic Memories)】\n'+formatGroundedRecall(groundedRecall);
+    }else if(recalled.length){
       sys+=`\n\n【第三层 · 按需检索命中的过往记忆 (Retrieved Episodic Memories)】\n`+recalled.map(formatEpisodicEntry).join('\n');
     }else{
       sys+=`\n\n【第三层 · 按需检索命中的过往记忆 (Retrieved Episodic Memories)】\n`+(mode==='meeting'?'（当前话题未触发额外远期档案，仅依靠下方今日活跃上下文连贯交流）':'（无额外远期档案命中，请直接聚焦下方当前聊天。）');

@@ -1495,11 +1495,11 @@
     };
     const r=relation(p.id,c.id);let txt,engine='demo',warning='',apiError=null;
     const turnWorld=worldPlan(p,c.id,simulatedAt);
-    let stage='save';
+    let stage='save',recallCandidates=null;
     try{
       save();
       stage='prompt';
-      const msgs=prompt(p,c,'chat',pending,{entry_point:'chat_flush',simulatedAt});
+      const msgs=prompt(p,c,'chat',pending,{entry_point:'chat_flush',simulatedAt,onRecallCandidates:(query,ids)=>{recallCandidates={query,ids};}});
       if(curMode==='live'){
         stage='model';
         txt=await llm(msgs,{
@@ -1604,6 +1604,10 @@
       event(p.id,c.id,'ai_message',c.name+' 回应 '+p.name+'：'+combinedTxt.slice(0,180),simulatedAt);
       const userRows=pending.map(mid=>db.messages.find(m=>m.id===mid)).filter(Boolean);
       if(reply){
+        if(engine==='live'&&recallCandidates){
+          const source=userRows.findLast(m=>m.sender==='user'&&m.mode==='chat'&&String(m.text).trim()===recallCandidates.query);
+          if(source&&!source.recalled&&source.engine==='human')source.recall_candidates={ids:recallCandidates.ids,version:computeContentVersion(source.text)};
+        }
         recordDialogueEpisode(p,c,userRows,{...reply,text:combinedTxt},'chat');
         syncSurveillanceFromChat(p,c,userRows,combinedTxt,simulatedAt||Date.now());
       }
@@ -3896,6 +3900,189 @@
     const status=running?'正在归档':db.connection.archive_enabled===false?'自动归档已关闭':problem?problem:x.job?.status==='failed'?'上次失败：'+x.job.error+'；系统将自动重试':'等待后台自动归档';
     return {id:'pending:'+x.source_key,owner_id:x.owner_id,profile_id:x.profile_id,source_type:'episode-pending',source_key:x.source_key,signature:x.signature,summary:x.previous?'原文已变更，等待自动重新归档':'情节已结束，等待语义归档',tags:[],raw_msg_ids:x.raw_msg_ids,started_at:x.started_at,event_at:x.event_at,created_at:x.event_at,archive_status:status,archive_state:running?'running':x.job?.status||'pending',archive_retry_at:retryAt>Date.now()?new Date(retryAt).toISOString():'',episode:{startedAt:x.started_at,endedAt:x.event_at}};
   };
+  // ALIGN-20: a reference selects an existing episode; it is not a new fact.
+  const historicalCue=/(?:记得|想起|上次|上回|之前|以前|曾经|那[次天晚回]|当时|back then|that time|that day|the time we|remember when|last time|last (?:week|month|year))/i;
+  const referenceCue=/(?:那[次天晚回]|当时|that time|that day|back then|that one)/i;
+  const recallIsSquare=text=>/(?:广场|朋友圈|动态|发帖|帖子|点赞|评论|social feed|social post|\bposts?\b|\bcomments?\b|\blikes?\b)/i.test(String(text||''));
+  const recallStyles={meeting_summary:'线下见面原文',dialogue:'对话原文', 'episode-summary':'已归档情节的原文','daily-summary':'当日情节的原文'};
+  const recallTerms=value=>{
+    const cleaned=String(value||'').replace(/(?:还记得|你记得|我记得|记得|想起来?|我是说|我指的是|我说的是|我说的|我指的|说的是|那[次天晚回]|上[次回]|之前|以前|后来|当时|曾经|事情|那件事|怎么样|怎么了|还有什么|是什么|发生了什么|怎么样了)/g,' ')
+      .replace(/(?:remember when|do you remember|i (?:mean|meant)|the (?:one|time|day) (?:when|with|we)|that (?:time|day|one)|last time|back then|before|afterwards|what happened|anything else)/gi,' ');
+    return extractQueryTerms(cleaned).filter(t=>!/^(?:这次|记不|什么|昨晚|的事|的时|好的|对的|就是|对啊|please|yeah|yes|you|the|that|and|when|which|was|did|what|then|with|about|from|how|more|one|two|first|second|last|time|day|recall|remember|meant|mean|happened|anything|else|\d+)$/.test(t));
+  };
+  const recallRow=(m,pid,cid,at,skip)=>m?.profile_id===pid&&m.character_id===cid&&
+    ['chat','meeting'].includes(m.mode)&&['user','ai'].includes(m.sender)&&!m.recalled&&m.engine!=='recalled'&&
+    m.engine!=='demo'&&m.engine!=='error'&&!isChatArtifact(m)&&!isLegacyErrorArtifact(m)&&!m.photo_ref&&
+    !skip?.has(m.id)&&Number.isFinite(Date.parse(m.created_at))&&Date.parse(m.created_at)<=at&&
+    String(m.text||'').trim()&&!/(?:心里|心想|内心独白|默念|梦见)/.test(String(m.text))&&
+    !(m.sender==='ai'&&/[?？]|我猜|猜测|是不是|难道|也许|或许|不确定|不记得|可能|没有发生|并非|\b(?:guess|maybe|perhaps|not sure|might|did not|never)\b/i.test(String(m.text)));
+  const recallDateSelectors=text=>Array.from(String(text||'').matchAll(/(?<!\d)(?:(\d{4})[-/.年]\s*)?(\d{1,2})[-/.月]\s*(\d{1,2})(?:[日号])?(?!\d)/g),m=>
+    [m[1]||'',m[2].padStart(2,'0'),m[3].padStart(2,'0')]);
+  const recallHasDate=(candidate,dates)=>dates.some(([year,month,day])=>candidate.date.split(' ')[0].endsWith((year?year+'-':'')+month+'-'+day));
+  function recallCorpus(pid,cid,at,skip=null){
+    const scoped=messagesOf(pid,cid);
+    const primary=new Map(scoped.filter(m=>!m.recalled&&m.engine!=='recalled'&&Date.parse(m.created_at)<=at).map(m=>[m.id,m]));
+    const owned=new Map(scoped.filter(m=>recallRow(m,pid,cid,at,skip)).map(m=>[m.id,m]));
+    const candidates=[];
+    for(const item of db.episodicMemories){
+      if(item.owner_id!==cid||item.profile_id!==pid||!Object.hasOwn(recallStyles,item.source_type)||
+        item.archive_stale||item.disputed||item.isolated_error||!Number.isFinite(Date.parse(item.event_at))||Date.parse(item.event_at)>at)continue;
+      const ids=item.raw_msg_ids||[];
+      if(!ids.length||ids.some(id=>skip?.has(id)))continue;
+      const rows=ids.map(id=>owned.get(id)).filter(Boolean);
+      // A remembered event requires actual text and participation from this Profile.
+      if(!rows.some(m=>m.sender==='user'))continue;
+      if(ids.some(id=>!primary.has(id)))continue;
+      let meeting=null;
+      if(item.source_type==='meeting_summary'){
+        meeting=db.meetings.find(m=>m.id===item.meeting_id&&m.profile_id===pid&&m.character_id===cid&&m.finished_at&&Date.parse(m.finished_at)<=at);
+        if(!meeting||!rows.some(m=>m.meeting_id===meeting.id&&m.mode==='meeting'&&m.sender==='user'))continue;
+      }
+      const dateAt=meeting?.started_at||item.started_at||rows[0].created_at;
+      if(!Number.isFinite(Date.parse(dateAt))||Date.parse(dateAt)>at)continue;
+      const local=new Date(dateAt),date=localDateStr(local)+' '+String(local.getHours()).padStart(2,'0')+':'+String(local.getMinutes()).padStart(2,'0');
+      candidates.push({item,date,rows,key:meeting?'meeting:'+meeting.id:item.source_key,ids:new Set(ids)});
+    }
+    return candidates;
+  }
+  function rankedRecall(corpus,text,workingIds=new Set()){
+    const terms=recallTerms(text),dates=recallDateSelectors(text);
+    if(!terms.length&&!dates.length)return [];
+    const rank=candidate=>{
+      const matches=candidate.rows.filter(m=>!workingIds.has(m.id)).map(row=>{
+        const text=String(row.text).toLocaleLowerCase();
+        return {row,hits:terms.filter(t=>text.includes(t))};
+      });
+      const hitSet=new Set(matches.flatMap(m=>m.hits));
+      const concrete=hitSet.size>=2||[...hitSet].some(t=>t.length>=3)||(terms.length===1&&hitSet.size===1);
+      if(!matches.length||(!concrete&&!dates.length)||(dates.length&&!recallHasDate(candidate,dates)))return null;
+      // Give a direct match in primary evidence priority over age and previous model summary.
+      const score=[...hitSet].reduce((n,t)=>n+Math.min(t.length,8),0)+(dates.length?20:0);
+      const evidence=matches.filter(m=>m.hits.length||dates.length).sort((a,b)=>b.hits.length-a.hits.length||Number(b.row.sender==='user')-Number(a.row.sender==='user')).slice(0,2).map(x=>x.row);
+      return {...candidate,evidence,score};
+    };
+    const ranked=corpus.map(rank).filter(Boolean).sort((a,b)=>b.score-a.score||
+      Number(a.item.source_type==='dialogue')-Number(b.item.source_type==='dialogue')||b.date.localeCompare(a.date));
+    const top=[];
+    for(const item of ranked){
+      if(top.length>=2||item.score<Math.max(2,ranked[0].score*0.64))break;
+      if(top.some(x=>x.key&&x.key===item.key||[...item.ids].some(id=>x.ids.has(id))||
+        (x.date===item.date&&x.evidence.map(r=>r.text).join('|')===item.evidence.map(r=>r.text).join('|'))))continue;
+      top.push(item);
+    }
+    return top;
+  }
+  const recallDenial=/(?:不是|并非|不对|记错|搞错|\b(?:not|never|wrong)\b)/i;
+  const explicitRecallChoice=text=>{
+    const t=String(text||'').trim();
+    if(/[?？]|不是|并非|不对|不记得|搞错|记错|还是|或者|也许|可能|好像|大概|难道|如果|\b(?:not|never|maybe|might|or|guess|if)\b/i.test(t))return false;
+    return /^(?:对[，,，\s]+|嗯[，,，\s]+)?(?:我是?说(?:的(?:是)?)?|我指的?是|我说的那|指的是|说的是|就是|是(?:在)?(?=.{1,55}(?:那[次天晚回]|那一[次天晚回]|\d[月./-])))|^(?:yes[,\s]+)?(?:i (?:mean|meant)|the (?:one|time|day) (?:with|when|at|on))\b/i.test(t);
+  };
+  const recallEvidenceRef=row=>({id:row.id,version:computeContentVersion(row.text)});
+  const validRecallCandidates=m=>m?.sender==='user'&&!m.recalled&&m.engine==='human'&&
+    Array.isArray(m.recall_candidates?.ids)&&m.recall_candidates.ids.length===2&&m.recall_candidates.version===computeContentVersion(m.text);
+  function matchExplicitRecall(candidates,text){
+    if(candidates.length!==2||!explicitRecallChoice(text))return null;
+    const dates=recallDateSelectors(text),terms=recallTerms(text);
+    const mentions=(candidate,t)=>candidate.rows.some(m=>m.sender==='user'&&String(m.text).toLocaleLowerCase().includes(t));
+    // Only player-authored details (or an exact source date) can identify the event.
+    // An actor's proposed explanation or guess is never a selecting cue.
+    const ranked=candidates.map(candidate=>{
+      if(dates.length&&!recallHasDate(candidate,dates))return {candidate,score:-1};
+      const matching=terms.filter(t=>mentions(candidate,t));
+      return {candidate,score:matching.reduce((n,t)=>n+t.length,0),
+        unique:matching.filter(t=>!candidates.some(other=>other!==candidate&&mentions(other,t)))};
+    }).sort((a,b)=>b.score-a.score);
+    const [first,second]=ranked;
+    if(first.score<0||(!dates.length&&(!first.unique.length||first.score<3||first.score<=second.score))||
+       (dates.length&&second.score>=0&&(!first.unique.length||first.score<=second.score)))return null;
+    const detailed=first.candidate.rows.find(m=>m.sender==='user'&&first.unique.some(t=>String(m.text).toLocaleLowerCase().includes(t)));
+    const firstEvidence=detailed||first.candidate.evidence.find(m=>m.sender==='user')||first.candidate.rows.find(m=>m.sender==='user');
+    return {...first.candidate,evidence:[...new Set([firstEvidence,...first.candidate.evidence])].filter(Boolean).slice(0,2)};
+  }
+  function selectedRecallSource(corpus,origin,confirmation){
+    if(!validRecallCandidates(origin))return null;
+    const pivot=Date.parse(origin.created_at),time=Date.parse(confirmation.created_at);
+    if(!Number.isFinite(pivot)||!Number.isFinite(time)||time<pivot||time-pivot>24*3600000)return null;
+    const allowed=new Set(origin.recall_candidates.ids);
+    return matchExplicitRecall(rankedRecall(corpus.filter(row=>allowed.has(row.item.id)&&Date.parse(row.item.event_at)<=pivot),origin.text),confirmation.text);
+  }
+  function recordConfirmedRecall(p,c,user){
+    const text=String(user?.text||'');
+    if(!explicitRecallChoice(text))return;
+    const before=messagesOf(p.id,c.id).filter(m=>m.id!==user.id&&m.mode==='chat'&&!m.recalled&&m.engine!=='recalled'&&!isChatArtifact(m)).slice(-8);
+    const prior=before.slice().reverse().find(validRecallCandidates);
+    if(!prior||!before.slice(before.indexOf(prior)+1).some(m=>m.sender==='ai'&&m.engine==='live'))return;
+    if(before.slice(before.indexOf(prior)+1).some(m=>m.sender==='user'&&historicalCue.test(m.text||'')&&recallDenial.test(m.text)))return;
+    const candidate=selectedRecallSource(recallCorpus(p.id,c.id,Date.parse(prior.created_at)),prior,user);
+    if(!candidate)return;
+    // Existing user message owns this bounded reference, not a new memory entry.
+    user.recall_reference={target_id:candidate.item.id,version:computeContentVersion(text),origin:recallEvidenceRef(prior),
+      evidence:candidate.evidence.map(recallEvidenceRef)};
+  }
+  function groundedRecallContext(p,c,query,workingIds,options={}){
+    const text=String(query||''),at=options.simulatedAt||Date.now();
+    if(options.rerollAt||recallIsSquare(text))return null;
+    const bareAgreement=/^(?:(?:嗯|啊|哦|对|是|好|okay|ok|yes|yeah)[\s，,。.!！]*)+$/i.test(text.trim());
+    if(bareAgreement&&messagesOf(p.id,c.id).slice(-4).some(m=>m.recall_candidates?.version===computeContentVersion(m.text)&&!m.recalled&&m.engine!=='recalled'))
+      return {items:[],unconfirmed:true};
+    if(!historicalCue.test(text)&&!explicitRecallChoice(text))return null;
+    if(referenceCue.test(text)&&recallDenial.test(text))return {items:[],unconfirmed:true};
+    const corpus=recallCorpus(p.id,c.id,at,options.discardedIds);
+    const terms=recallTerms(text),dates=recallDateSelectors(text);
+    let lostReference=false;
+    if(referenceCue.test(text)||explicitRecallChoice(text)){
+      const scoped=messagesOf(p.id,c.id);
+      const owned=new Map(scoped.filter(m=>recallRow(m,p.id,c.id,at,options.discardedIds)).map(m=>[m.id,m]));
+      const human=[...owned.values()].filter(m=>m.sender==='user'&&m.mode==='chat').slice(-100);
+      const currentId=options.queryMsgId||'';
+      const overlaps=(candidate,v)=>recallTerms(v).some(t=>candidate.rows.some(m=>String(m.text).toLocaleLowerCase().includes(t)));
+      for(let i=human.length-1;i>=0;i--){
+        const source=human[i],ref=source.recall_reference;
+        if(!ref||ref.version!==computeContentVersion(source.text)||!explicitRecallChoice(source.text)||
+           !Array.isArray(ref.evidence)||ref.evidence.length<1||ref.evidence.length>2)continue;
+        const origin=owned.get(ref.origin?.id);
+        if(!origin||ref.origin.version!==computeContentVersion(origin.text))continue;
+        const candidate=selectedRecallSource(corpus,origin,source);
+        if(!candidate||candidate.item.id!==ref.target_id)continue;
+        const rows=ref.evidence.map(x=>x&&candidate.ids.has(x.id)?owned.get(x.id):null);
+        if(!rows.every((row,i)=>row&&computeContentVersion(row.text)===ref.evidence[i].version&&candidate.evidence.some(x=>x.id===row.id)))continue;
+        if(dates.length&&!recallHasDate(candidate,dates))continue;
+        if(terms.length&&!overlaps(candidate,text))continue;
+        const intervening=human.slice(i+1).filter(m=>m.id!==currentId);
+        if(intervening.some(m=>{
+          const wording=m.text;
+          if(recallDenial.test(wording)&&(historicalCue.test(wording)||/指认|哪一回|which one/i.test(wording)))return true;
+          if(validRecallCandidates(m)&&!m.recall_candidates.ids.includes(candidate.item.id))return true;
+          if(historicalCue.test(wording)&&recallTerms(wording).length){
+            const specified=recallDateSelectors(wording);
+            return specified.length?!recallHasDate(candidate,specified):!overlaps(candidate,wording);
+          }
+          return false;
+        })){lostReference=true;continue;}
+        return {confirmed:true,items:[{...candidate,evidence:rows}]};
+      }
+    }
+    const items=rankedRecall(corpus,text,workingIds);
+    if(items.length){
+      const last=messagesOf(p.id,c.id).filter(m=>m.mode==='chat'&&!m.recalled&&m.engine!=='recalled').slice(-4);
+      const earlier=last.slice().reverse().find(m=>m.sender==='user'&&m.recall_candidates?.version===computeContentVersion(m.text)&&
+        m.recall_candidates.ids?.every?.(id=>items.some(item=>item.item.id===id)));
+      const following=earlier&&last.slice(last.indexOf(earlier)+1).find(m=>m.sender==='ai'&&m.engine==='live'&&/[?？]/.test(m.text));
+      // Avoid repeatedly questioning the player when the last answer already asked about the same topic.
+      const alreadyAsked=Boolean(following&&recallTerms(earlier.text).some(t=>terms.includes(t)));
+      return {confirmed:false,items,alreadyAsked};
+    }
+    return lostReference?{items:[],unconfirmed:true}:null;
+  }
+  function formatGroundedRecall(context){
+    if(context.unconfirmed)return '【过往指代尚未确认】不要把单纯附和或否认当作明确选择。按原本语气接续，不强行定为某次，也不重复刚问过的问题。';
+    const lines=context.items.map(x=>'- '+x.date+' ['+recallStyles[x.item.source_type]+'] '+x.evidence.map(m=>
+      (m.sender==='user'?'对方：':'你：')+String(m.text).replace(/\s+/g,' ').trim().slice(0,120)).join(' | '));
+    return (context.confirmed?'【过往事件候选 · 已由对方明确指认】':'【过往事件候选 · 从现有原文匹配】')+'\n'+lines.join('\n')+
+      '\n以上是按来源分开的原文片段：日期是存档时间；原文里的计划、转述或猜测并不证明实际发生。不要凭摘要、候选次序或新推测补写事实。'+
+      (context.confirmed?'按明确指认继续，但并非对方确认了所有推测。':context.items.length===1?'按相关程度自然接续；不确定的部分留空。':context.alreadyAsked?'如果你刚问过如何区分，不要机械地再问；不明确就保持未确定。':'若两个事件都可能吻合，不要混为一次。按角色个性决定自然地说到两段、简短问一次，或在足够有根据时直接接话；不要求每次追问，也不要罗列档案。');
+  }
   const retrieveRelevantMemories=(pid,cid,queryText='',excludeMsgIds=new Set(),limit=4,maxChars=1200,asOf=0,discardedIds=null,activeMeetingId='')=>{
     const generatedTypes=new Set(['meeting_summary','episode-summary','daily-summary']);
     const sourceEvidenceValid=item=>{
@@ -3928,7 +4115,8 @@
     }
     const qTerms=new Set(extractQueryTerms(queryText));
     const asksPast=['昨天','上次','之前','以前','记得','那天','第一次','上次见','聊过','说过','晒太阳','去过'].some(w=>String(queryText).includes(w));
-    const asksSquare=/(?:广场|朋友圈|动态|发帖|帖子|点赞|评论|social feed|social post|\bposts?\b|\bcomments?\b|\blikes?\b)/i.test(String(queryText));
+    const explicitHistoricalTopic=historicalCue.test(queryText)&&recallTerms(queryText).length>0;
+    const asksSquare=recallIsSquare(queryText);
     const scored=[];
     for(const item of allItems){
       if(blockedMemoryIds.has(item.id)||blockedMemoryIds.has(item.clarifies_id))continue;
@@ -3947,6 +4135,7 @@
       else score=overlapScore+item.importance*1.1+(item.unresolved?2.5:0);
       // Explicit social questions may recall older owned square memories even when the wording differs.
       if(item.source_type==='square'&&asksSquare)score+=8;
+      if(overlapScore===0&&explicitHistoricalTopic&&!(item.source_type==='square'&&asksSquare))continue;
       if(overlapScore===0&&item.source_type!=='correction'&&!item.unresolved&&!(item.source_type==='square'&&asksSquare)&&!(asksPast&&['daily-summary','episode-summary','milestone','meeting_summary'].includes(item.source_type)))continue;
       scored.push({score,overlapScore,item});
     }
@@ -4762,12 +4951,15 @@
     ensureMeetingRecords(p,c);
     episodeList(p,c);
     const preChatContext=mode==='meeting'?selectPreMeetingChatContext(p.id,c.id,6):[];
-    const querySeed=(options.latestText||'').trim()
+    const latestPending=mode==='chat'&&pendingIds.length?workingHistory.findLast(m=>pendingIds.includes(m.id)&&m.sender==='user'&&!m.recalled&&m.engine!=='recalled'):null;
+    const querySeed=(options.latestText||latestPending?.text||'').trim()
       ||workingHistory.slice(-3).filter(m=>m.sender==='user').map(m=>String(m.text??'').trim()).join(' ')
       ||workingHistory.slice(-2).map(m=>m.sender==='user'?String(m.text??'').trim():cleanChatBubbleText(m.text)).join(' ')
       ||preChatContext.slice(-2).map(m=>m.sender==='user'?String(m.text??'').trim():cleanChatBubbleText(m.text)).join(' ');
     const activeMid=mode==='meeting'?(relation(p.id,c.id)?.active_meeting_id||''):'';
-    const recalled=retrieveRelevantMemories(p.id,c.id,querySeed,workingIds,4,1200,options.simulatedAt||0,excludeSet,activeMid);
+    const groundedRecall=mode==='chat'?groundedRecallContext(p,c,querySeed,workingIds,{...options,discardedIds:excludeSet,queryMsgId:latestPending?.id}):null;
+    if(groundedRecall?.items.length===2&&!groundedRecall.confirmed)options.onRecallCandidates?.(querySeed,groundedRecall.items.map(x=>x.item.id));
+    const recalled=groundedRecall?[]:retrieveRelevantMemories(p.id,c.id,querySeed,workingIds,4,1200,options.simulatedAt||0,excludeSet,activeMid);
     const relSummary=relationshipBaselineSummary(p.id,c.id,p.name);
     const interestsStr=(p.interests||[]).join('、')||'未填写';
     const intentStr=p.intent||'未填写';
@@ -4797,9 +4989,11 @@
     sys+=reconnectDirective(p.id,c.id);
     sys+=remoteContext(relation(p.id,c.id),options.simulatedAt||Date.now());
     if(!options.rerollAt)sys+=freezeFarewellDirective(p.id,c.id);
-    if(mode==='chat')sys+=recentActualMeetingContext(p,c,querySeed,options.simulatedAt||Date.now());
+    if(mode==='chat'&&!groundedRecall)sys+=recentActualMeetingContext(p,c,querySeed,options.simulatedAt||Date.now());
     sys+='\n【共同经历事实优先级】当前真实互动/实际现场原文 > 带时间戳的角色位置陈述 > 已确认但未发生的约定 > 监控/日程推演。任何预定见面、吃饭、回家、接送，未经现场原文证实均不得用过去时说成双方曾一起做过；不得为对方杜撰对白或自称记得没有证据的共同经历。模型摘要是线索而非证言。';
-    if(recalled.length){
+    if(groundedRecall){
+      sys+='\n\n【第三层 · 按需检索命中的过往记忆 (Retrieved Episodic Memories)】\n'+formatGroundedRecall(groundedRecall);
+    }else if(recalled.length){
       sys+=`\n\n【第三层 · 按需检索命中的过往记忆 (Retrieved Episodic Memories)】\n`+recalled.map(formatEpisodicEntry).join('\n');
     }else{
       sys+=`\n\n【第三层 · 按需检索命中的过往记忆 (Retrieved Episodic Memories)】\n`+(mode==='meeting'?'（当前话题未触发额外远期档案，仅依靠下方今日活跃上下文连贯交流）':'（无额外远期档案命中，请直接聚焦下方当前聊天。）');
@@ -7265,6 +7459,7 @@
           delete targetMsg.photo_ref;delete targetMsg.photo_kind;delete targetMsg.photo_description;
           targetMsg.text='[系统提示：对方撤回了一条消息（你没有看清具体内容）]';
           targetMsg.engine='recalled';
+          delete targetMsg.recall_reference;delete targetMsg.recall_candidates;
           targetMsg.recalled=true;pruneChatThoughts(p,c);
           if(targetMsg.mode==='meeting')pruneMeetingCheckpoints(p.id,c.id,targetMsg.meeting_id);
           invalidateTranslation(mid);
@@ -7350,6 +7545,7 @@
           if(rawTxt.length>2000)bodyErr('照片描写最多 2000 字');
           targetMsg.photo_description=rawTxt;targetMsg.text=photoDescriptionText(targetMsg.sender,rawTxt);
         }else targetMsg.text=targetMsg.sender==='ai'?(cleanChatBubbleText(rawTxt)||rawTxt):rawTxt;
+        delete targetMsg.recall_reference;delete targetMsg.recall_candidates;
         targetMsg.edited_at=stamp();pruneChatThoughts(p,c);
         invalidateTranslation(mid);
         save();
@@ -7641,7 +7837,10 @@
           if(txt.includes('[[STICKER:')&&(mode!=='chat'||!stickerById(p,parseChatSticker(txt))))bodyErr('表情包不存在或不属于当前身份');
           user=write(p.id,c.id,'user',mode,txt,'human',0,mode==='chat'?String(data.quoteMessageId||''):'');
           if(mode==='meeting')activeMeetingLocationHistory(p,c);
-          if(!user.sticker_id)detectAndApplyCorrection(p,c,user);
+          if(!user.sticker_id){
+            detectAndApplyCorrection(p,c,user);
+            if(mode==='chat'&&user.engine==='human')recordConfirmedRecall(p,c,user);
+          }
           event(p.id,c.id,'user_message','与 '+p.name+' 的'+(mode==='meeting'?'见面':'聊天')+'：'+user.text.slice(0,180));
           if(mode==='chat'){
             const queue=enqueue(p.id,c.id,user.id,user.text);
