@@ -57,6 +57,7 @@ jobs:
           node tests/chat-photos.test.cjs
           node tests/voice-call.test.cjs
           node tests/chat-stickers.test.cjs
+          node tests/avatar-appearance.test.cjs
           node tests/world-anomalies.test.cjs
           node tests/role-remote.test.cjs
           node tests/role-remote-engine.test.cjs

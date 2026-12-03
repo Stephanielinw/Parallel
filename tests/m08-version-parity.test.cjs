@@ -42,7 +42,7 @@ const browserRoutes=new Set([...read('parallel_src/parallel_ai_date/offline_modu
 const pythonRoutes=new Set([...read('parallel_src/parallel_ai_date/server.py').matchAll(routeRegexPY)].map(x=>x[1]));
 // M13: intentional browser/portable-only capability, like photo storage and episode archive.
 // The shared UI must explicitly gate the legacy Python shell; this is not a parity bypass.
-const browserOnly=['character-freeze','character-freeze-tick','character-remote','character-remote-tick','chat-photo-read','chat-photos','diary-mode','diary-tick','discover-progress','discover-session','episode-archive-tick','square','square-action','square-home','square-photo-read','square-read','sticker-pack','stickers','surveillance-life-tick','voice-call-end','voice-call-speak','voice-call-start','world-anomalies','world-anomaly'];
+const browserOnly=['character-freeze','character-freeze-tick','character-remote','character-remote-tick','chat-photo-read','chat-photos','diary-mode','diary-tick','discover-progress','discover-session','episode-archive-tick','role-avatar-look','square','square-action','square-home','square-photo-read','square-read','sticker-pack','stickers','surveillance-life-tick','voice-call-end','voice-call-speak','voice-call-start','world-anomalies','world-anomaly'];
 assert.deepEqual([...browserRoutes].filter(x=>!pythonRoutes.has(x)).sort(),browserOnly,'unexpected browser-only route: investigate feature drift');
 assert.deepEqual([...pythonRoutes].filter(x=>!browserRoutes.has(x)).sort(),[],'unexpected Python-only route: investigate fork');
 assert(staticApp.includes("if(!globalThis.ParallelOffline)return toast('当前版本暂不支持模拟电话，请使用网页版')"),'Legacy Python must not call browser-only voice call routes');
@@ -59,6 +59,7 @@ const py=read('parallel_src/parallel_ai_date/server.py');
 assert(py.includes('def save_meeting_summary_request('),'Python must support no-LLM manual recap saves');
 assert(py.includes('summary_edited_at'),'Python must protect manual text from automatic refresh/rebuild');
 assert(py.includes("if route=='/api/meeting-summary-save':"),'Python HTTP write route must exist');
+assert(staticApp.includes('if(!globalThis.ParallelOffline||!isCurrentPair(pair.pid,pair.cid))return;'),'Legacy Python must not call browser-only avatar routes');
 const workflow=read('.github/workflows/pages.yml');
 assert(workflow.includes('node tests/m08-version-parity.test.cjs'),'M08 parity test must gate pull requests and Pages deployment');
 const pkg=JSON.parse(read('package.json'));

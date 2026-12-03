@@ -1708,10 +1708,17 @@
     }
     return runQueueBatch(jobs,p.id,activeCid,null,1);
   }
+  const safeAvatarFrame=value=>{
+    if(!value||typeof value!=='object'||!/^preset_frame_\d{3}$/.test(value.id||'')||!(Number(value.id.slice(-3))>=1&&Number(value.id.slice(-3))<=363))return null;
+    const {id,scale=1.21,x=0,y=0}=value;
+    if(![scale,x,y].every(v=>typeof v==='number'&&Number.isFinite(v))||scale<.5||scale>3||Math.abs(x)>80||Math.abs(y)>80)return null;
+    return {id,scale,x,y};
+  };
+  const safeRoleAvatar=value=>typeof value==='string'&&value.length<=300000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)?value:null;
   const char=(c,pid='')=>{
     const rel=pid?relation(pid,c.id):null;
     const nick=String(rel?.nickname||'').trim();
-    return {...c,frozen:characterFrozen(pid,c.id),frozen_at:rel?.frozen_at||'',freeze_schedule:rel?.freeze_schedule||null,remote_only:remoteOnly(rel),remote_schedule:rel?.remote_schedule||null,remote_status:rel?.remote?.events?.at(-1)?.status||'',nickname:nick,display_name:nick||c.name,portrait:db.portraits[c.id]||null,bio:db.bios[c.id]||c.bio,tags:(Array.isArray(db.bioTags?.[c.id])&&db.bioTags[c.id].length)?db.bioTags[c.id]:c.tags};
+    return {...c,frozen:characterFrozen(pid,c.id),frozen_at:rel?.frozen_at||'',freeze_schedule:rel?.freeze_schedule||null,remote_only:remoteOnly(rel),remote_schedule:rel?.remote_schedule||null,remote_status:rel?.remote?.events?.at(-1)?.status||'',nickname:nick,display_name:nick||c.name,custom_avatar:safeRoleAvatar(rel?.custom_avatar),avatar_frame:safeAvatarFrame(rel?.avatar_frame),portrait:db.portraits[c.id]||null,bio:db.bios[c.id]||c.bio,tags:(Array.isArray(db.bioTags?.[c.id])&&db.bioTags[c.id].length)?db.bioTags[c.id]:c.tags};
   };
   const STOPWORDS=new Set(['今天','昨天','明天','我们','你们','他们','什么','怎么','可以','觉得','知道','没有','就是','一个','还是','因为','所以','如果','已经','现在','这样','那样','哈哈','呵呵','嗯嗯','好的','好吧','不是','不要','不会','不能','自己','这里','那里','时候','地方','东西','事情','问题','真的','其实','或者','而且','然后','不过','但是','只是','虽然','一下','一点','一些','一直','一起','起来','出来','过来','进去','回去','看着','听着','说着','想着','请问','谢谢','你好','再见','晚安','早安','手机','消息','短信','见面','回应','陈述','对话','文字','对方','角色']);
   const extractQueryTerms=text=>{
@@ -6941,7 +6948,11 @@
         const profile={id:existing?.id||uid(),name,age,gender:['male','female','nonbinary','other'].includes(data.gender)?data.gender:'other',interested_in:(data.interested_in||['all']).filter(x=>['all','male','female','nonbinary','other'].includes(x)),min_age:Math.max(18,Number(data.min_age)||18),max_age:Math.min(120,Number(data.max_age)||60),intent:String(data.intent||''),bio:String(data.bio||'').slice(0,500),interests:(data.interests||[]).slice(0,12),sources:[...new Map((data.sources||[]).filter(x=>typeof x==='string').map(x=>x.trim().replace(/\s+/g,' ').slice(0,80)).filter(Boolean).map(x=>[x.toLocaleLowerCase(),x])).values()].slice(0,20),avatar:String(data.avatar||''),role_character_id:role,canon_identity:canonIdentity,role_source:canonText(data.role_source,160),role_hint:String(data.role_hint||'').slice(0,300),created_at:existing?.created_at||stamp()};
         if(profile.max_age<profile.min_age)profile.max_age=profile.min_age;
         if(profile.avatar&&(!profile.avatar.startsWith('data:image/')||profile.avatar.length>2000000))bodyErr('头像需是小于约 1.5MB 的图片');
-        if(existing)Object.assign(existing,profile);else db.profiles.push(profile);save();return {profile};
+        if(Object.hasOwn(data,'avatar_frame')){
+          profile.avatar_frame=safeAvatarFrame(data.avatar_frame);
+          if(data.avatar_frame!=null&&!profile.avatar_frame)bodyErr('头像框选项无效');
+        }
+        if(existing)Object.assign(existing,profile);else db.profiles.push(profile);save();return {profile:existing||profile};
       }
       case '/discover-session':{
         const p=getP(data.profileId||params.get('profileId'));
@@ -7322,6 +7333,25 @@
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
         return buildDiaryPayload(p,c,reqDate);
+      }
+      case '/role-avatar-look':{
+        const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
+        const patch={};
+        if(Object.hasOwn(data,'avatar')){
+          patch.custom_avatar=data.avatar==null?null:safeRoleAvatar(data.avatar);
+          if(data.avatar!=null&&!patch.custom_avatar)bodyErr('角色头像无效或太大');
+        }
+        if(Object.hasOwn(data,'frame')){
+          patch.avatar_frame=safeAvatarFrame(data.frame);
+          if(data.frame!=null&&!patch.avatar_frame)bodyErr('头像框选项无效');
+        }
+        const keys=Object.keys(patch),before=keys.map(key=>[key,Object.getOwnPropertyDescriptor(r,key)]);
+        Object.assign(r,patch);
+        try{save();await mainFlush();}catch(error){
+          for(const [key,d] of before){if(d)Object.defineProperty(r,key,d);else delete r[key];}
+          throw error;
+        }
+        return {character:char(c,p.id)};
       }
       case '/nickname':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
