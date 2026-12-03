@@ -13,11 +13,28 @@ assert.equal(select([...rows,...burst],'chat',burst.map(x=>x.id)).filter(x=>x.id
 const long=[{id:'a',sender:'user',text:'x'.repeat(15000)},{id:'b',sender:'ai',text:'x'.repeat(15000)},{id:'c',sender:'user',text:'new'}];assert.deepEqual(select(long,'chat').map(x=>x.id),['c']);
 const code=a.slice(a.indexOf('let trackedChatBody='),a.indexOf('function renderMessages(){'));
 let callback;
-const harness=new Function('ResizeObserver','requestAnimationFrame',code+'\nreturn {bindChatScroll,restoreChatScroll,scheduleChatScroll,nearChatBottom}')(
- class{constructor(fn){callback=fn}observe(){}disconnect(){}},fn=>fn());
-const body={scrollHeight:1000,clientHeight:500,scrollTop:500,isConnected:true,addEventListener(k,fn){this.onScroll=fn},querySelectorAll(){return []},getBoundingClientRect(){return {top:0}}};
+const state={activeId:'p',threadId:'c',chatMode:'chat',tab:'messages'};
+const typingPair=(p,c)=>JSON.stringify([p,c]);
+const harness=new Function('ResizeObserver','requestAnimationFrame','state','typingPair',code+'\nreturn {bindChatScroll,restoreChatScroll,scheduleChatScroll,nearChatBottom,selectChatHistoryWindow}')(
+ class{constructor(fn){callback=fn}observe(){}disconnect(){}},fn=>fn(),state,typingPair);
+const body={scrollHeight:1000,clientHeight:500,scrollTop:500,isConnected:true,addEventListener(k,fn){if(k==='scroll')this.onScroll=fn},querySelectorAll(){return []},getBoundingClientRect(){return {top:0}}};
 const s=harness.bindChatScroll(body);body.clientHeight=200;callback();assert.equal(body.scrollTop,1000,'keyboard resize keeps pinned bottom');
 body.scrollTop=100;body.onScroll();assert.equal(s.pinned,false);body.clientHeight=400;callback();assert.equal(body.scrollTop,100,'resize respects historical position');
 body.scrollHeight=1600;harness.scheduleChatScroll(body,s);assert.equal(body.scrollTop,100);
 assert(a.includes('!e.isComposing&&e.keyCode!==229'));
 console.log('Chat anchor and turn-window tests passed');
+
+const blocks=Array.from({length:240},(_,i)=>({key:'message:'+i,at:i}));
+const newest=harness.selectChatHistoryWindow(blocks,null);
+assert.deepEqual(newest.visible.map(b=>b.key),blocks.slice(160).map(b=>b.key));
+assert.equal(newest.previous.key,'message:80');
+const extended=harness.selectChatHistoryWindow(blocks,newest.previous);
+assert.equal(extended.visible[0].key,'message:80');
+assert.equal(extended.previous.key,'message:0');
+const removed=blocks.filter(b=>b.at!==80);
+assert.equal(harness.selectChatHistoryWindow(removed,newest.previous).visible[0].key,'message:81');
+assert.equal(harness.selectChatHistoryWindow(blocks.slice(0,20),null).previous,null);
+const another={...body,scrollTop:0};
+const resumed=harness.bindChatScroll(another);harness.scheduleChatScroll(another,resumed);
+assert.equal(another.scrollTop,100,'returning to this conversation restores reading position');
+state.threadId='other';const separate=harness.bindChatScroll({...body,scrollTop:0});assert.equal(separate.pinned,true);

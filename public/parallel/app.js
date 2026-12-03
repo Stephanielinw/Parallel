@@ -746,6 +746,7 @@ async function bootstrap(){
 function renderChrome(){const nav=x=>`<button type="button" class="${x.id===state.tab?'active ':''}nav-link" data-action="nav" data-tab="${x.id}">${I(x.icon)}<span>${x.detail}</span></button>`;$('side-nav').innerHTML=tabs.map(nav).join('');$('mobile-nav').innerHTML=tabs.map(x=>`<button type="button" class="${x.id===state.tab?'active':''}" data-action="nav" data-tab="${x.id}">${I(x.icon)}<span>${x.label}</span></button>`).join('');const p=activeProfile();$('sidebar-current').innerHTML=p?`${globalThis.ParallelOffline?`<button class="sq-avatar-btn" data-action="open-square-home" data-id="@player" title="我的主页">${avatar(p)}</button>`:avatar(p)}<span><span class="subtle" style="font-size:9px">正在扮演</span><br>${esc(p.name)}</span>`:`<span class="mini-avatar empty-dog">${I('paw')}</span><span class="subtle">尚未创建角色</span>`;const mode=$('mode-pill');mode.textContent=getModeLabel(state.settings);mode.classList.toggle('live',state.settings.mode==='live');$('section-title').textContent=tabs.find(x=>x.id===state.tab)?.detail||'Parallel';$('section-eyebrow').textContent=({profile:'YOUR IDENTITY',discover:'DISCOVER ANOTHER WORLD',messages:'CONNECTIONS THAT REMEMBER',square:'EVERYONE HAS A STORY',terminal:'YOUR CREATIVE CONTROL'})[state.tab];const ctx=({profile:[['dog','不同 Profile 可以扮演完全不同的人。'],['shield','原作人物身份与其世界观背景将保持独立。']],discover:[['sparkleheart','每次刷新尝试展示 10 位已有作品角色。'],['clock','重复相遇，记忆不会重置。']],square:[['message','公开动态与互动进入角色正式记忆。'],['heart','没有匹配的角色也可以在广场活动。']],messages:[['letter','消息气泡与面对面小说使用不同预设。'],['book','解除匹配后再次相遇，旧消息仍然存在。']],terminal:[['lock','API Key 仅存放在本机服务的数据目录。'],['sliders','文字 Prompt 可以按模式分开编辑。']]})[state.tab];$('side-info').innerHTML=`<h3>一点关于这里的事</h3>${ctx.map(v=>`<div class="side-fact">${I(v[0])}<span>${v[1]}</span></div>`).join('')}`;updateNavUnread();renderWorldEntry()}
 async function navigate(tab){
   if(liveCallUI)return toast('请先结束当前语音通话');
+  rememberLeavingChat();
   const existingInput=$('chat-input');
   if(existingInput&&state.renderedThreadId)state.draftInputs[state.renderedThreadId]=existingInput.value;
   state.profileMenuOpen=false;
@@ -2002,11 +2003,16 @@ function renderChatMessagesHtml(c){
   });
   visibleMsgs.forEach((m,index)=>{
     if(m.id==='typing')return;
+    const at=Date.parse(m.created_at)||0;
     if(m.mode==='meeting'){
       const mid=m.meeting_id||('meet_'+m.id);
-      if(lastSeenMeeting.get(mid)===index)blocks.push({type:'meeting_group',msgs:meetingGroups.get(mid)});
-    }else blocks.push({type:'chat_msg',msg:m});
+      if(lastSeenMeeting.get(mid)===index)blocks.push({type:'meeting_group',key:'meeting:'+mid,at,msgs:meetingGroups.get(mid)});
+    }else blocks.push({type:'chat_msg',key:'message:'+m.id,at,msg:m});
   });
+  const reading=chatReadingView(chatViewKey());
+  const page=selectChatHistoryWindow(blocks,reading.pinned?null:reading.oldest);
+  reading.oldest=page.oldest;
+  reading.previous=page.previous;
 
   const autoTranslateOn=state.settings?.auto_translate!==false;
   const ignoreNames=[c?.name||'',pName,...(c?.aliases||[])];
@@ -2014,10 +2020,10 @@ function renderChatMessagesHtml(c){
   const look=resolvedChatAppearance(readChatAppearance(state.activeId,c?.id),state.activeId),lookTheme=getParallelTheme();
   const lookBySide={mine:chatAppearanceAttrs(look,lookTheme,'mine',true),role:chatAppearanceAttrs(look,lookTheme,'role',true)};
 
-  const htmlParts=blocks.map(b=>{
+  const htmlParts=page.visible.map(b=>{
     if(b.type==='meeting_group'){
       const rec=findOrBuildMeetingRecord(b.msgs,c),times=meetingTimeDetails(rec,rec.id===state.activeMeetingId);
-      return `<div class="meeting-card" data-action="open-meeting-record" data-id="${esc(rec.id)}" role="button" tabindex="0" title="点击查看本次完整见面记录">
+      return `<div class="meeting-card" data-chat-meeting-key="${esc(b.key)}" data-action="open-meeting-record" data-id="${esc(rec.id)}" role="button" tabindex="0" title="点击查看本次完整见面记录">
         <div class="meeting-card-head">
           <span class="meeting-card-badge">${I('book')} 见面回忆卡片</span>
           <span class="meeting-card-count">共 ${b.msgs.length} 段记录</span>
@@ -2153,40 +2159,103 @@ function renderHeaderModeButton(meeting){
   return `<button type="button" class="icon-btn hot-chat-btn ${isHot?'is-hot':''}" data-action="toggle-hot-chat" aria-pressed="${isHot?'true':'false'}" aria-label="${isHot?'热聊模式已开启':'开启热聊模式'}" title="${hotTitle}">${I('hotchat')}</button><button type="button" class="icon-btn mode-icon-btn" data-action="change-mode" aria-label="进入面对面见面" title="进入面对面见面">${I('map')}</button>`;
 }
 // Preserve the user's scroll intent independently of viewport size and chat re-renders.
-let trackedChatBody=null,chatResizeObserver=null,chatScrollState=null;
+let trackedChatBody=null,chatResizeObserver=null,chatScrollState=null,chatScrollEvents=null;
+const CHAT_HISTORY_PAGE=80,CHAT_HISTORY_TOP=60,chatReadingViews=new Map();
 const nearChatBottom=(body,tolerance=48)=>body.scrollHeight-body.clientHeight-body.scrollTop<=tolerance;
+const chatViewKey=()=>JSON.stringify([typingPair(state.activeId,state.threadId),state.chatMode==='meeting'?'meeting':'phone',state.chatMode==='meeting'?state.activeMeetingId||'':'']);
+function chatReadingView(key){
+  let view=chatReadingViews.get(key);
+  if(view)chatReadingViews.delete(key);
+  else view={pinned:true,position:null,oldest:null,previous:null};
+  chatReadingViews.set(key,view);
+  if(chatReadingViews.size>48)chatReadingViews.delete(chatReadingViews.keys().next().value);
+  return view;
+}
+function selectChatHistoryWindow(blocks,oldest){
+  const defaultStart=Math.max(0,blocks.length-CHAT_HISTORY_PAGE);
+  let start=oldest?blocks.findIndex(block=>block.key===oldest.key):-1;
+  // An explicitly deleted anchor cannot make its successors inaccessible.
+  if(start<0&&oldest)start=blocks.findIndex(block=>block.at>=oldest.at);
+  start=start<0?defaultStart:Math.min(start,defaultStart);
+  const position=block=>block?{key:block.key,at:block.at}:null;
+  return {visible:blocks.slice(start),oldest:position(blocks[start]),previous:start?position(blocks[Math.max(0,start-CHAT_HISTORY_PAGE)]):null};
+}
+const chatAnchors=body=>body.querySelectorAll('[data-message-id],[data-chat-meeting-key],[data-recalled-id]');
+const chatAnchorKey=n=>n?.dataset.chatMeetingKey||(n?.dataset.messageId?'message:'+n.dataset.messageId:n?.dataset.recalledId?'message:'+n.dataset.recalledId:'');
 function chatPosition(body){
   const top=body.getBoundingClientRect().top;
-  const anchor=[...body.querySelectorAll('[data-message-id]')].find(n=>n.getBoundingClientRect().bottom>top);
-  return {top:body.scrollTop,id:anchor?.dataset.messageId||'',offset:anchor?anchor.getBoundingClientRect().top-top:0};
+  const anchor=[...chatAnchors(body)].find(n=>n.getBoundingClientRect().bottom>top+1);
+  return {top:body.scrollTop,id:chatAnchorKey(anchor),offset:anchor?anchor.getBoundingClientRect().top-top:0};
 }
 function applyChatPosition(body,pos){
   body.scrollTop=pos.top;
   if(pos.id){
-    const n=[...body.querySelectorAll('[data-message-id]')].find(el=>el.dataset.messageId===pos.id);
+    const n=[...chatAnchors(body)].find(el=>chatAnchorKey(el)===pos.id);
     if(n)body.scrollTop+=n.getBoundingClientRect().top-body.getBoundingClientRect().top-pos.offset;
   }
+}
+function rememberChatPosition(body,s){
+  s.pinned=nearChatBottom(body);
+  s.position=s.pinned?null:chatPosition(body);
+  s.lastTop=body.scrollTop;
+  s.view.pinned=s.pinned;s.view.position=s.position;
+}
+function rememberLeavingChat(){
+  if(trackedChatBody?.isConnected&&chatScrollState&&!chatScrollState.viewportChanging&&chatScrollState.height===trackedChatBody.clientHeight)rememberChatPosition(trackedChatBody,chatScrollState);
 }
 function restoreChatScroll(body,s){
   if(trackedChatBody!==body||chatScrollState!==s||!body.isConnected)return;
   s.height=body.clientHeight;
   if(s.pinned)body.scrollTop=body.scrollHeight;
   else if(s.position)applyChatPosition(body,s.position);
+  s.expectedTop=s.lastTop=body.scrollTop;
 }
 function scheduleChatScroll(body,s){
   restoreChatScroll(body,s);
   if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>restoreChatScroll(body,s));
 }
+function loadOlderChatBlocks(body,s){
+  if(state.tab!=='messages'||state.chatMode==='meeting'||!s.view.previous||s.loadingOlder||s.viewportChanging||chatScrollState!==s||trackedChatBody!==body||s.key!==chatViewKey()||!body.isConnected||body.scrollTop>CHAT_HISTORY_TOP)return;
+  const thread=state.threads.find(x=>x.character.id===state.threadId);
+  if(!thread)return;
+  s.loadingOlder=true;
+  try{
+    s.pinned=false;s.position=chatPosition(body);
+    s.view.pinned=false;s.view.position=s.position;
+    s.view.oldest=s.view.previous;
+    body.innerHTML=renderChatMessagesHtml(thread.character);
+    // Preserve the top item and its offset, including grouped meeting cards.
+    scheduleChatScroll(body,s);
+    void hydrateChatPhotos();
+  }finally{s.loadingOlder=false;}
+}
 function bindChatScroll(body){
-  if(trackedChatBody===body)return chatScrollState;
-  chatResizeObserver?.disconnect();
+  const key=chatViewKey();
+  if(trackedChatBody===body&&chatScrollState?.key===key)return chatScrollState;
+  rememberLeavingChat();
+  chatResizeObserver?.disconnect();chatScrollEvents?.abort();
   trackedChatBody=body;
-  const s=chatScrollState={pinned:true,position:null,height:body.clientHeight,viewportChanging:false};
+  const view=chatReadingView(key);
+  const s=chatScrollState={key,view,pinned:view.pinned,position:view.position,height:body.clientHeight,viewportChanging:false,lastTop:body.scrollTop,expectedTop:null,loadingOlder:false};
+  chatScrollEvents=new AbortController();
+  const opt={passive:true,signal:chatScrollEvents.signal};
   body.addEventListener('scroll',()=>{
-    if(trackedChatBody!==body||s.viewportChanging||s.height!==body.clientHeight)return;
-    s.pinned=nearChatBottom(body);
-    s.position=s.pinned?null:chatPosition(body);
-  },{passive:true});
+    if(trackedChatBody!==body||chatScrollState!==s||s.viewportChanging||s.height!==body.clientHeight)return;
+    if(s.expectedTop!==null&&Math.abs(s.expectedTop-body.scrollTop)<1){s.expectedTop=null;return;}
+    s.expectedTop=null;
+    const towardsOlder=body.scrollTop<s.lastTop-.5;
+    rememberChatPosition(body,s);
+    if(towardsOlder)loadOlderChatBlocks(body,s);
+  },opt);
+  body.addEventListener('wheel',event=>{if(event.deltaY<0)loadOlderChatBlocks(body,s);},opt);
+  let touchStart=null;
+  body.addEventListener('touchstart',event=>{touchStart=event.touches.length===1?event.touches[0].clientY:null;},opt);
+  body.addEventListener('touchend',event=>{
+    if(touchStart!==null&&event.changedTouches[0]?.clientY-touchStart>24)loadOlderChatBlocks(body,s);
+    touchStart=null;
+  },opt);
+  body.addEventListener('touchcancel',()=>{touchStart=null;},opt);
+  body.addEventListener('keydown',event=>{if(event.target===body&&['PageUp','ArrowUp','Home'].includes(event.key))loadOlderChatBlocks(body,s);},{signal:opt.signal});
   if(typeof ResizeObserver==='function'){
     chatResizeObserver=new ResizeObserver(()=>restoreChatScroll(body,s));
     chatResizeObserver.observe(body);
@@ -2195,7 +2264,7 @@ function bindChatScroll(body){
 }
 function pinCurrentChat(){
   const body=$('chat-body');if(!body)return;
-  const s=bindChatScroll(body);s.pinned=true;s.position=null;
+  const s=bindChatScroll(body);s.pinned=true;s.position=null;s.view.pinned=true;s.view.position=null;
   scheduleChatScroll(body,s);
 }
 let viewportSettleTimer;
@@ -2236,8 +2305,9 @@ function renderMessages(){
     }
     const modeSlot=layoutEl.querySelector('#chat-mode-btn-slot');
     if(modeSlot)modeSlot.innerHTML=renderHeaderModeButton(meeting);
+    const sameScrollScope=trackedChatBody===chatBodyEl&&chatScrollState?.key===chatViewKey();
     const anchorState=bindChatScroll(chatBodyEl);
-    if(!anchorState.pinned)anchorState.position=chatPosition(chatBodyEl);
+    if(sameScrollScope&&!anchorState.pinned)anchorState.position=chatPosition(chatBodyEl);
     chatBodyEl.className=`chat-body ${meeting?'meeting-novel-body':''}`;
     chatBodyEl.innerHTML=renderChatMessagesHtml(selected.character);
     applySavedChatFont(chatBodyEl,meeting);
@@ -2261,6 +2331,7 @@ function renderMessages(){
     updateQueueCountdown();
     return;
   }
+  rememberLeavingChat();
   state.renderedThreadId=selected?typingPair(state.activeId,state.threadId):'';
   $('view').innerHTML=state.threads.length?`<div class="messages-layout ${selected?'has-chat':''}"><div class="threads">${renderMessagesListItems()}</div><div class="chat-view ${state.chatMode==='meeting'?'meeting-mode':''}">${selected?renderChat(selected):'<div class="empty-state"><div class="empty-illustration">'+I('letter')+'</div><h2>选一段对话</h2><p>每次相遇都有延续的故事。</p></div>'}</div></div>`:empty('letter','还没有匹配对象','去发现页滑动卡片；右滑喜欢后，对方也有自己的选择。','去发现','discover');
   const body=$('chat-body');if(body){applySavedChatFont(body,state.chatMode==='meeting');scheduleChatScroll(body,bindChatScroll(body));void hydrateChatPhotos();}
@@ -2281,7 +2352,7 @@ function renderMessages(){
 }
 function renderChat(thread){
   const c=thread.character;
-  if(c.frozen)return `<div class="chat-header"><div class="chat-heading"><button class="icon-btn mobile-back" data-action="back-threads" aria-label="返回列表">${I('back')}</button><button class="chat-avatar-trigger" data-action="open-char-hub" data-id="${esc(c.id)}">${avatar({...c,avatar:c.portrait})}<div class="chat-heading-text"><b>${esc(displayName(c))}</b></div></button></div></div><div id="chat-body" class="chat-body">${renderChatMessagesHtml(c)}</div><div class="glass-info" style="margin:12px"><button class="btn primary" data-action="toggle-character-freeze">${I('snowflake')} 解除冻结</button></div>`;
+  if(c.frozen)return `<div class="chat-header"><div class="chat-heading"><button class="icon-btn mobile-back" data-action="back-threads" aria-label="返回列表">${I('back')}</button><button class="chat-avatar-trigger" data-action="open-char-hub" data-id="${esc(c.id)}">${avatar({...c,avatar:c.portrait})}<div class="chat-heading-text"><b>${esc(displayName(c))}</b></div></button></div></div><div id="chat-body" class="chat-body" tabindex="0">${renderChatMessagesHtml(c)}</div><div class="glass-info" style="margin:12px"><button class="btn primary" data-action="toggle-character-freeze">${I('snowflake')} 解除冻结</button></div>`;
   const dName=displayName(c);
   const subText='';
   const meeting=state.chatMode==='meeting';
@@ -2292,7 +2363,7 @@ function renderChat(thread){
     <span class="chat-plus-icon">${I(item.icon)}</span>
     <span class="chat-plus-label">${item.label}</span>
   </button>`).join('');
-  return `<div class="chat-header"><div class="chat-heading"><button class="icon-btn mobile-back" data-action="back-threads" aria-label="返回列表" title="返回列表">${I('back')}</button><button type="button" class="chat-avatar-trigger" data-action="open-char-hub" data-id="${esc(c.id)}" aria-label="打开角色专属空间" title="打开角色专属空间">${avatar({...c,avatar:c.portrait})}<div class="chat-heading-text"><b title="${esc(dName)}">${esc(dName)}</b><small class="${charTyping?'typing-header-hint':''}" title="${esc(subText)}">${charTyping?'对方正在输入中…':esc(subText)}</small></div></button></div><div class="chat-header-actions"><span id="chat-mode-btn-slot">${renderHeaderModeButton(meeting)}</span><button type="button" class="icon-btn danger-icon" data-action="unmatch" aria-label="解除匹配" title="解除匹配">${I('unmatch')}</button></div></div><div id="chat-body" class="chat-body ${meeting?'meeting-novel-body':''}">${renderChatMessagesHtml(c)}</div><div id="chat-paused-banner-slot">${renderPausedTaskBanner()}</div><div id="chat-quote-slot">${chatQuoteBar()}</div><form id="chat-form" class="chat-compose"><textarea id="chat-input" rows="1" placeholder="${meeting?'写下你在见面时的动作、神态或台词……':'输入消息……'}" maxlength="4000" required></textarea><button class="send" type="submit" title="发送消息" ${isBusy?'disabled':''}>${I('send')}</button><button type="button" id="chat-voice-mic" class="chat-voice-mic" data-action="chat-voice-compose" aria-label="输入语音">${I('mic')}<span>点击输入语音</span></button><button type="button" class="chat-voice-keyboard" data-action="chat-voice-keyboard" aria-label="返回文字输入">文字</button><button class="chat-plus-btn ${plusOpen?'active':''}" type="button" data-action="toggle-chat-plus" aria-label="更多功能" aria-expanded="${plusOpen?'true':'false'}" title="更多功能（照片、语音、定位、表情包、电话、视频电话）">${I('plus')}</button></form><div id="chat-plus-panel" class="chat-plus-panel ${plusOpen?'open':''}" role="region" aria-label="聊天扩展功能面板"><div class="chat-plus-grid">${plusItemsHtml}</div></div><div class="chat-queue-status" id="chat-queue-status" aria-live="polite"></div>`;
+  return `<div class="chat-header"><div class="chat-heading"><button class="icon-btn mobile-back" data-action="back-threads" aria-label="返回列表" title="返回列表">${I('back')}</button><button type="button" class="chat-avatar-trigger" data-action="open-char-hub" data-id="${esc(c.id)}" aria-label="打开角色专属空间" title="打开角色专属空间">${avatar({...c,avatar:c.portrait})}<div class="chat-heading-text"><b title="${esc(dName)}">${esc(dName)}</b><small class="${charTyping?'typing-header-hint':''}" title="${esc(subText)}">${charTyping?'对方正在输入中…':esc(subText)}</small></div></button></div><div class="chat-header-actions"><span id="chat-mode-btn-slot">${renderHeaderModeButton(meeting)}</span><button type="button" class="icon-btn danger-icon" data-action="unmatch" aria-label="解除匹配" title="解除匹配">${I('unmatch')}</button></div></div><div id="chat-body" tabindex="0" class="chat-body ${meeting?'meeting-novel-body':''}">${renderChatMessagesHtml(c)}</div><div id="chat-paused-banner-slot">${renderPausedTaskBanner()}</div><div id="chat-quote-slot">${chatQuoteBar()}</div><form id="chat-form" class="chat-compose"><textarea id="chat-input" rows="1" placeholder="${meeting?'写下你在见面时的动作、神态或台词……':'输入消息……'}" maxlength="4000" required></textarea><button class="send" type="submit" title="发送消息" ${isBusy?'disabled':''}>${I('send')}</button><button type="button" id="chat-voice-mic" class="chat-voice-mic" data-action="chat-voice-compose" aria-label="输入语音">${I('mic')}<span>点击输入语音</span></button><button type="button" class="chat-voice-keyboard" data-action="chat-voice-keyboard" aria-label="返回文字输入">文字</button><button class="chat-plus-btn ${plusOpen?'active':''}" type="button" data-action="toggle-chat-plus" aria-label="更多功能" aria-expanded="${plusOpen?'true':'false'}" title="更多功能（照片、语音、定位、表情包、电话、视频电话）">${I('plus')}</button></form><div id="chat-plus-panel" class="chat-plus-panel ${plusOpen?'open':''}" role="region" aria-label="聊天扩展功能面板"><div class="chat-plus-grid">${plusItemsHtml}</div></div><div class="chat-queue-status" id="chat-queue-status" aria-live="polite"></div>`;
 }
 async function changeCharacterFreeze(data){
   const activePanel=$('role-status-panel');
@@ -3562,7 +3633,7 @@ async function confirmRestoreBackup(textOnly=false){
   const buttons=[...document.querySelectorAll('#modal-overlay button')];buttons.forEach(b=>b.disabled=true);
   try{
     const r=await globalThis.ParallelOffline.importDataWithPhotos(job.raw,{textOnly});
-    chatPhotoCache.clear();closeModal();state.activeId='';state.profileDraft=null;state.threadId='';state.renderedThreadId='';loadedThreadPair='';typingRequests.clear();bubbleRevealPair='';state.draftInputs={};discoverDecks.clear();discoverRequests.clear();discoverAllSources.clear();state.candidates=[];state.deckIndex=0;state.threads=[];state.messages=[];await bootstrap();
+    chatPhotoCache.clear();chatReadingViews.clear();chatScrollEvents?.abort();chatResizeObserver?.disconnect();trackedChatBody=null;chatScrollState=null;closeModal();state.activeId='';state.profileDraft=null;state.threadId='';state.renderedThreadId='';loadedThreadPair='';typingRequests.clear();bubbleRevealPair='';state.draftInputs={};discoverDecks.clear();discoverRequests.clear();discoverAllSources.clear();state.candidates=[];state.deckIndex=0;state.threads=[];state.messages=[];await bootstrap();
     toast(`已${textOnly?'仅恢复文字：':'恢复 '}${r.profiles} 个 Profile、${r.messages} 条消息${textOnly?'，照片未导入':'，请重新填写 API Key'}`);
   }catch(e){
     if(job.seq===modalRequestSeq)pendingBackupRestore=job;

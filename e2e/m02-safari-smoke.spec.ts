@@ -109,6 +109,25 @@ test('C-18: long Unicode archive survives iPhone-size reload and opens a real th
   await expect(page.locator('.thread-card')).toHaveCount(1);
   await page.locator('.thread-card').first().click();
   await expect(page.locator('#view')).toContainText('WebKit 刷新后的消息没有消失');
+  const body=page.locator('#chat-body');
+  const first=body.locator('[data-message-id]').first();
+  const firstId=await first.getAttribute('data-message-id');
+  expect(await body.locator('[data-message-id]').count()).toBeLessThanOrEqual(80);
+  await expect(body.locator('[data-message-id="m02-webkit-msg-0"]')).toHaveCount(0);
+  const edge=()=>body.evaluate(el=>{
+    const top=el.getBoundingClientRect().top;
+    const anchor=[...el.querySelectorAll('[data-message-id]')].find(n=>n.getBoundingClientRect().bottom>top+1);
+    return {id:anchor?.getAttribute('data-message-id'),offset:anchor?anchor.getBoundingClientRect().top-top:0};
+  });
+  await body.evaluate(el=>{el.scrollTop=6;});
+  await expect.poll(()=>first.getAttribute('data-message-id')).not.toBe(firstId);
+  const reading=await edge();
+  expect(reading.id).toBe(firstId);
+  await page.locator('[data-action=back-threads]').click();
+  await page.locator('.thread-card').first().click();
+  await expect.poll(async()=> (await edge()).id).toBe(reading.id);
+  expect(Math.abs((await edge()).offset-reading.offset)).toBeLessThan(3);
+  await expect(body.locator('.meeting-card')).toHaveCount(1);
   await expect.poll(()=>page.evaluate(()=>{
     const data=JSON.parse(window.ParallelOffline!.exportData()).data;
     return data.meetings[0].entries[0].text;
