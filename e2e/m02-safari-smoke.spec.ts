@@ -542,3 +542,40 @@ test('World anomalies: create inactive, switch globally, reload and turn off in 
   await expect(toggle).toHaveAttribute('aria-checked','false');
   await expect(entry).toHaveAttribute('data-count','');
 });
+
+test('Border collie stickers retain their opaque chin in both palettes',async({page})=>{
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  const stickers=['dog-confused','dog-angry','dog-happy','dog-stars'];
+  await page.evaluate((stickers)=>{
+    const engine=window.ParallelOffline!,pack=JSON.parse(engine.exportData()),pid='sticker-matte-ui',cid='re-game:leon:re6';
+    const now=Date.now(),at=new Date(now).toISOString();
+    pack.data.profiles=[{id:pid,name:'Sticker fixture',age:25,gender:'female',interested_in:['all'],min_age:18,max_age:65,sources:[],interests:[],bio:'',intent:'',avatar:'',role_character_id:'',created_at:at}];
+    pack.data.relations[pid+'|'+cid]={profile_id:pid,character_id:cid,status:'matched',mode:'chat',updated_at:at};
+    pack.data.messages=stickers.map((id,i)=>({id,profile_id:pid,character_id:cid,mode:'chat',engine:'live',sender:i%2?'user':'ai',text:'[发送表情包]',sticker_id:id,created_at:new Date(now+i).toISOString()}));
+    engine.importData(JSON.stringify(pack));localStorage.setItem('parallel-active-profile',pid);
+  },stickers);
+
+  for(const theme of ['day','night']){
+    await page.evaluate(theme=>localStorage.setItem('parallel-ui-theme',theme),theme);
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.locator('#modal-overlay [data-action="choose-api-mode"][data-demo="no"]').click();
+    await expect(page.locator('html')).toHaveAttribute('data-parallel-theme',theme);
+    await page.locator('#mobile-nav [data-tab="messages"]').click();
+    await page.locator('.thread-card').first().click();
+    for(const id of stickers){
+      const img=page.locator('[data-message-id="'+id+'"] .chat-sticker-image');
+      await expect(img).toBeVisible();
+      const [chin,margin]=await img.evaluate(async (image:HTMLImageElement)=>{
+        await image.decode();
+        const canvas=document.createElement('canvas');
+        canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
+        const ctx=canvas.getContext('2d')!;
+        ctx.drawImage(image,0,0);
+        return [ctx.getImageData(Math.round(canvas.width*250/512),Math.round(canvas.height*345/512),1,1).data[3],ctx.getImageData(8,8,1,1).data[3]];
+      });
+      expect(chin,id+' white chin alpha').toBeGreaterThanOrEqual(240);
+      expect(margin,id+' background alpha').toBe(0);
+    }
+  }
+});
