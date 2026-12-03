@@ -130,7 +130,7 @@ test('Parallel v0.5 four-layer memory isolation, on-demand retrieval, and conver
     'Keyword & bigram search retrieves relevant episodic memory'
   );
 
-  // 3. Conversational correction marks old memory disputed and inserts a clarification record
+  // 3. A plan can remain true even when it never happened; no guessing which record to dispute.
   await engine.request('/message', {
     profileId: steph.id,
     characterId: cid,
@@ -142,10 +142,10 @@ test('Parallel v0.5 four-layer memory isolation, on-demand retrieval, and conver
   const orig = afterCorr.memories.find(
     (m: any) => m.source_type !== 'correction' && m.summary.includes('老城区唱片行买爵士黑胶')
   );
-  assert.equal(orig?.disputed, 1, 'Original memory marked disputed after conversational correction');
+  assert.equal(orig?.disputed, 0, 'An independent plan is not contradicted by saying it did not happen');
   assert.ok(
-    afterCorr.memories.some((m: any) => m.source_type === 'correction' && m.clarifies_id === orig?.id),
-    'Correction memory entry added and linked via clarifies_id'
+    !afterCorr.memories.some((m: any) => m.source_type === 'correction' && m.clarifies_id === orig?.id),
+    'No correction is linked without evidence that the plan was the erroneous assertion'
   );
 });
 
@@ -1773,8 +1773,8 @@ test('13. ROUND-03A: Mobile chat quality optimization — Leon RE6 baseline vs o
     {
       label: 'Scenario 8: Judy Alvarez (Cyberpunk 2077) — User memory correction ("你记错了...")',
       cid: 'cyberpunk:game:judy',
-      seedMemory: '约定周末去荒坂塔附近拍夜景',
-      userMessages: ['你记错了，我上次说的是想去水下教堂拍超梦，不是去荒坂塔附近。'],
+      seedMemory: '我想去荒坂塔附近拍夜景。',
+      userMessages: ['更正，「我想去荒坂塔附近拍夜景。」应该是我想去水下教堂拍超梦。'],
       mockAiReply: '啊，我的脑子昨晚剪超梦剪糊涂了。|||水下教堂确实比荒坂塔那破地方有味道多了。',
       expectedBubbles: ['啊，我的脑子昨晚剪超梦剪糊涂了。', '水下教堂确实比荒坂塔那破地方有味道多了。'],
     },
@@ -1845,11 +1845,10 @@ test('13. ROUND-03A: Mobile chat quality optimization — Leon RE6 baseline vs o
     }
 
     if (sc.seedMemory) {
-      await engine.request('/memory-action', {
+      await engine.request('/message', {
         profileId: activeProfile.id,
         characterId: sc.cid,
-        action: 'add',
-        summary: sc.seedMemory,
+        text: sc.seedMemory,
       });
     }
 
@@ -1872,8 +1871,8 @@ test('13. ROUND-03A: Mobile chat quality optimization — Leon RE6 baseline vs o
     );
     assert.equal(
       preview[preview.length - 1].content.replace(/^【短信发送时间：[^】]*】\n/,''),
-      sc.userMessages[sc.userMessages.length - 1],
-      `${sc.label}: final message is verbatim latest user input`
+      sc.seedMemory ? '[对方修订后的原话] 我想去水下教堂拍超梦。' : sc.userMessages[sc.userMessages.length - 1],
+      `${sc.label}: final message is verbatim except the superseded part of a grounded correction`
     );
 
     if (sc.reunited) {
@@ -1884,8 +1883,8 @@ test('13. ROUND-03A: Mobile chat quality optimization — Leon RE6 baseline vs o
     }
     if (sc.seedMemory) {
       assert.ok(
-        preview[0].content.includes('[已澄清纠正]'),
-        `${sc.label}: user correction recalled in Layer 3`
+        preview[0].content.includes('对方已修订的说法') && !JSON.stringify(preview).includes('荒坂塔附近'),
+        `${sc.label}: grounded correction uses current wording without the superseded assertion`
       );
     }
     if (sc.cid === 'marvel:mcu:steve-ws') {
