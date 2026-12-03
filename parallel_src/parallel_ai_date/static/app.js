@@ -3909,21 +3909,26 @@ function downloadJson(value,name){
 function exportPreset(scope){const pack=makePresetPackage(scope);downloadJson(pack,'Parallel_Preset_'+(scope==='current'?state.presetMode:'all')+'_'+new Date().toISOString().slice(0,10)+'.json');toast('已导出 '+pack.entries.length+' 个预设条目，不包含账号、记忆或密钥')}
 async function choosePresetImport(file){if(!file)return;
   try{if(file.size>4*1024*1024)throw Error('预设文件不能超过 4 MB');const pack=JSON.parse(await file.text());
-    let desc='';if(pack?.format==='elsewhere-preset'&&pack.schemaVersion===1&&Array.isArray(pack.entries)&&pack.entries.length>0&&pack.entries.length<=200){
+    let desc='',importCount=pack?.entries?.length;if(pack?.format==='elsewhere-preset'&&pack.schemaVersion===1&&Array.isArray(pack.entries)&&pack.entries.length>0&&pack.entries.length<=200){
       const enCnt=pack.entries.filter(x=>x.enabled===true).length;
       const disCnt=pack.entries.length-enCnt;
       desc=`Elsewhere 自有预设 · 共 ${pack.entries.length} 个条目（${enCnt} 个启用、${disCnt} 个禁用）→ 导入至面对面小说模式`;
     }else if(pack?.format==='parallel-text-preset'&&pack.schemaVersion===1&&Array.isArray(pack.entries)&&Array.isArray(pack.modes)&&pack.entries.length>0&&pack.entries.length<=200){
-      desc=pack.modes.map(m=>(m==='chat'?'手机聊天':m==='call'?'语音通话':'面对面小说')+' '+pack.entries.filter(x=>x.mode===m).length+' 条').join('、');
+      if(!pack.modes.length||new Set(pack.modes).size!==pack.modes.length||pack.modes.some(m=>!['chat','meeting','call'].includes(m)||!pack.entries.some(x=>x?.mode===m))||pack.entries.some(x=>!pack.modes.includes(x?.mode)))throw Error('预设模式或条目不匹配，未替换任何预设');
+      const count=m=>pack.entries.filter(x=>x.mode===m).length;
+      const omitCall=!globalThis.ParallelOffline&&pack.modes.includes('call');
+      if(omitCall&&pack.modes.length===1)throw Error('本地服务版不支持语音通话预设，请使用网页版或单文件直开版导入');
+      desc=pack.modes.filter(m=>!omitCall||m!=='call').map(m=>(m==='chat'?'手机聊天':m==='call'?'语音通话':'面对面小说')+' '+count(m)+' 条').join('、');
+      if(omitCall){desc+='；本地服务版将略过语音通话 '+count('call')+' 条';importCount-=count('call');}
     }else throw Error('仅支持 Parallel 或 Elsewhere 自有预设 JSON');
     state.presetImportDraft=pack;
-    modal(`<h2>导入文字预设</h2><p>文件：${esc(file.name)}</p><p>包含：${esc(desc)}</p><div class="notice"><b>推荐使用「替换涉及模式」</b>：将完整替换为新预设的 ${pack.entries.length} 个条目，避免与系统默认保底条目叠加冲突。<br>「追加导入」会保留当前已有条目并在末尾追加。不会修改原始 JSON 文件，也不会影响聊天或 API 设置。</div>`,`<button class="btn ghost" data-action="close-modal">取消</button><button class="btn soft" data-action="apply-preset-import" data-how="append">追加导入</button><button class="btn primary" data-action="apply-preset-import" data-how="replace">替换涉及模式（推荐）</button>`);
+    modal(`<h2>导入文字预设</h2><p>文件：${esc(file.name)}</p><p>包含：${esc(desc)}</p><div class="notice"><b>推荐使用「替换涉及模式」</b>：将完整替换为新预设的 ${importCount} 个条目，避免与系统默认保底条目叠加冲突。<br>「追加导入」会保留当前已有条目并在末尾追加。不会修改原始 JSON 文件，也不会影响聊天或 API 设置。</div>`,`<button class="btn ghost" data-action="close-modal">取消</button><button class="btn soft" data-action="apply-preset-import" data-how="append">追加导入</button><button class="btn primary" data-action="apply-preset-import" data-how="replace">替换涉及模式（推荐）</button>`);
   }catch(e){state.presetImportDraft=null;toast('导入文件无效：'+e.message)}
 }
 async function applyPresetImport(how){
   const pack=state.presetImportDraft;if(!pack)throw Error('请重新选择预设文件');
   const isElsewhere=pack.format==='elsewhere-preset';
-  const result=await api('/preset-import',{import_mode:how,preset:pack});state.presetImportDraft=null;if(isElsewhere)state.presetMode='meeting';else if(result.modes?.length===1)state.presetMode=result.modes[0];closeModal();await refreshPresets();toast(`成功导入 ${result.imported} 个 Prompt 条目（${how==='replace'?'已替换目标模式':'已追加'}）`);
+  const result=await api('/preset-import',{import_mode:how,preset:pack});state.presetImportDraft=null;if(isElsewhere)state.presetMode='meeting';else if(result.modes?.length===1)state.presetMode=result.modes[0];closeModal();await refreshPresets();toast(`成功导入 ${result.imported} 个 Prompt 条目（${how==='replace'?'已替换目标模式':'已追加'}）${result.omitted_modes?.includes('call')?'，已略过语音通话预设':''}`);
 }
 async function refreshPresets(){const view=$('view');const previousScroll=state.tab==='terminal'&&state.terminalTab==='presets'?(view?.scrollTop??null):null;const d=await api('/presets');state.presets=d.entries||[];state.presetDiagnostics=d.diagnostics||{};renderTerminal();if(previousScroll!==null&&$('view'))$('view').scrollTop=previousScroll;}
 

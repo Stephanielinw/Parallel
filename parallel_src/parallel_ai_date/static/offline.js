@@ -676,6 +676,7 @@
   if(mainStoreReadable&&!mainLoading){try{save();}catch{}}
   const bodyErr=s=>{throw Error(s)};
   const validatePresetPackage=(pack)=>{
+    if(pack&&new TextEncoder().encode(JSON.stringify(pack)).length>4*1024*1024)bodyErr('预设文件超过 4 MB');
     if(pack&&pack.format==='elsewhere-preset'){
       if(pack.schemaVersion!==1||!Array.isArray(pack.entries)||pack.entries.length<1||pack.entries.length>200)bodyErr('Elsewhere 自有预设结构无效');
       const ids=new Set(),entries=pack.entries.map((x,i)=>{
@@ -685,15 +686,15 @@
       });return {modes:['meeting'],entries};
     }
     if(!pack||typeof pack!=='object'||Array.isArray(pack)||pack.format!=='parallel-text-preset'||pack.schemaVersion!==1)
-      bodyErr('仅支持 Parallel 自有预设 JSON（v1），不支持第三方预设格式');
+      bodyErr('仅支持 Parallel 或 Elsewhere 自有预设 JSON（v1）');
     const modes=pack.modes,entries=pack.entries;
     if(!Array.isArray(modes)||modes.length<1||modes.length>3||new Set(modes).size!==modes.length||modes.some(x=>!['chat','meeting','call'].includes(x)))bodyErr('预设的模式列表无效');
     if(!Array.isArray(entries)||entries.length<1||entries.length>200)bodyErr('预设应包含 1–200 个条目');
-    if(new TextEncoder().encode(JSON.stringify(pack)).length>4*1024*1024)bodyErr('预设文件超过 4 MB');
+    if(modes.some(mode=>!entries.some(entry=>entry?.mode===mode)))bodyErr('所声明的预设模式没有条目，未替换任何预设');
     const reqFields=['mode','name','role','enabled','content','sort_order'];
     const optFields=new Set(['mode','name','role','enabled','content','sort_order','group','source_id','origin','raw_name']);
     return {modes,entries:entries.map((x,i)=>{
-      const valid=x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).every(k=>optFields.has(k))&&reqFields.every(k=>Object.prototype.hasOwnProperty.call(x,k))&&modes.includes(x.mode)&&['system','user','assistant'].includes(x.role)&&typeof x.name==='string'&&x.name.trim().length>0&&x.name.length<=100&&typeof x.content==='string'&&x.content.length<=60000&&typeof x.enabled==='boolean'&&Number.isInteger(x.sort_order)&&x.sort_order>=0&&x.sort_order<=10000;
+      const valid=x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).every(k=>optFields.has(k))&&reqFields.every(k=>Object.prototype.hasOwnProperty.call(x,k))&&modes.includes(x.mode)&&['system','user','assistant'].includes(x.role)&&typeof x.name==='string'&&x.name.trim().length>0&&x.name.length<=100&&typeof x.content==='string'&&x.content.length<=60000&&typeof x.enabled==='boolean'&&(!Object.prototype.hasOwnProperty.call(x,'group')||typeof x.group==='string')&&Number.isInteger(x.sort_order)&&x.sort_order>=0&&x.sort_order<=10000;
       if(!valid||(x.mode==='call'&&x.role!=='system'))bodyErr('预设条目 '+(i+1)+' 格式无效（语音通话仅支持 System 条目）');
       const group=String(x.group||inferPresetGroup(x)||'').trim().slice(0,70);
       return {mode:x.mode,name:x.name.trim(),raw_name:String(x.raw_name||x.name).trim().slice(0,100),group,source_id:String(x.source_id||''),origin:String(x.origin||'parallel'),role:x.role,enabled:x.enabled,content:x.content,sort_order:x.sort_order};

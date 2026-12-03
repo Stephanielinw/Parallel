@@ -44,7 +44,7 @@ function start(){const win={};const context={window:win,localStorage,crypto:requ
  const initPresets=(await app.request('/presets')).entries;
  const ownPreset={format:'parallel-text-preset',schemaVersion:1,modes:['chat'],name:'测试',entries:[{mode:'chat',name:'角色一致性',role:'system',enabled:false,content:'保持角色本人的说话方式',sort_order:0}]};
  let rejected=false;
- try{await app.request('/preset-import',{import_mode:'replace',preset:{...ownPreset,format:'sillytavern'}})}catch(e){rejected=true}
+ try{await app.request('/preset-import',{import_mode:'replace',preset:{...ownPreset,format:'other-external-schema'}})}catch(e){rejected=true}
  assert(rejected,'no third-party preset import');
  await app.request('/preset-import',{import_mode:'append',preset:ownPreset});
  let entries=(await app.request('/presets')).entries;
@@ -139,6 +139,7 @@ function start(){const win={};const context={window:win,localStorage,crypto:requ
  assert(meetPreview[meetPreview.length-2].role==='assistant' && meetPreview[meetPreview.length-2].content.includes('我已完全进入 Leon S. Kennedy 并锁定 Stephanie'),'assistant bottom pledge placed second to last');
  assert(meetPreview[meetPreview.length-1].role==='user' && (meetPreview[meetPreview.length-1].content.includes('【第一幕 · 候场镜头') || meetPreview[meetPreview.length-1].content.includes('【继续推进】')),'trailing message in meeting mode is always user role');
 
+ await require('../../../tests/align19-first-party-presets.test.cjs')();
  console.log('Portable HTML data tests passed: profile role exclusion, timeline, mode, reply, reunion, persistence, backup, v0.5 4-layer memory, and ROUND-02 preset compilation');
 })().catch(e=>{console.error(e);process.exit(1)});
 

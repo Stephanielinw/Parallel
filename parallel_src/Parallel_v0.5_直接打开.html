@@ -113,7 +113,7 @@
 .msg-receipt.is-read{background:var(--mint);color:#205738;border-color:#8AC4A1}
 .recall-notice{align-self:center;display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:700;color:var(--muted);background:#F7EFE4;border:1.5px dashed #D8C4AC;padding:4px 12px;border-radius:99px;margin:4px auto}
 .recall-notice svg,.recall-ic svg{width:13px;height:13px;flex-shrink:0}
-/* Dedicated SillyTavern-style Meeting Novel Stage & Meeting Summary Cards */
+/* Meeting Novel Stage & Meeting Summary Cards */
 .end-meeting-btn{padding:6px 12px!important;min-height:36px;border-radius:12px!important;font-size:11.5px!important;font-weight:800!important;gap:5px!important}
 .end-meeting-btn svg{width:15px;height:15px}
 .chat-body.meeting-novel-body{padding:10px 2px 12px;background:transparent}
@@ -955,6 +955,7 @@ html,body,#root{width:100%;height:100%;min-height:0;margin:0;overflow:hidden;ove
   if(mainStoreReadable){try{save();}catch{}}
   const bodyErr=s=>{throw Error(s)};
   const validatePresetPackage=(pack)=>{
+    if(pack&&new TextEncoder().encode(JSON.stringify(pack)).length>4*1024*1024)bodyErr('预设文件超过 4 MB');
     if(pack&&pack.format==='elsewhere-preset'){
       if(pack.schemaVersion!==1||!Array.isArray(pack.entries)||pack.entries.length<1||pack.entries.length>200)bodyErr('Elsewhere 自有预设结构无效');
       const ids=new Set(),entries=pack.entries.map((x,i)=>{
@@ -964,16 +965,16 @@ html,body,#root{width:100%;height:100%;min-height:0;margin:0;overflow:hidden;ove
       });return {modes:['meeting'],entries};
     }
     if(!pack||typeof pack!=='object'||Array.isArray(pack)||pack.format!=='parallel-text-preset'||pack.schemaVersion!==1)
-      bodyErr('仅支持 Parallel 自有预设 JSON（v1），不支持第三方预设格式');
+      bodyErr('仅支持 Parallel 或 Elsewhere 自有预设 JSON（v1）');
     const modes=pack.modes,entries=pack.entries;
-    if(!Array.isArray(modes)||modes.length<1||modes.length>2||new Set(modes).size!==modes.length||modes.some(x=>!['chat','meeting'].includes(x)))bodyErr('预设的模式列表无效');
+    if(!Array.isArray(modes)||modes.length<1||modes.length>3||new Set(modes).size!==modes.length||modes.some(x=>!['chat','meeting','call'].includes(x)))bodyErr('预设的模式列表无效');
     if(!Array.isArray(entries)||entries.length<1||entries.length>200)bodyErr('预设应包含 1–200 个条目');
-    if(new TextEncoder().encode(JSON.stringify(pack)).length>4*1024*1024)bodyErr('预设文件超过 4 MB');
+    if(modes.some(mode=>!entries.some(entry=>entry?.mode===mode)))bodyErr('所声明的预设模式没有条目，未替换任何预设');
     const reqFields=['mode','name','role','enabled','content','sort_order'];
     const optFields=new Set(['mode','name','role','enabled','content','sort_order','group','source_id','origin','raw_name']);
     return {modes,entries:entries.map((x,i)=>{
-      const valid=x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).every(k=>optFields.has(k))&&reqFields.every(k=>Object.prototype.hasOwnProperty.call(x,k))&&modes.includes(x.mode)&&['system','user','assistant'].includes(x.role)&&typeof x.name==='string'&&x.name.trim().length>0&&x.name.length<=100&&typeof x.content==='string'&&x.content.length<=60000&&typeof x.enabled==='boolean'&&Number.isInteger(x.sort_order)&&x.sort_order>=0&&x.sort_order<=10000;
-      if(!valid)bodyErr('预设条目 '+(i+1)+' 格式无效');
+      const valid=x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).every(k=>optFields.has(k))&&reqFields.every(k=>Object.prototype.hasOwnProperty.call(x,k))&&modes.includes(x.mode)&&['system','user','assistant'].includes(x.role)&&typeof x.name==='string'&&x.name.trim().length>0&&x.name.length<=100&&typeof x.content==='string'&&x.content.length<=60000&&typeof x.enabled==='boolean'&&(!Object.prototype.hasOwnProperty.call(x,'group')||typeof x.group==='string')&&Number.isInteger(x.sort_order)&&x.sort_order>=0&&x.sort_order<=10000;
+      if(!valid||(x.mode==='call'&&x.role!=='system'))bodyErr('预设条目 '+(i+1)+' 格式无效（语音通话仅支持 System 条目）');
       const group=String(x.group||inferPresetGroup(x)||'').trim().slice(0,70);
       return {mode:x.mode,name:x.name.trim(),raw_name:String(x.raw_name||x.name).trim().slice(0,100),group,source_id:String(x.source_id||''),origin:String(x.origin||'parallel'),role:x.role,enabled:x.enabled,content:x.content,sort_order:x.sort_order};
     })};
@@ -6385,7 +6386,7 @@ async function refreshSystemLogs(){
   if(state.tab==='terminal')renderTerminal();
 }
 function makePresetPackage(scope){
-  const modes=scope==='current'?[state.presetMode]:['chat','meeting'];
+  const modes=scope==='current'?[state.presetMode]:['chat','meeting','call'].filter(m=>state.presets.some(p=>p.mode===m));
   const entries=state.presets.filter(p=>modes.includes(p.mode)).sort((a,b)=>modes.indexOf(a.mode)-modes.indexOf(b.mode)||a.sort_order-b.sort_order).map(p=>({mode:p.mode,name:p.name,role:p.role,enabled:!!p.enabled,content:p.content,sort_order:p.sort_order,...(p.group?{group:p.group}:{})}));
   if(!entries.length)throw Error('当前模式没有可导出的 Prompt 条目');
   return {format:'parallel-text-preset',schemaVersion:1,name:'Parallel 自定义文字预设',exportedAt:new Date().toISOString(),modes,entries};
@@ -6397,21 +6398,26 @@ function downloadJson(value,name){
 function exportPreset(scope){const pack=makePresetPackage(scope);downloadJson(pack,'Parallel_Preset_'+(scope==='current'?state.presetMode:'all')+'_'+new Date().toISOString().slice(0,10)+'.json');toast('已导出 '+pack.entries.length+' 个预设条目，不包含账号、记忆或密钥')}
 async function choosePresetImport(file){if(!file)return;
   try{if(file.size>4*1024*1024)throw Error('预设文件不能超过 4 MB');const pack=JSON.parse(await file.text());
-    let desc='';if(pack?.format==='elsewhere-preset'&&pack.schemaVersion===1&&Array.isArray(pack.entries)&&pack.entries.length>0&&pack.entries.length<=200){
+    let desc='',importCount=pack?.entries?.length;if(pack?.format==='elsewhere-preset'&&pack.schemaVersion===1&&Array.isArray(pack.entries)&&pack.entries.length>0&&pack.entries.length<=200){
       const enCnt=pack.entries.filter(x=>x.enabled===true).length;
       const disCnt=pack.entries.length-enCnt;
       desc=`Elsewhere 自有预设 · 共 ${pack.entries.length} 个条目（${enCnt} 个启用、${disCnt} 个禁用）→ 导入至面对面小说模式`;
     }else if(pack?.format==='parallel-text-preset'&&pack.schemaVersion===1&&Array.isArray(pack.entries)&&Array.isArray(pack.modes)&&pack.entries.length>0&&pack.entries.length<=200){
-      desc=pack.modes.map(m=>(m==='chat'?'手机聊天':'面对面小说')+' '+pack.entries.filter(x=>x.mode===m).length+' 条').join('、');
+      if(!pack.modes.length||new Set(pack.modes).size!==pack.modes.length||pack.modes.some(m=>!['chat','meeting','call'].includes(m)||!pack.entries.some(x=>x?.mode===m))||pack.entries.some(x=>!pack.modes.includes(x?.mode)))throw Error('预设模式或条目不匹配，未替换任何预设');
+      const count=m=>pack.entries.filter(x=>x.mode===m).length;
+      const omitCall=!globalThis.ParallelOffline&&pack.modes.includes('call');
+      if(omitCall&&pack.modes.length===1)throw Error('本地服务版不支持语音通话预设，请使用网页版或单文件直开版导入');
+      desc=pack.modes.filter(m=>!omitCall||m!=='call').map(m=>(m==='chat'?'手机聊天':m==='call'?'语音通话':'面对面小说')+' '+count(m)+' 条').join('、');
+      if(omitCall){desc+='；本地服务版将略过语音通话 '+count('call')+' 条';importCount-=count('call');}
     }else throw Error('仅支持 Parallel 或 Elsewhere 自有预设 JSON');
     state.presetImportDraft=pack;
-    modal(`<h2>导入文字预设</h2><p>文件：${esc(file.name)}</p><p>包含：${esc(desc)}</p><div class="notice"><b>推荐使用「替换涉及模式」</b>：将完整替换为新预设的 ${pack.entries.length} 个条目，避免与系统默认保底条目叠加冲突。<br>「追加导入」会保留当前已有条目并在末尾追加。不会修改原始 JSON 文件，也不会影响聊天或 API 设置。</div>`,`<button class="btn ghost" data-action="close-modal">取消</button><button class="btn soft" data-action="apply-preset-import" data-how="append">追加导入</button><button class="btn primary" data-action="apply-preset-import" data-how="replace">替换涉及模式（推荐）</button>`);
+    modal(`<h2>导入文字预设</h2><p>文件：${esc(file.name)}</p><p>包含：${esc(desc)}</p><div class="notice"><b>推荐使用「替换涉及模式」</b>：将完整替换为新预设的 ${importCount} 个条目，避免与系统默认保底条目叠加冲突。<br>「追加导入」会保留当前已有条目并在末尾追加。不会修改原始 JSON 文件，也不会影响聊天或 API 设置。</div>`,`<button class="btn ghost" data-action="close-modal">取消</button><button class="btn soft" data-action="apply-preset-import" data-how="append">追加导入</button><button class="btn primary" data-action="apply-preset-import" data-how="replace">替换涉及模式（推荐）</button>`);
   }catch(e){state.presetImportDraft=null;toast('导入文件无效：'+e.message)}
 }
 async function applyPresetImport(how){
   const pack=state.presetImportDraft;if(!pack)throw Error('请重新选择预设文件');
   const isElsewhere=pack.format==='elsewhere-preset';
-  const result=await api('/preset-import',{import_mode:how,preset:pack});state.presetImportDraft=null;if(isElsewhere)state.presetMode='meeting';closeModal();await refreshPresets();toast(`成功导入 ${result.imported} 个 Prompt 条目（${how==='replace'?'已替换目标模式':'已追加'}）`);
+  const result=await api('/preset-import',{import_mode:how,preset:pack});state.presetImportDraft=null;if(isElsewhere)state.presetMode='meeting';else if(result.modes?.length===1)state.presetMode=result.modes[0];closeModal();await refreshPresets();toast(`成功导入 ${result.imported} 个 Prompt 条目（${how==='replace'?'已替换目标模式':'已追加'}）${result.omitted_modes?.includes('call')?'，已略过语音通话预设':''}`);
 }
 async function refreshPresets(){const d=await api('/presets');state.presets=d.entries||[];state.presetDiagnostics=d.diagnostics||{};renderTerminal()}
 function editPresetModal(p){const item=p||{id:'',name:'新 Prompt 条目',role:'system',enabled:true,content:'',mode:state.presetMode};const html=`<h2>${p?'编辑 Prompt':'新增 Prompt'}</h2><p>仅适用于「${item.mode==='chat'?'手机聊天':'面对面小说'}」模式。</p><form id="preset-edit-form"><div class="field"><label>条目名称</label><input id="pe-name" maxlength="100" value="${esc(item.name)}" required></div><div class="field"><label>Role</label><select id="pe-role">${['system','user','assistant'].map(r=>`<option ${item.role===r?'selected':''}>${r}</option>`).join('')}</select></div><div class="field"><label>Prompt 内容</label><textarea id="pe-content" rows="9" style="min-height:170px">${esc(item.content)}</textarea></div><label class="inline-row" style="font-size:12px;margin-top:12px"><input id="pe-enabled" type="checkbox" ${item.enabled?'checked':''}> 启用此条目</label></form>`;modal(html,`${p?'<button class="btn danger" data-action="delete-preset" data-id="'+esc(p.id)+'">删除</button>':''}<button class="btn ghost" data-action="close-modal">取消</button><button class="btn primary" data-action="save-preset" data-id="${esc(item.id)}">保存条目</button>`)}

@@ -113,7 +113,7 @@
 .msg-receipt.is-read{background:var(--mint);color:#205738;border-color:#8AC4A1}
 .recall-notice{align-self:center;display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:700;color:var(--muted);background:#F7EFE4;border:1.5px dashed #D8C4AC;padding:4px 12px;border-radius:99px;margin:4px auto}
 .recall-notice svg,.recall-ic svg{width:13px;height:13px;flex-shrink:0}
-/* Dedicated SillyTavern-style Meeting Novel Stage & Meeting Summary Cards */
+/* Meeting Novel Stage & Meeting Summary Cards */
 .end-meeting-btn{padding:6px 12px!important;min-height:36px;border-radius:12px!important;font-size:11.5px!important;font-weight:800!important;gap:5px!important}
 .end-meeting-btn svg{width:15px;height:15px}
 .chat-body.meeting-novel-body{padding:10px 2px 12px;background:transparent}

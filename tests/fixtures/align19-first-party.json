@@ -1,0 +1,12 @@
+{
+  "format": "parallel-text-preset",
+  "schemaVersion": 1,
+  "name": "Elsewhere → Parallel native exchange",
+  "modes": ["meeting", "call", "chat"],
+  "entries": [
+    {"mode":"meeting","name":"对白","role":"assistant","enabled":false,"content":"第一行\n第二行 {{char}}","sort_order":15,"group":"自定义分组"},
+    {"mode":"chat","name":"短信","role":"system","enabled":true,"content":"手机对话 {{user}}","sort_order":7},
+    {"mode":"meeting","name":"开场","role":"user","enabled":true,"content":"开场，不替对方说话。","sort_order":2,"group":"自定义分组"},
+    {"mode":"call","name":"电话","role":"system","enabled":false,"content":"只写通话内容","sort_order":4}
+  ]
+}

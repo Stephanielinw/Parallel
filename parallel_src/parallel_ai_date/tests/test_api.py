@@ -32,6 +32,38 @@ class ParallelAPITest(unittest.TestCase):
     def create(self,name,role='',sources=None):
         return self.call('/profile',{'name':name,'age':26,'gender':'male','interested_in':['all'],'min_age':18,'max_age':65,'intent':'认识新朋友','bio':'喜欢咖啡','interests':['咖啡'],'sources':sources or [],'avatar':'','role_character_id':role,'role_hint':''})['profile']
 
+    def test_align19_first_party_scope_and_omitted_modes(self):
+        fixture=Path(__file__).resolve().parents[3]/'tests'/'fixtures'/'align19-first-party.json'
+        pack=json.loads(fixture.read_text(encoding='utf-8'))
+        def presets():return self.call('/presets')['entries']
+        baseline=presets()
+        try:
+            meeting=[e for e in pack['entries'] if e['mode']=='meeting']
+            err=self.call('/preset-import',{'import_mode':'replace','preset':{**pack,'entries':meeting,'modes':['meeting','chat']}},400)
+            self.assertIn('没有条目',err['error'])
+            self.assertEqual(presets(),baseline)
+            unsupported=[e for e in pack['entries'] if e['mode']=='call']
+            err=self.call('/preset-import',{'import_mode':'replace','preset':{**pack,'entries':unsupported,'modes':['call']}},400)
+            self.assertIn('语音通话',err['error'])
+            self.assertEqual(presets(),baseline)
+            resp=self.call('/preset-import',{'import_mode':'replace','preset':pack})
+            self.assertEqual(resp['modes'],['meeting','chat'])
+            self.assertEqual(resp['omitted_modes'],['call'])
+            self.assertEqual(resp['imported'],3)
+            saved=[e for e in presets() if e['mode']=='meeting']
+            self.assertEqual([(e['name'],e['role'],e['enabled'],e['group']) for e in saved],[('开场','user',True,'自定义分组'),('对白','assistant',False,'自定义分组')])
+            self.assertEqual(saved[1]['content'],'第一行\n第二行 {{char}}')
+            self.call('/preset',{'id':saved[1]['id'],'mode':'meeting','name':'对白','role':'assistant','enabled':False,'content':saved[1]['content']})
+            self.assertEqual(next(e for e in presets() if e['id']==saved[1]['id'])['group'],'自定义分组')
+        finally:
+            # This HTTP suite shares a scratch database; restore its test state.
+            with server.connect() as db:
+                db.execute('DELETE FROM presets')
+                columns=[r['name'] for r in db.execute('PRAGMA table_info(presets)')]
+                db.executemany('INSERT INTO presets ('+','.join(columns)+') VALUES ('+','.join('?' for _ in columns)+')',
+                    [[e.get(col,e.get('group','') if col=='preset_group' else None) for col in columns] for e in baseline])
+                db.commit()
+
     def test_chat_reasoning_output_guard(self):
         leak='思维过程：\n\n1. **分析当前情境与对话背景**：\n* 方案A：候选台词|||候选二。\n4. **符合规范**：\n* 语气自然。真实台词。|||第二句。'
         self.assertIsNone(server.guard_chat_reasoning(leak))

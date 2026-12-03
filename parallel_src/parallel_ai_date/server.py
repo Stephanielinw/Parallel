@@ -72,21 +72,23 @@ def infer_preset_group(name=''):
 
 def validate_preset_package(pack):
     """Only Parallel-owned or Elsewhere-owned JSON format."""
+    if isinstance(pack,dict) and len(json.dumps(pack,ensure_ascii=False,separators=(',',':')).encode('utf8'))>4*1024*1024:
+        raise ValueError('预设文件超过 4 MB')
     if isinstance(pack,dict) and pack.get('format')=='elsewhere-preset':
-        if pack.get('schemaVersion')!=1 or not isinstance(pack.get('entries'),list) or not 1<=len(pack['entries'])<=200:
+        if type(pack.get('schemaVersion')) is not int or pack['schemaVersion']!=1 or not isinstance(pack.get('entries'),list) or not 1<=len(pack['entries'])<=200:
             raise ValueError('Elsewhere 自有预设结构无效')
         entries=[];ids=set()
         for i,x in enumerate(pack['entries']):
             if not isinstance(x,dict) or not isinstance(x.get('id'),str) or x['id'] in ids or not isinstance(x.get('name'),str) or not x['name'].strip() or not isinstance(x.get('content'),str) or len(x['content'])>60000 or x.get('role') not in ('system','user','assistant') or type(x.get('enabled')) is not bool:
                 raise ValueError(f'Elsewhere 条目 {i+1} 格式无效')
-            ids.add(x['id']);group=str(x.get('group','')).strip()[:70];name=x['name'].strip()
+            ids.add(x['id']);group=str(x.get('group') or '').strip()[:70];name=x['name'].strip()
             label=((group+' / ') if group else '')+name
             entries.append({'mode':'meeting','name':label[:100],'raw_name':name[:100],'group':group,'source_id':x['id'],'origin':'elsewhere','role':x['role'],'enabled':x['enabled'],'content':x['content'],'sort_order':i})
         return ['meeting'],entries
     if not isinstance(pack,dict) or pack.get('format')!=PRESET_FORMAT or type(pack.get('schemaVersion')) is not int or pack['schemaVersion']!=PRESET_VERSION:
-        raise ValueError('仅支持 Parallel 自有预设 JSON（v1），不支持第三方预设格式')
+        raise ValueError('仅支持 Parallel 或 Elsewhere 自有预设 JSON（v1）')
     modes=pack.get('modes');entries=pack.get('entries')
-    if not isinstance(modes,list) or not 1<=len(modes)<=2 or any(x not in ('chat','meeting') for x in modes) or len(set(modes))!=len(modes):
+    if not isinstance(modes,list) or not 1<=len(modes)<=3 or any(x not in ('chat','meeting','call') for x in modes) or len(set(modes))!=len(modes):
         raise ValueError('预设的模式列表无效')
     if not isinstance(entries,list) or not 1<=len(entries)<=200:
         raise ValueError('预设应包含 1–200 个条目')
@@ -96,25 +98,27 @@ def validate_preset_package(pack):
     for i,e in enumerate(entries):
         if not isinstance(e,dict) or not required_keys.issubset(set(e)) or not set(e).issubset(allowed_keys):
             raise ValueError(f'预设条目 {i+1} 格式无效')
-        if e['mode'] not in modes or e['role'] not in ('system','user','assistant'):
-            raise ValueError(f'预设条目 {i+1} 角色或模式无效')
+        if e['mode'] not in modes or e['role'] not in ('system','user','assistant') or (e['mode']=='call' and e['role']!='system'):
+            raise ValueError(f'预设条目 {i+1} 角色或模式无效（语音通话仅支持 System 条目）')
         if not isinstance(e['name'],str) or not e['name'].strip() or len(e['name'])>100:
             raise ValueError(f'预设条目 {i+1} 名称无效')
         if not isinstance(e['content'],str) or len(e['content'])>60000:
             raise ValueError(f'预设条目 {i+1} 正文过长或无效')
         if type(e['enabled']) is not bool or type(e['sort_order']) is not int or not 0<=e['sort_order']<=10000:
             raise ValueError(f'预设条目 {i+1} 启停或排序值无效')
+        if 'group' in e and not isinstance(e['group'],str):
+            raise ValueError(f'预设条目 {i+1} 分组无效')
         nm=e['name'].strip()
         grp=str(e.get('group') or infer_preset_group(nm)).strip()[:70]
         output.append({'mode':e['mode'],'name':nm,'role':e['role'],'enabled':e['enabled'],'content':e['content'],'sort_order':e['sort_order'],'group':grp})
-    if len(json.dumps(pack,ensure_ascii=False).encode('utf8'))>4*1024*1024:
-        raise ValueError('预设文件超过 4 MB')
+    if set(modes)!={e['mode'] for e in output}:
+        raise ValueError('所声明的预设模式没有条目，未替换任何预设')
     return modes,output
 
 def preset_row_dict(x):
     d=dict(x)
     d['enabled']=bool(d['enabled'])
-    d['group']=infer_preset_group(d.get('name',''))
+    d['group']=d.pop('preset_group','') or infer_preset_group(d.get('name',''))
     return d
 
 def diagnose_presets(db,mode='meeting'):
@@ -227,6 +231,9 @@ def init_db():
         for name in ('summary_source','summary_edited_at','finished_at'):
             if name not in meeting_cols:
                 db.execute("ALTER TABLE meetings ADD COLUMN "+name+" TEXT NOT NULL DEFAULT ''")
+        preset_cols={r['name'] for r in db.execute('PRAGMA table_info(presets)')}
+        if 'preset_group' not in preset_cols:
+            db.execute("ALTER TABLE presets ADD COLUMN preset_group TEXT NOT NULL DEFAULT ''")
         # A server restart cannot leave a real request in flight.
         for row in db.execute("SELECT * FROM chat_queue WHERE status='inflight'").fetchall():
             sources=parse_json(row['inflight_sources'],[]);pending=parse_json(row['pending'],[])
@@ -234,7 +241,7 @@ def init_db():
             db.execute("UPDATE chat_queue SET pending=?,status='idle',inflight='',inflight_sources='[]',blocked=1,recovery_kind='interrupted' WHERE profile_id=? AND character_id=?",(js(merged),row['profile_id'],row['character_id']))
         if db.execute('SELECT COUNT(*) FROM presets').fetchone()[0]==0:
             for i,p in enumerate(DEFAULT_PRESETS):
-                db.execute('INSERT INTO presets VALUES (?,?,?,?,?,?,?)',(p['id'],p['mode'],p['name'],int(p['enabled']),p['role'],p['content'],i))
+                db.execute('INSERT INTO presets (id,mode,name,enabled,role,content,sort_order) VALUES (?,?,?,?,?,?,?)',(p['id'],p['mode'],p['name'],int(p['enabled']),p['role'],p['content'],i))
         sanitize_stored_db(db)
         db.commit()
     if not SECRETFILE.exists():
@@ -4662,14 +4669,19 @@ class Handler(BaseHTTPRequestHandler):
                     how=data.get('import_mode')
                     if how not in ('append','replace'):raise ValueError('请选择追加或替换预设')
                     modes,entries=validate_preset_package(data.get('preset'))
+                    omitted_modes=[mode for mode in modes if mode=='call']
+                    if omitted_modes:
+                        modes=[mode for mode in modes if mode!='call']
+                        entries=[e for e in entries if e['mode']!='call']
+                    if not modes:raise ValueError('本地服务版不支持语音通话预设，请使用网页版或单文件直开版导入')
                     if how=='replace':
                         for mode in modes:db.execute('DELETE FROM presets WHERE mode=?',(mode,))
                     for mode in modes:
                         offset=db.execute('SELECT COALESCE(MAX(sort_order),-1)+1 FROM presets WHERE mode=?',(mode,)).fetchone()[0]
                         ordered=sorted((e for e in entries if e['mode']==mode), key=lambda e:e['sort_order'])
                         for pos,e in enumerate(ordered):
-                            db.execute('INSERT INTO presets VALUES (?,?,?,?,?,?,?)',(uid(),mode,e['name'],int(e['enabled']),e['role'],e['content'],offset+pos))
-                    db.commit();return self.respond({'ok':True,'imported':len(entries),'modes':modes,'diagnostics':{'chat':diagnose_presets(db,'chat'),'meeting':diagnose_presets(db,'meeting')}})
+                            db.execute('INSERT INTO presets (id,mode,name,enabled,role,content,sort_order,preset_group) VALUES (?,?,?,?,?,?,?,?)',(uid(),mode,e['name'],int(e['enabled']),e['role'],e['content'],offset+pos,e.get('group','')))
+                    db.commit();return self.respond({'ok':True,'imported':len(entries),'modes':modes,'omitted_modes':omitted_modes,'diagnostics':{'chat':diagnose_presets(db,'chat'),'meeting':diagnose_presets(db,'meeting')}})
                 if route=='/api/preset':
                     action=data.get('action');id=data.get('id')
                     if action=='delete':
@@ -4699,10 +4711,11 @@ class Handler(BaseHTTPRequestHandler):
                         db.commit();return self.respond({'ok':True})
                     mode=data.get('mode','chat');role=data.get('role','system')
                     if mode not in ('chat','meeting') or role not in ('system','user','assistant'):raise ValueError('模式或角色无效')
-                    old=db.execute('SELECT id,sort_order FROM presets WHERE id=?',(id,)).fetchone() if id else None
+                    old=db.execute('SELECT id,sort_order,preset_group FROM presets WHERE id=?',(id,)).fetchone() if id else None
                     id=id or uid();name=str(data.get('name','新条目')).strip()[:100];content=str(data.get('content',''))[:60000];enabled=int(bool(data.get('enabled',True)))
                     order=old['sort_order'] if old else db.execute('SELECT COALESCE(MAX(sort_order),-1)+1 FROM presets WHERE mode=?',(mode,)).fetchone()[0]
-                    db.execute('INSERT OR REPLACE INTO presets VALUES (?,?,?,?,?,?,?)',(id,mode,name,enabled,role,content,order));db.commit();return self.respond({'ok':True,'id':id})
+                    group=str(data.get('group',old['preset_group'] if old else '') or '').strip()[:70]
+                    db.execute('INSERT OR REPLACE INTO presets (id,mode,name,enabled,role,content,sort_order,preset_group) VALUES (?,?,?,?,?,?,?,?)',(id,mode,name,enabled,role,content,order,group));db.commit();return self.respond({'ok':True,'id':id})
                 if route=='/api/photo-description':
                     cid=data.get('characterId');c=BY_ID.get(cid)
                     if not c:raise ValueError('角色不存在')
