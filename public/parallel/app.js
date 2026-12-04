@@ -2714,7 +2714,7 @@ function openCharacterHubModal(editingNick=false){
       <button type="button" class="char-hub-item" data-action="open-surveillance" title="查看角色此刻在哪、在做什么，或选择日期查看过往角色经历">
         <span class="char-hub-ic">${I('monitor')}</span>
         <b>实时监控</b>
-        <small>${esc(curLoc?`此刻在：${curLoc}`:'查看实时画面与过往行踪')}</small>
+        <small>${esc(surv?.current?.is_unconfirmed?'当前去向未确认':curLoc?`此刻在：${curLoc}`:'查看实时画面与过往行踪')}</small>
       </button>
       <button type="button" class="char-hub-item" data-action="open-diary" title="每日 00:00 根据前日监控自动生成角色私密日记，可按日期翻阅过往">
         <span class="char-hub-ic">${I('diary')}</span>
@@ -2753,7 +2753,7 @@ async function saveCharacterNickname(nickValue){
     toast(clean?`已将备注修改为「${clean}」`:`已恢复显示原名「${thread.character.name}」`);
   }catch(e){toast('修改备注失败：'+e.message)}
 }
-async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly=false){
+async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly=false,retryLife=false){
   const thread=state.threads.find(x=>x.character.id===state.threadId);
   if(!thread||!state.activeId)return;
   const c=thread.character;
@@ -2761,7 +2761,7 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
   const pid=state.activeId,scope=beginPairModalRequest(pid,c.id);
   try{
     const settingsOpen=readOnly&&document.querySelector('.surv-life-settings')?.open,scrollTop=readOnly?document.querySelector('#modal-root .modal')?.scrollTop||0:0;
-    const data=await api('/surveillance',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh),readOnly:Boolean(readOnly)});
+    const data=await api('/surveillance',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh),readOnly:Boolean(readOnly),retryLife:Boolean(retryLife)});
     if(!ownsPairModalRequest(scope))return;
     if(data.isToday!==false)state.surveillanceMap[typingPair(pid,c.id)]=data;
     if(forceRefresh&&data.apiError){
@@ -2792,15 +2792,15 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
         </div>
       </div>
       ${isToday&&globalThis.ParallelOffline?`<details class="surv-life-settings"><summary>独立生活设置 · 最近24小时 ${Number(data.lifeUsed||0)}/${Number(data.lifeDailyLimit||4)} 次</summary><p class="caption">开启后，网页在前台时自动为匹配角色安排生活；查看既有记录不重复请求，失败仍占额度。</p><div class="row">${[1,2,4,8,16].map(n=>`<button type="button" class="btn soft tiny-btn" data-action="surv-life-limit" data-limit="${n}" ${n===data.lifeDailyLimit?'disabled':''}>${n}</button>`).join('')}<button type="button" class="btn soft tiny-btn" data-action="surv-life-auto" data-enabled="${data.lifeAuto?'false':'true'}">${data.lifeAuto?'暂停自动安排':'开启自动安排'}</button></div></details>`:''}
-      ${data.bgError?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>上次自动生成监控未成功（${esc(data.bgError.error_code)}：${esc(data.bgError.title)}），当前展示已保留的有效日程。</span></div>`:''}
+      ${data.recovery?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>${data.recovery.failed?'生活安排生成未成功。':'见面后的生活安排尚未生成。'} ${data.recovery.available?'重试只补生活安排，不改见面记录。':'最近 24 小时的生活安排额度已用完。'}</span><button type="button" class="btn soft tiny-btn" data-action="retry-surveillance-life" data-date="${esc(curDateVal)}" ${data.recovery.available?'':'disabled'}>重试生活安排</button></div>`:data.bgError?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>上次生成监控未成功（${esc(data.bgError.title)}），已保留原记录。</span></div>`:''}
       ${isToday?`<div class="surv-live-card">
         <div class="surv-live-head">
           <span class="surv-live-badge"><i class="surv-live-dot"></i> 当前动态</span>
           <span class="surv-live-time">${esc(cur.start||'00:00')}</span>
         </div>
-        <div class="surv-live-loc">${I('map')}<span>${esc(cur.location||`${c.name}的常去地点`)}</span></div>
+        <div class="surv-live-loc">${I('map')}<span>${esc(cur.is_unconfirmed?'当前去向未确认':cur.location||`${c.name}的常去地点`)}</span></div>
         <div class="surv-live-act">${esc(cur.activity||'正在处理日常事务')}</div>
-        <div class="surv-live-scene">${esc(cur.scene||`${c.name}正在当下所在的位置处理日常事务。`)}</div>
+        <div class="surv-live-scene">${esc(cur.is_unconfirmed?(cur.last_confirmed_location?'上次确认地点：'+cur.last_confirmed_location:''):(cur.scene||`${c.name}正在当下所在的位置处理日常事务。`))}</div>
         ${state.chatMode==='meeting'?`<div class="surv-live-actions"><button type="button" class="btn soft tiny-btn" data-action="surv-close-meeting">结束本次见面</button></div>`:(!cur.is_planned&&!cur.is_unconfirmed&&cur.location?`<div class="surv-live-actions"><button type="button" class="btn primary tiny-btn" data-action="surv-enter-meeting" data-loc="${esc(cur.location)}">${I('map')} 前往此处与 TA 见面</button></div>`:'')}
       </div>`:''}
       <div class="surv-section-head">
@@ -4655,6 +4655,12 @@ if(a==='open-date-picker'){
 }
 if(a==='open-surveillance')return openSurveillanceModal(false,'');
 if(a==='refresh-surveillance')return openSurveillanceModal(true,el.dataset.date||'');
+if(a==='retry-surveillance-life'){
+ if(el.disabled)return;
+ el.disabled=true;el.textContent='正在重试…';
+ try{return await openSurveillanceModal(false,el.dataset.date||'',false,true)}
+ finally{if(el.isConnected){el.disabled=false;el.textContent='重试生活安排'}}
+}
     if(a==='surv-life-limit'||a==='surv-life-auto'){try{const result=await api('/settings',a==='surv-life-limit'?{life_daily_limit:Number(el.dataset.limit)}:{life_auto_enabled:el.dataset.enabled==='true'});state.settings=result.settings;return openSurveillanceModal(false);}catch(e){toast(e.message);return;}}
 if(a==='select-surv-date')return openSurveillanceModal(false,el.dataset.date||'');
 if(a==='open-diary')return openDiaryModal('',false);

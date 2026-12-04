@@ -201,7 +201,7 @@
     const legacyPending=Boolean(active?.source==='meeting_shift'&&rec.post_meeting_id&&
       (active?.is_unconfirmed||String(active?.id||'').startsWith('slot_meeting_shift_'))&&!active?.is_planned);
     const display=legacyPending?{
-      ...active,is_unconfirmed:true,status:'见面后去向待核实',
+      ...active,last_confirmed_location:active.location,location:'地点未确认',is_unconfirmed:true,status:'见面后去向待核实',
       activity:'见面结束，等待后续日程更新',
       scene:''
     }:active;
@@ -262,6 +262,9 @@
       source:'meeting_shift',meeting_id:meetingRecord.id,is_unconfirmed:true
     };
     rec.slots=overlayActualSlots(rec.slots,[known]);
+    if(rec.post_meeting_id!==meetingRecord.id||rec.post_meeting_anchor!==meetingRecord.ended_at){
+      for(const k of ['planned_at','evidence_at','retry_at','attempts','attempted_at','simulated_at'])delete rec['post_meeting_'+k];
+    }
     rec.post_meeting_anchor=meetingRecord.ended_at;
     rec.post_meeting_location=loc;
     rec.post_meeting_id=meetingRecord.id;
@@ -458,7 +461,7 @@
       }catch(e){
         // Do not silently freeze at "just ended meeting" for the entire day.
         const stillCurrent=getOrInitSurveillance(p,c,localDateStr(anchor));
-        if(stillCurrent===rec&&!characterFrozen(p.id,c.id)&&relation(p.id,c.id)?.mode!=='meeting'&&rec.post_meeting_id===meetingId&&rec.post_meeting_anchor===meetingAnchor){
+        if(stillCurrent===rec&&!characterFrozen(p.id,c.id)&&!currentVoiceCall(p.id,c.id)&&freezeEpoch(p.id,c.id)===epoch&&(relation(p.id,c.id)?.remote?.revision||0)===remoteRevision&&relation(p.id,c.id)?.mode!=='meeting'&&localDateStr(anchor)===localDateStr()&&rec.post_meeting_id===meetingId&&rec.post_meeting_anchor===meetingAnchor){
           const attempts=Math.min(8,Number(rec.post_meeting_attempts||0)+1);
           rec.post_meeting_attempts=attempts;
           rec.post_meeting_retry_at=Date.now()+Math.min(20*60000,(2**Math.min(attempts-1,4))*2*60000);
@@ -636,6 +639,22 @@
     }).join('\n').slice(-3500);
   };
   const pendingDailyLife=new Map();
+  function surveillanceRecovery(p,c,rec){
+    if(!rec||rec.date!==localDateStr()||pub().mode!=='live'||characterFrozen(p.id,c.id)||
+      relation(p.id,c.id)?.mode==='meeting'||currentVoiceCall(p.id,c.id))return null;
+    const error=db.bgErrors?.[pairKey(p.id,c.id)]?.surveillance;
+    const errorAt=Date.parse(error?.updated_at||'');
+    const bg=Number.isFinite(errorAt)&&localDateStr(errorAt)===rec.date?error:null;
+    const hasAnchor=Boolean(rec.post_meeting_anchor&&rec.post_meeting_id);
+    const realPlan=hasAnchor&&rec.slots.some(s=>String(s.id||'').startsWith('slot_replanned_'+rec.post_meeting_id+'_'));
+    const brokenAnchor=hasAnchor&&!realPlan&&rec.slots.some(s=>s.meeting_id===rec.post_meeting_id&&
+      s.source==='meeting_shift'&&!s.is_planned&&(s.is_unconfirmed||String(s.id||'').startsWith('slot_meeting_shift_')));
+    if(!brokenAnchor&&!bg)return null;
+    if(hasAnchor&&!db.meetings?.some(m=>m.id===rec.post_meeting_id&&m.profile_id===p.id&&m.character_id===c.id&&m.ended_at===rec.post_meeting_anchor&&m.entries?.some(e=>e.sender==='user')))return null;
+    const now=Date.now();
+    if(hhmmToMin(fmtHHMM(now))>=1437)return null;
+    return {kind:hasAnchor?'after-meeting':'daily',failed:Boolean(bg||rec.post_meeting_attempts),available:lifeRequestCount(now)<lifeRequestLimit(),after:Number((hasAnchor?rec.post_meeting_retry_at:rec.daily_surveillance_retry_at)||0)};
+  }
   async function ensureLiveSurveillance(p,c,forceRefresh=false,targetDate=''){
     const key=pairKey(p.id,c.id)+'|'+(targetDate||localDateStr());
     if(pendingDailyLife.has(key))return pendingDailyLife.get(key);
@@ -655,13 +674,13 @@
     if(dStr===today&&rec.post_meeting_anchor&&rec.post_meeting_id){
       // Earlier versions saved a full-day "just ended meeting" placeholder even
       // when the replan model failed. Upgrade those saves without touching scenes.
-      const oldPlan=rec.slots.some(x=>String(x.id||'').startsWith('slot_replanned_')&&x.meeting_id===rec.post_meeting_id);
+      const oldPlan=rec.slots.some(x=>String(x.id||'').startsWith('slot_replanned_'+rec.post_meeting_id+'_'));
       if(oldPlan&&!rec.post_meeting_planned_at){
         rec.post_meeting_planned_at=rec.updated_at||rec.post_meeting_anchor;
         rec.post_meeting_evidence_at=rec.post_meeting_anchor;
       }
       const meeting=(db.meetings||[]).find(x=>x.id===rec.post_meeting_id&&x.profile_id===p.id&&x.character_id===c.id);
-      const now=Date.now(),lastPlan=Date.parse(rec.post_meeting_planned_at||'')||0;
+      const now=Date.now(),lastPlan=oldPlan||surveillanceRecovery(p,c,rec)?.kind!=='after-meeting'?Date.parse(rec.post_meeting_planned_at||'')||0:0;
       const laterChat=messagesOf(p.id,c.id).filter(m=>m.mode==='chat'&&!m.recalled&&m.engine!=='recalled'&&!isChatArtifact(m))
         .some(m=>{const at=Date.parse(m.created_at);return Number.isFinite(at)&&at>Date.parse(rec.post_meeting_evidence_at||rec.post_meeting_anchor||'')&&at<=now;});
       const staleForChat=Boolean(lastPlan&&laterChat&&now-lastPlan>=15*60000);
@@ -674,6 +693,7 @@
       return rec;
     }
     if(rec.engine==='live'&&!forceRefresh)return rec;
+    if(!forceRefresh&&Date.now()<Number(rec.daily_surveillance_retry_at||0))return rec;
     if(!await reserveLifeRequest(rec))return rec;
     // Capture the current scene/ledger authority before a potentially slow model request.
     const authority=()=>JSON.stringify([freezeEpoch(p.id,c.id),currentVoiceCall(p.id,c.id)?.id||'',rec.live_override||null,rec.post_meeting_id||'',rec.post_meeting_anchor||'',relation(p.id,c.id)?.mode||'',relation(p.id,c.id)?.active_meeting_id||'',remoteContext(relation(p.id,c.id),Date.now())||'']);
@@ -695,7 +715,8 @@
       const parsed=JSON.parse(out);
       // Do not apply an obsolete schedule after a new encounter, freeze, restore or date rollover.
       if(characterFrozen(p.id,c.id)||getOrInitSurveillance(p,c,dStr)!==rec||requestedAuthority!==authority()||dStr===today&&(localDateStr()!==today||relation(p.id,c.id)?.mode==='meeting'))return rec;
-      if(Array.isArray(parsed?.slots)&&parsed.slots.length>=5){
+      if(!Array.isArray(parsed?.slots)||parsed.slots.length<5||parsed.slots.some(s=>!s||typeof s!=='object'))throw Error('日程未返回足够的有效时间段');
+      {
         const cutoff=dStr===today?hhmmToMin(fmtHHMM(requestedAt)):1439;
         const elapsed=wasLive?rec.slots.flatMap(s=>hhmmToMin(s.start)<cutoff?[hhmmToMin(s.end)>cutoff?{...s,end:minToHHMM(cutoff)}:s]:[]):[];
         const preserved=elapsedLifeRows(rec.slots.filter(s=>['meeting','chat_update','meeting_shift','life_simulation'].includes(s.source)),cutoff);
@@ -713,11 +734,14 @@
         rec.slots=overlayActualSlots(overlayActualSlots(overlayActualSlots(aiSlots.map(slot=>verifiedSlotForDisplay(c,slot)),elapsed),simulation),preserved);
         if(catchUp)rec.life_simulated_at=stamp();
         rec.engine='live';
+        delete rec.daily_surveillance_retry_at;
         rec.updated_at=stamp();
         clearBgError(p.id,c.id,'surveillance');
         save();
       }
     }catch(e){
+      if(characterFrozen(p.id,c.id)||getOrInitSurveillance(p,c,dStr)!==rec||requestedAuthority!==authority()||localDateStr()!==today)return rec;
+      rec.daily_surveillance_retry_at=Date.now()+2*60000;
       recordBgError(p.id,c.id,'surveillance',e.apiError||{message:String(e.message||e)});
       if(forceRefresh)rec._lastApiError=e.apiError||null;
     }
@@ -760,7 +784,9 @@
         lockedCount++;
       }
     }
-    const bgErr=db.bgErrors?.[pairKey(p.id,c.id)]?.surveillance||null;
+    const recentError=db.bgErrors?.[pairKey(p.id,c.id)]?.surveillance;
+    const errorAt=Date.parse(recentError?.updated_at||'');
+    const bgErr=Number.isFinite(errorAt)&&localDateStr(errorAt)===selDate?recentError:null;
     const apiErr=rec._lastApiError||null;
     delete rec._lastApiError;
     return {
@@ -779,7 +805,8 @@
       totalSlotsCount:rec.slots.length,
       lockedCount,
       lifeDailyLimit:lifeRequestLimit(),lifeUsed:lifeRequestCount(),lifeAuto:db.connection.life_auto_enabled===true,
-      bgError:bgErr,
+      recovery:isToday?surveillanceRecovery(p,c,rec):null,
+      bgError:isToday?bgErr:null,
       apiError:apiErr
     };
   };

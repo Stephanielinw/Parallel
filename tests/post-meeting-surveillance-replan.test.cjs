@@ -34,7 +34,7 @@ const initialSurv={byDate:{'2026-11-22':{
     {id:'slot_meeting_shift_'+meetingId+'_591',start:'09:51',end:'23:59',location:'宿舍外廊露台',status:'见面后安排待定',activity:'刚结束见面，尚未确认离开当前地点',scene:'角色仍在露台',source:'meeting_shift',meeting_id:meetingId}
   ]
 }}};
-function makeEngine(failOnce=false,beforeReply){
+function makeEngine(failOnce=false,beforeReply,modifyPack){
   const calls=[],storage=new Map(),win={};let attempted=0;
   const fetchMock=async(url,opts)=>{
     const data=JSON.parse(opts.body),system=data.messages.find(x=>x.role==='system')?.content||'';
@@ -64,6 +64,7 @@ function makeEngine(failOnce=false,beforeReply){
   pack.data.connection.api_key='mock-no-real-requests';
   pack.data.connection.model='mock';
   pack.data.connection.auto_translate=false;
+  if(modifyPack)modifyPack(pack.data);
   engine.importData(JSON.stringify(pack));
   return {engine,calls};
 }
@@ -112,6 +113,8 @@ function makeEngine(failOnce=false,beforeReply){
   const failed=await b.engine.request('/surveillance',pair);
   assert.equal(b.calls.length,1);
   assert.equal(failed.current.is_unconfirmed,true,'legacy placeholder is labeled unconfirmed after a failed retry');
+  assert.equal(failed.current.location,'地点未确认');
+  assert.equal(failed.current.last_confirmed_location,'宿舍外廊露台');
   assert(failed.bgError,'a failed replan has a visible diagnostic');
   await b.engine.request('/surveillance',pair);
   assert.equal(b.calls.length,1,'failed replan respects retry cooldown');
@@ -121,6 +124,38 @@ function makeEngine(failOnce=false,beforeReply){
   assert.equal(recovered.current.is_planned,true);
   assert.equal(recovered.current.location,'U.B.C.S.训练区');
   assert(!recovered.bgError,'successful replan clears its background error');
+  now=Date.parse('2026-11-22T13:05:00-08:00');
+  const stuck=makeEngine(true,null,data=>{
+    const rec=data.surveillance[key].byDate['2026-11-22'];
+    rec.engine='live';
+    rec.post_meeting_planned_at='2026-11-22T16:35:00.000Z';
+    rec.post_meeting_evidence_at=rec.post_meeting_planned_at;
+  });
+  await stuck.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
+  const stale=await stuck.engine.request('/surveillance',pair);
+  assert.equal(stuck.calls.length,1,'new meeting placeholder disqualifies a stale success marker from an earlier meeting');
+  assert.equal(stale.recovery.kind,'after-meeting');assert.equal(stale.recovery.failed,true);assert.equal(stale.recovery.available,true);
+  const original=JSON.parse(stuck.engine.exportData()).data;
+  const [retried]=await Promise.all([stuck.engine.request('/surveillance',{...pair,retryLife:true}),stuck.engine.request('/surveillance',{...pair,retryLife:true})]);
+  assert.equal(stuck.calls.length,2,'manual retry bypasses cooldown but a double click joins one paid call');
+  assert.equal(retried.current.location,'U.B.C.S.训练区');assert.equal(retried.recovery,null);
+  const after=JSON.parse(stuck.engine.exportData()).data;
+  assert.deepEqual(after.meetings,original.meetings);assert.deepEqual(after.messages,original.messages);
+  await stuck.engine.request('/surveillance',{...pair,retryLife:true});
+  await stuck.engine.request('/surveillance',{...pair,date:'2026-11-21',retryLife:true});
+  assert.equal(stuck.calls.length,2,'retry is limited to a current unresolved life plan, never an archived day');
+  const limited=makeEngine(true);
+  await limited.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',life_daily_limit:1,auto_translate:false});
+  const lv=await limited.engine.request('/surveillance',pair);assert.equal(lv.recovery.available,false);
+  await limited.engine.request('/surveillance',{...pair,retryLife:true});assert.equal(limited.calls.length,1,'manual retry cannot spend above the existing user setting');
+  const auto=makeEngine(true);
+  await auto.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',life_auto_enabled:true,auto_translate:false});
+  await auto.engine.request('/surveillance',pair);
+  now+=3*60000;
+  await auto.engine.request('/surveillance-life-tick',{profileId:p.id,allow:true});
+  const autoRecovered=await auto.engine.request('/surveillance',{...pair,readOnly:true});
+  assert.equal(auto.calls.length,2,'a paused post-meeting replan resumes from an eligible background tick');
+  assert.equal(autoRecovered.current.location,'U.B.C.S.训练区');
   now=Date.parse('2026-11-22T23:50:00-08:00');
   const delayed=makeEngine(false,()=>{now=Date.parse('2026-11-23T00:05:00-08:00');});
   await delayed.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
@@ -128,6 +163,7 @@ function makeEngine(failOnce=false,beforeReply){
   const old=JSON.parse(delayed.engine.exportData()).data.surveillance[key].byDate['2026-11-22'];
   assert(!old.slots.some(s=>String(s.id).startsWith('slot_replanned_')),'a result from yesterday must not rewrite yesterday after rollover');
   assert(ui.includes('当前动态')&&ui.includes('今日足迹')&&!ui.includes('尚未现场确认')&&!ui.includes('当前地点未确认 · 请先在聊天中约定'),'daily surveillance uses clean presentation');
+  assert(ui.includes('当前去向未确认')&&ui.includes('上次确认地点：')&&ui.includes('data-action="retry-surveillance-life"'));
   assert(ui.includes('!cur.is_planned&&!cur.is_unconfirmed'),'unconfirmed location still cannot offer a direct meeting action');
   console.log('Post-meeting surveillance: old stuck save recovers, scene+SMS grounding, cooldown/retry, independent schedule, safe archive and simplified daily display passed.');
 })().catch(e=>{console.error(e);process.exitCode=1});

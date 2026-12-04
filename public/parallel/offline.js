@@ -2467,7 +2467,7 @@
     const legacyPending=Boolean(active?.source==='meeting_shift'&&rec.post_meeting_id&&
       (active?.is_unconfirmed||String(active?.id||'').startsWith('slot_meeting_shift_'))&&!active?.is_planned);
     const display=legacyPending?{
-      ...active,is_unconfirmed:true,status:'见面后去向待核实',
+      ...active,last_confirmed_location:active.location,location:'地点未确认',is_unconfirmed:true,status:'见面后去向待核实',
       activity:'见面结束，等待后续日程更新',
       scene:''
     }:active;
@@ -2528,6 +2528,9 @@
       source:'meeting_shift',meeting_id:meetingRecord.id,is_unconfirmed:true
     };
     rec.slots=overlayActualSlots(rec.slots,[known]);
+    if(rec.post_meeting_id!==meetingRecord.id||rec.post_meeting_anchor!==meetingRecord.ended_at){
+      for(const k of ['planned_at','evidence_at','retry_at','attempts','attempted_at','simulated_at'])delete rec['post_meeting_'+k];
+    }
     rec.post_meeting_anchor=meetingRecord.ended_at;
     rec.post_meeting_location=loc;
     rec.post_meeting_id=meetingRecord.id;
@@ -2724,7 +2727,7 @@
       }catch(e){
         // Do not silently freeze at "just ended meeting" for the entire day.
         const stillCurrent=getOrInitSurveillance(p,c,localDateStr(anchor));
-        if(stillCurrent===rec&&!characterFrozen(p.id,c.id)&&relation(p.id,c.id)?.mode!=='meeting'&&rec.post_meeting_id===meetingId&&rec.post_meeting_anchor===meetingAnchor){
+        if(stillCurrent===rec&&!characterFrozen(p.id,c.id)&&!currentVoiceCall(p.id,c.id)&&freezeEpoch(p.id,c.id)===epoch&&(relation(p.id,c.id)?.remote?.revision||0)===remoteRevision&&relation(p.id,c.id)?.mode!=='meeting'&&localDateStr(anchor)===localDateStr()&&rec.post_meeting_id===meetingId&&rec.post_meeting_anchor===meetingAnchor){
           const attempts=Math.min(8,Number(rec.post_meeting_attempts||0)+1);
           rec.post_meeting_attempts=attempts;
           rec.post_meeting_retry_at=Date.now()+Math.min(20*60000,(2**Math.min(attempts-1,4))*2*60000);
@@ -2902,6 +2905,22 @@
     }).join('\n').slice(-3500);
   };
   const pendingDailyLife=new Map();
+  function surveillanceRecovery(p,c,rec){
+    if(!rec||rec.date!==localDateStr()||pub().mode!=='live'||characterFrozen(p.id,c.id)||
+      relation(p.id,c.id)?.mode==='meeting'||currentVoiceCall(p.id,c.id))return null;
+    const error=db.bgErrors?.[pairKey(p.id,c.id)]?.surveillance;
+    const errorAt=Date.parse(error?.updated_at||'');
+    const bg=Number.isFinite(errorAt)&&localDateStr(errorAt)===rec.date?error:null;
+    const hasAnchor=Boolean(rec.post_meeting_anchor&&rec.post_meeting_id);
+    const realPlan=hasAnchor&&rec.slots.some(s=>String(s.id||'').startsWith('slot_replanned_'+rec.post_meeting_id+'_'));
+    const brokenAnchor=hasAnchor&&!realPlan&&rec.slots.some(s=>s.meeting_id===rec.post_meeting_id&&
+      s.source==='meeting_shift'&&!s.is_planned&&(s.is_unconfirmed||String(s.id||'').startsWith('slot_meeting_shift_')));
+    if(!brokenAnchor&&!bg)return null;
+    if(hasAnchor&&!db.meetings?.some(m=>m.id===rec.post_meeting_id&&m.profile_id===p.id&&m.character_id===c.id&&m.ended_at===rec.post_meeting_anchor&&m.entries?.some(e=>e.sender==='user')))return null;
+    const now=Date.now();
+    if(hhmmToMin(fmtHHMM(now))>=1437)return null;
+    return {kind:hasAnchor?'after-meeting':'daily',failed:Boolean(bg||rec.post_meeting_attempts),available:lifeRequestCount(now)<lifeRequestLimit(),after:Number((hasAnchor?rec.post_meeting_retry_at:rec.daily_surveillance_retry_at)||0)};
+  }
   async function ensureLiveSurveillance(p,c,forceRefresh=false,targetDate=''){
     const key=pairKey(p.id,c.id)+'|'+(targetDate||localDateStr());
     if(pendingDailyLife.has(key))return pendingDailyLife.get(key);
@@ -2921,13 +2940,13 @@
     if(dStr===today&&rec.post_meeting_anchor&&rec.post_meeting_id){
       // Earlier versions saved a full-day "just ended meeting" placeholder even
       // when the replan model failed. Upgrade those saves without touching scenes.
-      const oldPlan=rec.slots.some(x=>String(x.id||'').startsWith('slot_replanned_')&&x.meeting_id===rec.post_meeting_id);
+      const oldPlan=rec.slots.some(x=>String(x.id||'').startsWith('slot_replanned_'+rec.post_meeting_id+'_'));
       if(oldPlan&&!rec.post_meeting_planned_at){
         rec.post_meeting_planned_at=rec.updated_at||rec.post_meeting_anchor;
         rec.post_meeting_evidence_at=rec.post_meeting_anchor;
       }
       const meeting=(db.meetings||[]).find(x=>x.id===rec.post_meeting_id&&x.profile_id===p.id&&x.character_id===c.id);
-      const now=Date.now(),lastPlan=Date.parse(rec.post_meeting_planned_at||'')||0;
+      const now=Date.now(),lastPlan=oldPlan||surveillanceRecovery(p,c,rec)?.kind!=='after-meeting'?Date.parse(rec.post_meeting_planned_at||'')||0:0;
       const laterChat=messagesOf(p.id,c.id).filter(m=>m.mode==='chat'&&!m.recalled&&m.engine!=='recalled'&&!isChatArtifact(m))
         .some(m=>{const at=Date.parse(m.created_at);return Number.isFinite(at)&&at>Date.parse(rec.post_meeting_evidence_at||rec.post_meeting_anchor||'')&&at<=now;});
       const staleForChat=Boolean(lastPlan&&laterChat&&now-lastPlan>=15*60000);
@@ -2940,6 +2959,7 @@
       return rec;
     }
     if(rec.engine==='live'&&!forceRefresh)return rec;
+    if(!forceRefresh&&Date.now()<Number(rec.daily_surveillance_retry_at||0))return rec;
     if(!await reserveLifeRequest(rec))return rec;
     // Capture the current scene/ledger authority before a potentially slow model request.
     const authority=()=>JSON.stringify([freezeEpoch(p.id,c.id),currentVoiceCall(p.id,c.id)?.id||'',rec.live_override||null,rec.post_meeting_id||'',rec.post_meeting_anchor||'',relation(p.id,c.id)?.mode||'',relation(p.id,c.id)?.active_meeting_id||'',remoteContext(relation(p.id,c.id),Date.now())||'']);
@@ -2961,7 +2981,8 @@
       const parsed=JSON.parse(out);
       // Do not apply an obsolete schedule after a new encounter, freeze, restore or date rollover.
       if(characterFrozen(p.id,c.id)||getOrInitSurveillance(p,c,dStr)!==rec||requestedAuthority!==authority()||dStr===today&&(localDateStr()!==today||relation(p.id,c.id)?.mode==='meeting'))return rec;
-      if(Array.isArray(parsed?.slots)&&parsed.slots.length>=5){
+      if(!Array.isArray(parsed?.slots)||parsed.slots.length<5||parsed.slots.some(s=>!s||typeof s!=='object'))throw Error('日程未返回足够的有效时间段');
+      {
         const cutoff=dStr===today?hhmmToMin(fmtHHMM(requestedAt)):1439;
         const elapsed=wasLive?rec.slots.flatMap(s=>hhmmToMin(s.start)<cutoff?[hhmmToMin(s.end)>cutoff?{...s,end:minToHHMM(cutoff)}:s]:[]):[];
         const preserved=elapsedLifeRows(rec.slots.filter(s=>['meeting','chat_update','meeting_shift','life_simulation'].includes(s.source)),cutoff);
@@ -2979,11 +3000,14 @@
         rec.slots=overlayActualSlots(overlayActualSlots(overlayActualSlots(aiSlots.map(slot=>verifiedSlotForDisplay(c,slot)),elapsed),simulation),preserved);
         if(catchUp)rec.life_simulated_at=stamp();
         rec.engine='live';
+        delete rec.daily_surveillance_retry_at;
         rec.updated_at=stamp();
         clearBgError(p.id,c.id,'surveillance');
         save();
       }
     }catch(e){
+      if(characterFrozen(p.id,c.id)||getOrInitSurveillance(p,c,dStr)!==rec||requestedAuthority!==authority()||localDateStr()!==today)return rec;
+      rec.daily_surveillance_retry_at=Date.now()+2*60000;
       recordBgError(p.id,c.id,'surveillance',e.apiError||{message:String(e.message||e)});
       if(forceRefresh)rec._lastApiError=e.apiError||null;
     }
@@ -3026,7 +3050,9 @@
         lockedCount++;
       }
     }
-    const bgErr=db.bgErrors?.[pairKey(p.id,c.id)]?.surveillance||null;
+    const recentError=db.bgErrors?.[pairKey(p.id,c.id)]?.surveillance;
+    const errorAt=Date.parse(recentError?.updated_at||'');
+    const bgErr=Number.isFinite(errorAt)&&localDateStr(errorAt)===selDate?recentError:null;
     const apiErr=rec._lastApiError||null;
     delete rec._lastApiError;
     return {
@@ -3045,7 +3071,8 @@
       totalSlotsCount:rec.slots.length,
       lockedCount,
       lifeDailyLimit:lifeRequestLimit(),lifeUsed:lifeRequestCount(),lifeAuto:db.connection.life_auto_enabled===true,
-      bgError:bgErr,
+      recovery:isToday?surveillanceRecovery(p,c,rec):null,
+      bgError:isToday?bgErr:null,
       apiError:apiErr
     };
   };
@@ -5270,7 +5297,7 @@
         batchHint=`\n【连续消息提示】对方${recent?'刚刚连续发来了':'此前陆续发来了'}最后 ${bundledRows.length} 条消息（见下方对话末尾）。你现在拿起手机一并读完，请把握这几条消息之间的递进关系、调侃或话锋转折，像真人聊天一样自然连贯地回应整体意思，不必逐条机械拆解作答。`;
       }
     }
-    const survHint=curSurv?.source==='life_simulation'?`\n【已保存的独立虚拟生活】${curSurv.location} · ${curSurv.activity}。这是角色独立模拟活动，不是共同见面或对方亲眼所见；最新真实互动优先。`:curSurv&&curSurv.source!=='unverified'?`\n【个人日程草案（不是已发生的事实）】可参考：「${curSurv.location}」·「${curSurv.activity}」。${isSleepingSlot(curSurv)?'原日程为睡眠，但你现在正在回复手机，应当是醒着的。':''}如果与真实见面原文或实际行动冲突，必须以亲历现场为准；不得把预定行程当作已经完成的生活经历。`:'';
+    const survHint=curSurv?.source==='life_simulation'?`\n【已保存的独立虚拟生活】${curSurv.location} · ${curSurv.activity}。这是角色独立模拟活动，不是共同见面或对方亲眼所见；最新真实互动优先。`:curSurv&&curSurv.source!=='unverified'&&!curSurv.last_confirmed_location?`\n【个人日程草案（不是已发生的事实）】可参考：「${curSurv.location}」·「${curSurv.activity}」。${isSleepingSlot(curSurv)?'原日程为睡眠，但你现在正在回复手机，应当是醒着的。':''}如果与真实见面原文或实际行动冲突，必须以亲历现场为准；不得把预定行程当作已经完成的生活经历。`:'';
     const langHint='\n'+buildCharacterLanguageDirective(db.connection?.character_language_pref||'natural',db.connection?.character_language_custom||'');
     sys+='\n\n【第四层 · 当前状态 (Current State)】当前必须以真实约会 App 手机聊天气泡发出回复，不写旁白，不要在正文开头添加任何时间或模式标签。紧扣对方刚刚发来的话自然接招（对方开玩笑、吐槽或换话题则以符合角色性格的方式自然互动，不必每轮结尾都强行提问）。像真人聊天一样时长时短：有时只发 1 条简短气泡，有时可分 2–4 条长短交替的气泡连续发出（多条气泡之间用换行符或 ||| 分隔）。'+survHint+batchHint+langHint;
     sys+='\n【照片消息】可以在自然合适的时候自主发送虚拟照片，也可以回应对方索要照片。每张照片必须单独占一个气泡，格式严格为 [[PHOTO: 一段简体中文的镜头内可见照片描写]]，照片是供玩家阅读的视觉描述，不是角色说出口的话，无论角色原作语言或翻译设置均直接使用中文，不生成译文，其中不能包含换行或 |||；普通短信仍按原有格式回复，最多四个气泡。不要把文字说明或分析当成照片，不需要每轮发图。对方照片描写或视觉输入仅作为对方实际发送的照片内容。';
@@ -6133,7 +6160,7 @@
     if(cutoff>=0)turns[0].content=turns[0].content.slice(0,cutoff);
     const slot=getCurrentSurveillanceSlot(p,c);
     const callPresets=(db.presets||[]).filter(x=>x.mode==='call'&&x.enabled&&x.role==='system').sort((a,b)=>a.sort_order-b.sort_order).map(x=>expandPresetMacros(x.content,p,c)).join('\n');
-    turns[0].content+='\n【实时模拟语音通话】现在不是短信、语音留言或面对面小说。你和 '+p.name+' 在不同位置，只能听见彼此的声音、语气与可听背景音，不能看见对方的动作、衣着、表情或读心。把可听见的语气、呼吸、停顿或环境声写成独立的简体中文听觉描述 audio；original 只写实际说出口的自然口语，zh 只翻译对白，不在台词中插入任何动作、语气、音效或旁白，不代演玩家。角色根据真实处境和意愿决定是否接听；亲密可以自然接受，不必靠拒绝证明自主性。已经接通后，按当前对话自然回应或在合理情况下主动结束；不必强行延长或终止。当前时间 '+chatClockLabel(Date.now())+'。'+(slot?.location?'日程参考（不一定已发生）：'+slot.location+' · '+(slot.activity||'')+'。':'')+' 已经确认的通话位置：'+(rec.location||'未知')+'。\n'+buildCharacterLanguageDirective(db.connection.character_language_pref||'natural',db.connection.character_language_custom||'')+'\n'+callPresets+'\n【电话最终输出契约，覆盖上方短信格式】只返回 JSON 对象 {"action":"accept|decline|speak|hangup","audio":"简体中文听觉描述，语气、停顿、呼吸及可听背景声自然合并，无则空字符串","original":"只写实际说出口的话","zh":"仅实际对白的中文译文","location":"你实际所在的地点，未知则空字符串","activity":"你实际在做什么","scene":"只陈述你实际发生的动作，不替玩家编造现场"}。'+(opening?'首次拨打 action 只可 accept 或 decline；拒接时 audio、original 与 zh 必须为空，玩家听不到未接电话的台词。':'接通后 action 只可 speak 或 hangup；hangup 可以有告别台词，也可以为空。')+(db.connection.auto_translate!==false?' 非中文 original 同次生成完整对白中文 zh；已经是中文则 zh 填空。':' zh 填空。')+' audio 始终使用简体中文，与角色语言和翻译开关无关。不要把任何叙述或语气提示放进 original 或 zh，包括括号内提示。实际说出的括号内容可保留。不要虚构位置或把计划当事实，不要在 JSON 外附加解释。';
+    turns[0].content+='\n【实时模拟语音通话】现在不是短信、语音留言或面对面小说。你和 '+p.name+' 在不同位置，只能听见彼此的声音、语气与可听背景音，不能看见对方的动作、衣着、表情或读心。把可听见的语气、呼吸、停顿或环境声写成独立的简体中文听觉描述 audio；original 只写实际说出口的自然口语，zh 只翻译对白，不在台词中插入任何动作、语气、音效或旁白，不代演玩家。角色根据真实处境和意愿决定是否接听；亲密可以自然接受，不必靠拒绝证明自主性。已经接通后，按当前对话自然回应或在合理情况下主动结束；不必强行延长或终止。当前时间 '+chatClockLabel(Date.now())+'。'+(slot?.location&&!slot.last_confirmed_location?'日程参考（不一定已发生）：'+slot.location+' · '+(slot.activity||'')+'。':'')+' 已经确认的通话位置：'+(rec.location||'未知')+'。\n'+buildCharacterLanguageDirective(db.connection.character_language_pref||'natural',db.connection.character_language_custom||'')+'\n'+callPresets+'\n【电话最终输出契约，覆盖上方短信格式】只返回 JSON 对象 {"action":"accept|decline|speak|hangup","audio":"简体中文听觉描述，语气、停顿、呼吸及可听背景声自然合并，无则空字符串","original":"只写实际说出口的话","zh":"仅实际对白的中文译文","location":"你实际所在的地点，未知则空字符串","activity":"你实际在做什么","scene":"只陈述你实际发生的动作，不替玩家编造现场"}。'+(opening?'首次拨打 action 只可 accept 或 decline；拒接时 audio、original 与 zh 必须为空，玩家听不到未接电话的台词。':'接通后 action 只可 speak 或 hangup；hangup 可以有告别台词，也可以为空。')+(db.connection.auto_translate!==false?' 非中文 original 同次生成完整对白中文 zh；已经是中文则 zh 填空。':' zh 填空。')+' audio 始终使用简体中文，与角色语言和翻译开关无关。不要把任何叙述或语气提示放进 original 或 zh，包括括号内提示。实际说出的括号内容可保留。不要虚构位置或把计划当事实，不要在 JSON 外附加解释。';
     if(video){
       const start=turns[0].content.indexOf('【实时模拟语音通话】'),end=turns[0].content.indexOf('角色根据真实处境和意愿决定是否接听',start);
       if(start>=0&&end>start)turns[0].content=turns[0].content.slice(0,start)+'【实时模拟视频通话】现在不是短信或面对面小说。你与 '+p.name+' 通过摄像头和声音交流。只能看到对方明确提供的镜头内画面，听见其真实发言和声音；看不到镜头外、不能读心、不能替玩家说话行动或擅自描述玩家的表情和环境。你自己的镜头可以自然显示此刻真实可见的表情、视线、神态、衣着、动作、光线、环境；以当前已确认状态为准，不要把预定行程当事实，不要凭空换地点。将当前镜头内的环境、动作、神态、视线与实际可听见的语气、呼吸、停顿、背景声自然融合为同一段简体中文描述；只写摄像头和麦克风能感知的内容，不做全知小说旁白。'+turns[0].content.slice(end);
@@ -7276,7 +7303,7 @@
         for(const r of eligible){const c=byId.get(r.character_id),rec=c&&db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[localDateStr(now)];if(rec&&advanceSurveillanceLife(p,c,rec,now))changed=true;}
         if(changed)save();
         if(db.connection.life_auto_enabled!==true||lifeRequestCount(now)>=lifeRequestLimit())return {changed};
-        const candidate=eligible.find(r=>{const q=queueInfo(p.id,r.character_id);if(q.count||q.status==='inflight'||q.paused)return false;const rec=db.surveillance?.[pairKey(p.id,r.character_id)]?.byDate?.[localDateStr(now)];return !rec||rec.engine!=='live'&&!(rec.life_attempts||[]).length;});
+        const candidate=eligible.find(r=>{const q=queueInfo(p.id,r.character_id);if(q.count||q.status==='inflight'||q.paused)return false;const rec=db.surveillance?.[pairKey(p.id,r.character_id)]?.byDate?.[localDateStr(now)];const c=byId.get(r.character_id),recovery=c&&surveillanceRecovery(p,c,rec);return !rec||(recovery?.kind==='after-meeting'&&now>=recovery.after)||rec.engine!=='live'&&!(rec.life_attempts||[]).length;});
         if(candidate){const c=byId.get(candidate.character_id);if(c){await ensureLiveSurveillance(p,c,false,localDateStr(now));changed=true;}}
         return {changed};
       }
@@ -7284,7 +7311,11 @@
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
-        if(data.readOnly!==true)await ensureLiveSurveillance(p,c,Boolean(data.refresh),reqDate);
+        if(data.retryLife===true){
+          const date=reqDate||localDateStr();
+          const recovery=surveillanceRecovery(p,c,getOrInitSurveillance(p,c,date));
+          if(recovery?.available)await ensureLiveSurveillance(p,c,true,date);
+        }else if(data.readOnly!==true)await ensureLiveSurveillance(p,c,Boolean(data.refresh),reqDate);
         save();
         return buildSurveillancePayload(p,c,reqDate);
       }

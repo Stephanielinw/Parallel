@@ -664,7 +664,7 @@
         for(const r of eligible){const c=byId.get(r.character_id),rec=c&&db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[localDateStr(now)];if(rec&&advanceSurveillanceLife(p,c,rec,now))changed=true;}
         if(changed)save();
         if(db.connection.life_auto_enabled!==true||lifeRequestCount(now)>=lifeRequestLimit())return {changed};
-        const candidate=eligible.find(r=>{const q=queueInfo(p.id,r.character_id);if(q.count||q.status==='inflight'||q.paused)return false;const rec=db.surveillance?.[pairKey(p.id,r.character_id)]?.byDate?.[localDateStr(now)];return !rec||rec.engine!=='live'&&!(rec.life_attempts||[]).length;});
+        const candidate=eligible.find(r=>{const q=queueInfo(p.id,r.character_id);if(q.count||q.status==='inflight'||q.paused)return false;const rec=db.surveillance?.[pairKey(p.id,r.character_id)]?.byDate?.[localDateStr(now)];const c=byId.get(r.character_id),recovery=c&&surveillanceRecovery(p,c,rec);return !rec||(recovery?.kind==='after-meeting'&&now>=recovery.after)||rec.engine!=='live'&&!(rec.life_attempts||[]).length;});
         if(candidate){const c=byId.get(candidate.character_id);if(c){await ensureLiveSurveillance(p,c,false,localDateStr(now));changed=true;}}
         return {changed};
       }
@@ -672,7 +672,11 @@
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
-        if(data.readOnly!==true)await ensureLiveSurveillance(p,c,Boolean(data.refresh),reqDate);
+        if(data.retryLife===true){
+          const date=reqDate||localDateStr();
+          const recovery=surveillanceRecovery(p,c,getOrInitSurveillance(p,c,date));
+          if(recovery?.available)await ensureLiveSurveillance(p,c,true,date);
+        }else if(data.readOnly!==true)await ensureLiveSurveillance(p,c,Boolean(data.refresh),reqDate);
         save();
         return buildSurveillancePayload(p,c,reqDate);
       }

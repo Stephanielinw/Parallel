@@ -1318,6 +1318,8 @@ def get_current_surveillance_slot(db,p,c,at=0):
     slots=rec.get('slots') or []
     idx=active_slot_index(slots,now_m)
     active=slots[idx] if idx>=0 else (slots[-1] if slots else None)
+    if active and active.get('source')=='meeting_shift' and not active.get('is_planned') and (active.get('is_unconfirmed') or str(active.get('id') or '').startswith('slot_meeting_shift_')):
+        active=dict(active,last_confirmed_location=active.get('location'),location='地点未确认',is_unconfirmed=True,status='见面后去向待核实',activity='见面结束，等待后续日程更新',scene='')
     return dict(verified_surveillance_slot(c,active,p),isCurrent=True) if active else {
         'start':'00:00','end':'23:59','location':f"{c['name']}的常去街角",'status':'日常活动','activity':'正在处理日常事务','scene':f"{c['name']}正在日常活动中。",'source':'schedule','isCurrent':True
     }
@@ -1430,10 +1432,13 @@ def anchor_remaining_day_after_meeting(db,p,c,meeting_rec,from_dt=None):
     ident=str(meeting_rec.get('id') or '')
     pending={'id':'slot_meeting_shift_'+ident+'_'+str(minute),'start':min_to_hhmm(minute),'end':'23:59',
              'location':loc,'status':'见面后安排待定',
-             'activity':'刚结束见面，尚未确认离开当前地点',
-             'scene':c['name']+'刚结束与 '+p['name']+' 的见面，最后确认身处「'+loc+'」，后续尚未发生。',
-             'source':'meeting_shift','meeting_id':ident}
-    rec['slots']=overlay_actual_slots(rec['slots'],[pending])
+             'activity':'见面结束，等待后续日程更新',
+             'scene':'',
+             'source':'meeting_shift','meeting_id':ident,'is_unconfirmed':True}
+    if rec.get('post_meeting_id')!=ident:
+        rec.pop('surveillance_failed',None)
+    confirmed=[slot for slot in rec['slots'] if slot.get('source') in ('meeting','chat_update')]
+    rec['slots']=overlay_actual_slots(overlay_actual_slots(rec['slots'],[pending]),confirmed)
     rec['post_meeting_anchor']=str(meeting_rec.get('ended_at') or finish.isoformat())
     rec['post_meeting_location']=loc
     rec['post_meeting_id']=ident
@@ -1450,12 +1455,16 @@ def replan_remaining_day_after_meeting(db,p,c,meeting_rec,from_dt=None):
         anchor=max(original,(from_dt or original).astimezone())
     except (ValueError,TypeError,KeyError):return None
     if anchor.date()!=datetime.now().astimezone().date():return None
-    rec=anchor_remaining_day_after_meeting(db,p,c,meeting_rec,anchor)
+    rec=get_or_init_surveillance(db,p,c,anchor.date().isoformat())
+    if rec.get('post_meeting_id')!=meeting_rec.get('id') or not rec.get('post_meeting_anchor'):
+        rec=anchor_remaining_day_after_meeting(db,p,c,meeting_rec,original)
     if not rec:return None
     minute=anchor.hour*60+anchor.minute
-    settle_end=min(1439,minute+15)
-    if settle_end>=1424:return rec
-    place=rec['post_meeting_location']
+    delayed=(anchor-original).total_seconds()>=600
+    settle_end=minute if delayed else min(1439,minute+15)
+    if minute>=1437:return rec
+    observed=[slot for slot in rec['slots'] if slot.get('source')=='chat_update' and hhmm_to_min(slot['start'])<=minute]
+    place=(observed[-1].get('location') if observed else '') or rec['post_meeting_location']
     mid=rec['post_meeting_id']
     anchor_stamp=rec['post_meeting_anchor']
     plan_from=min_to_hhmm(settle_end)
@@ -1463,7 +1472,7 @@ def replan_remaining_day_after_meeting(db,p,c,meeting_rec,from_dt=None):
         instruction=(
             '你是个人日程规划器。今天先前的生活日程是可取消的计划，真实见面优先。'
             '只规划今天余下尚未发生的时间；不能修改已经发生的见面与短信。'
-            '角色刚在「'+place+'」与 '+p['name']+' 结束见面，尚无证据已离开此处。'
+            '见面已于 '+original.strftime('%H:%M')+' 结束；最后确认地点「'+place+'」。不要假定角色仍在这里。'
             '安排合理的告别、停留、交通和工作衔接，不能瞬移；角色必须符合其原作设定。'
             '返回 2 至 4 个按时间排序的时段，首段不早于 '+plan_from+'，末段覆盖23:59。'
             '仅输出 JSON：{"slots":[{"start":"HH:MM","end":"HH:MM","location":"地点",'
@@ -1471,15 +1480,15 @@ def replan_remaining_day_after_meeting(db,p,c,meeting_rec,from_dt=None):
         )
         response=completion([
             {'role':'system','content':instruction},
-            {'role':'user','content':'日期：'+anchor.strftime('%Y-%m-%d')+'；实际结束时间：'+anchor.strftime('%H:%M')+
+            {'role':'user','content':'日期：'+anchor.strftime('%Y-%m-%d')+'；实际结束时间：'+original.strftime('%H:%M')+
              '；最后确认地点：'+place+'；见面摘要：'+str(meeting_rec.get('summary') or '')[:260]+'。仅重排此后的时间。'}
         ],json_mode=True,max_tokens=1200,temperature=0.35,log_meta={
             'mode':'surveillance','entryPoint':'surveillance_after_meeting','profile':p,'character':c})
         rows=parse_json(response,{}).get('slots') or []
-        if not isinstance(rows,list):return rec
+        if not isinstance(rows,list):raise ValueError('未取得有效的生活安排')
         state=MEETING_STATE.get((p['id'],c['id']),{})
         rel=db.execute('SELECT mode FROM relations WHERE profile_id=? AND character_id=?',(p['id'],c['id'])).fetchone()
-        if (rel and rel['mode']=='meeting') or state.get('active_meeting_id') or rec.get('post_meeting_id')!=mid or rec.get('post_meeting_anchor')!=anchor_stamp:return rec
+        if (rel and rel['mode']=='meeting') or state.get('active_meeting_id') or rec.get('post_meeting_id')!=mid or rec.get('post_meeting_anchor')!=anchor_stamp or anchor.date()!=datetime.now().astimezone().date():return rec
         planned=[]
         cursor=settle_end
         for row in rows[:5]:
@@ -1495,7 +1504,7 @@ def replan_remaining_day_after_meeting(db,p,c,meeting_rec,from_dt=None):
                 'status':str(row.get('status') or '调整后行程')[:14],
                 'activity':str(row.get('activity') or '重新安排日程')[:85],
                 'scene':str(row.get('scene') or '根据实际见面调整余下时间。')[:140],
-                'source':'meeting_shift','meeting_id':mid
+                'source':'meeting_shift','meeting_id':mid,'is_planned':True
             })
             cursor=end
             if cursor>=1439:break
@@ -1505,13 +1514,19 @@ def replan_remaining_day_after_meeting(db,p,c,meeting_rec,from_dt=None):
                     'start':min_to_hhmm(minute),'end':plan_from,'location':place,
                     'status':'见面后整理','activity':'仍在最后确认的见面地点',
                     'scene':c['name']+'仍在「'+place+'」处理现场事务，后续行程尚未开始。',
-                    'source':'meeting_shift','meeting_id':mid}
-            rec['slots']=overlay_actual_slots(rec['slots'],[settle]+planned)
+                    'source':'meeting_shift','meeting_id':mid,'is_planned':True}
+            confirmed=[slot for slot in rec['slots'] if slot.get('source') in ('meeting','chat_update')]
+            rec['slots']=overlay_actual_slots(overlay_actual_slots(rec['slots'],([] if delayed else [settle])+planned),confirmed)
             rec['engine']='live'
+            rec.pop('surveillance_failed',None)
             rec['updated_at']=utc()
+        else:
+            raise ValueError('未取得有效的生活安排')
     except Exception:
-        # Keep the safe stationary fallback, never reinstate an obsolete route.
-        pass
+        # An obsolete error must not become the new current scene's failure.
+        rel=db.execute('SELECT mode FROM relations WHERE profile_id=? AND character_id=?',(p['id'],c['id'])).fetchone()
+        if rel and rel['mode']!='meeting' and rec.get('post_meeting_anchor')==anchor_stamp and anchor.date()==datetime.now().astimezone().date():
+            rec['surveillance_failed']=True
     return rec
 
 def active_slot_index(slots,minute):
@@ -1681,7 +1696,7 @@ def ensure_live_surveillance(db,p,c,force=False,target_date=''):
     today=local_date_str()
     d_str=target_date if (target_date and re.match(r'^\d{4}-\d{2}-\d{2}$',str(target_date))) else today
     rec=get_or_init_surveillance(db,p,c,d_str)
-    if public_connection()['mode']!='live':return rec
+    if public_connection()['mode']!='live' or d_str!=today:return rec
     rel=db.execute('SELECT mode FROM relations WHERE profile_id=? AND character_id=?',(p['id'],c['id'])).fetchone()
     if d_str==today and rel and rel['mode']=='meeting':return rec
     if d_str==today and rec.get('post_meeting_anchor') and rec.get('post_meeting_id'):
@@ -1720,10 +1735,27 @@ def ensure_live_surveillance(db,p,c,force=False,target_date=''):
                 preserved=[s for s in rec.get('slots',[]) if s.get('source') in ('meeting','chat_update','meeting_shift')]
                 rec['slots']=overlay_actual_slots([verified_surveillance_slot(c,slot) for slot in cleaned],preserved)
                 rec['engine']='live'
+                rec.pop('surveillance_failed',None)
                 rec['updated_at']=utc()
+                return rec
+        rec['surveillance_failed']=True
     except Exception:
-        pass
+        rec['surveillance_failed']=True
     return rec
+
+def surveillance_recovery(db,p,c,rec):
+    if rec.get('date')!=local_date_str() or public_connection()['mode']!='live' or hhmm_to_min(fmt_hhmm())>=1437:return None
+    rel=db.execute('SELECT mode,status FROM relations WHERE profile_id=? AND character_id=?',(p['id'],c['id'])).fetchone()
+    if not rel or rel['status']!='matched' or rel['mode']=='meeting':return None
+    mid=rec.get('post_meeting_id')
+    failed=bool(rec.get('surveillance_failed'))
+    if mid:
+        prefix='slot_replanned_'+mid+'_'
+        pending=not any(str(s.get('id') or '').startswith(prefix) for s in rec['slots']) and any(
+            s.get('meeting_id')==mid and s.get('source')=='meeting_shift' and not s.get('is_planned') for s in rec['slots'])
+        if not (pending or failed) or not db.execute("SELECT id FROM meetings WHERE id=? AND profile_id=? AND character_id=? AND ended_at<>''",(mid,p['id'],c['id'])).fetchone():return None
+    elif not failed:return None
+    return {'kind':'after-meeting' if mid else 'daily','failed':failed,'available':True}
 
 def build_surveillance_payload(db,p,c,requested_date=''):
     store=get_surveillance_store(db,p,c)
@@ -1776,6 +1808,7 @@ def build_surveillance_payload(db,p,c,requested_date=''):
         'engine':rec['engine'],
         'updatedAt':rec['updated_at'],
         'current':current,
+        'recovery':surveillance_recovery(db,p,c,rec) if is_today else None,
         'unlockedSlots':list(reversed(unlocked)),
         'totalSlotsCount':len(slots),
         'lockedCount':max(0,len(slots)-len(unlocked)) if is_today else 0
@@ -3646,7 +3679,7 @@ def compile_messages(db,p,c,mode='chat',latest=None,through_rowid=None,pending_i
             recent=now_ms()-int(datetime.fromisoformat(bundled_rows[0]['created_at'].replace('Z','+00:00')).timestamp()*1000)<3600000
             batch_hint=f"\n【连续消息提示】对方{'刚刚连续发来了' if recent else '此前陆续发来了'}最后 {len(bundled_rows)} 条消息（见下方对话末尾）。你现在拿起手机一并读完，请把握这几条消息之间的递进关系、调侃或话锋转折，像真人聊天一样自然连贯地回应整体意思，不必逐条机械拆解作答。"
     wake_hint='原日程为睡眠，但你正在阅读并准备发送手机消息，应视作已暂时醒来；不要声称自己仍在熟睡。' if is_sleeping_slot(cur_surv) else ''
-    surv_hint=f"\n【个人日程草案（不是已发生的事实）】可参考：「{cur_surv['location']}」·「{cur_surv['activity']}」。{wake_hint}如果与真实见面原文或实际行动冲突，必须以亲历现场为准；不得把预定行程当作已经完成的生活经历。" if cur_surv and cur_surv.get('source')!='unverified' else ''
+    surv_hint=f"\n【个人日程草案（不是已发生的事实）】可参考：「{cur_surv['location']}」·「{cur_surv['activity']}」。{wake_hint}如果与真实见面原文或实际行动冲突，必须以亲历现场为准；不得把预定行程当作已经完成的生活经历。" if cur_surv and cur_surv.get('source')!='unverified' and not cur_surv.get('last_confirmed_location') else ''
     conn_cfg=load_connection()
     lang_hint='\n'+build_character_language_directive(conn_cfg.get('character_language_pref','natural'),conn_cfg.get('character_language_custom',''))
     system+='\n\n【第四层 · 当前状态 (Current State)】当前必须以真实约会 App 手机聊天气泡发出回复，不写旁白，不要在正文开头添加任何时间或模式标签。紧扣对方刚刚发来的话自然接招（对方用英文则用英文回复，对方开玩笑、吐槽或换话题则以符合角色性格的方式自然互动，不必每轮结尾都强行提问）。像真人聊天一样时长时短：有时只发 1 条简短气泡，有时可分 2–4 条长短交替的气泡连续发出（多条气泡之间用换行符或 ||| 分隔）。'+surv_hint+batch_hint+lang_hint
@@ -3947,7 +3980,13 @@ class Handler(BaseHTTPRequestHandler):
                 if route=='/api/surveillance':
                     p=profile_get(db,data.get('profileId'));cid=str(data.get('characterId',''));c=BY_ID.get(cid);req_date=str(data.get('date','')).strip()
                     if not c:raise ValueError('角色不存在')
-                    ensure_live_surveillance(db,p,c,force=bool(data.get('refresh')),target_date=req_date)
+                    rel=db.execute('SELECT status FROM relations WHERE profile_id=? AND character_id=?',(p['id'],cid)).fetchone()
+                    if not rel or rel['status']!='matched':raise ValueError('尚未匹配或已解除匹配')
+                    if data.get('retryLife') is True:
+                        rec=get_or_init_surveillance(db,p,c,req_date or local_date_str())
+                        if surveillance_recovery(db,p,c,rec):ensure_live_surveillance(db,p,c,force=True,target_date=req_date)
+                    elif data.get('readOnly') is not True:
+                        ensure_live_surveillance(db,p,c,force=bool(data.get('refresh')),target_date=req_date)
                     return self.respond(build_surveillance_payload(db,p,c,req_date))
                 if route=='/api/meeting-summary-save':
                     return self.respond(save_meeting_summary_request(db,data))
