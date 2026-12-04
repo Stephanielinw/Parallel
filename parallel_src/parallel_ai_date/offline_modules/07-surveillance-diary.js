@@ -1008,9 +1008,9 @@
         rows('【今日可用的记忆修订】',revisionTxt)
       ].filter(Boolean).join('\n\n');
       const sys='你是 '+c.name+'，来自《'+c.source+'》'+c.version+'。人物设定：'+String(c.canon||'').slice(0,900)+
-        '。以这个人的语气写 '+d+' 当天的第一人称私密日记，写给自己，不是给玩家的剧情复盘。与 '+p.name+' 的关系：'+intimacy.label+'。挑一两件真正值得记的事，用材料里的具体细节带出你当时的想法；有时是自己的生活，有时是见面或聊天，当天什么更在意就写什么。几句话也可以，不凑字数、段落或互动比例，不要用万能总结。'+
+        '。以这个人的语气写 '+d+' 当天的第一人称私密日记，写给自己，不是给玩家的剧情复盘。直接写正文，不加标题或日期行。与 '+p.name+' 的关系：'+intimacy.label+'。挑一两件真正值得记的事，用材料里的具体细节带出你当时的想法；有时是自己的生活，有时是见面或聊天，当天什么更在意就写什么。几句话也可以，不凑字数、段落或互动比例，不要用万能总结。'+
         '不编造地点、动作、对话、天气或玩家参与；短信里的约定不是已经发生，广场发言也不是线下事实。独立生活可写成自己的经历，不能暗示对方目击或参与。缺的直接不写，不在正文提监控、记录不足、证据或模型。修订用现行说法；只有明确曾持有旧理解且自然相关时才轻轻提起记错，不补写旧情节。'+
-        '如果材料只有寒暄或实在没有值得写的事，只返回 {"skip":true}。否则只返回 JSON {"title":"简短标题","mood":"可留空","weather":"材料未提供则留空","content":"真正的日记正文"}。';
+        '如果材料只有寒暄或实在没有值得写的事，只返回 {"skip":true}。否则只返回 JSON {"mood":"可留空","weather":"材料未提供则留空","content":"真正的日记正文"}。';
       const out=await llm([{role:'system',content:sys},{role:'user',content:evidence}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:d,background:true,surveillanceOnly:true});
       const result=JSON.parse(out);
       if(!valid()){if(attempt&&db.diaries?.[key]===store&&archiveStoredCurrent()){attempt.status='invalidated';save();}return blocked('这一天的记录在生成中变了，未改原日记。');}
@@ -1023,7 +1023,7 @@
         intimacy_stage:intimacy.stage,intimacyStage:intimacy.stage,intimacy_label:intimacy.label,intimacy_score:intimacy.score,
         footprints:[...e.actual.slice(0,4).map(s=>s.start+' '+s.location+'（'+s.activity+'）'),...e.socialEvents.slice(-4).map(x=>fmtHHMM(x.at)+' 广场 · '+x.summary.slice(0,80))],
         sourceLocations:e.actual.slice(0,4).map(s=>s.location),
-        title:String(result.title||'随手记').trim().slice(0,40)||'随手记',
+        title:previous?.title||'', // Keep only already-archived title metadata.
         weather:typeof result.weather==='string'?result.weather.trim().slice(0,16):'',
         mood:typeof result.mood==='string'?result.mood.trim().slice(0,16):'',
         content:content.slice(0,1600),engine:'live',updated_at:stamp()};

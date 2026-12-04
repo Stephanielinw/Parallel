@@ -2846,7 +2846,7 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
     const data=await api('/diary',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh)});
     if(!ownsPairModalRequest(scope))return;
     state.diaryMap[typingPair(pid,c.id)]=data;
-    state.diarySummaryMap[typingPair(pid,c.id)]={latestDate:data.latestDate,availableDates:data.availableDates,latestTitle:data.diary?.title||''};
+    state.diarySummaryMap[typingPair(pid,c.id)]={latestDate:data.latestDate,availableDates:data.availableDates};
     if(forceRefresh&&data.apiError){
       showApiErrorModal(data.apiError,null,{type:'diary',characterId:c.id,date:selectedDate||''});
       return;
@@ -2911,7 +2911,6 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
           <span class="diary-focus-badge ${diary.intimacy_stage==='deep_love'?'is-deeplove':''}" title="${esc(data.intimacy?.desc||'')}">${esc(diary.intimacy_label||data.intimacy?.label||'独立生活 · 自有天地')}</span>
         </header>
         ${legacyDiary?'<p class="caption">旧版存档 · 以下是当时保存的原文</p>':''}
-        <h3 class="diary-title">${esc(diary.title||`《${c.name}的日常手记》`)}</h3>
         <div class="diary-prose">${formatNovelParagraphs(diary.content||'')}</div>
         <footer class="diary-sheet-foot">
           <div class="diary-foot-top">
