@@ -4010,27 +4010,59 @@ function requestTextLength(log){
  const size=x=>typeof x==='string'?x.length:Array.isArray(x)?x.reduce((n,a)=>n+size(a),0):x&&typeof x==='object'&&typeof x.text==='string'?x.text.length:0;
  return msgs.reduce((n,m)=>n+size(m?.content),0);
 }
+// A local text estimate, not a model tokenizer or a billing calculation.
+function estimateRequestLogText(content){
+ const parts=typeof content==='string'?[content]:Array.isArray(content)&&content.length&&content.every(p=>p?.type==='text'&&typeof p.text==='string')?content.map(p=>p.text):null;
+ if(!parts||parts.some(text=>text.includes('***REDACTED***')))return null;
+ const encoder=new TextEncoder(),eastAsian=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+ return parts.reduce((n,text)=>{
+   let units=0;
+   const remaining=text.replace(eastAsian,()=>{units++;return ''});
+   return n+Math.ceil(units*1.2+encoder.encode(remaining).length/4);
+ },0);
+}
+function requestTokenEstimates(log,u=requestTokenUsage(log)){
+ const unknown={input:null,output:null,total:null};
+ if(log?.error||log?.status==='error'||log?.storage_warning)return unknown;
+ const payload=log?.request_payload,choices=log?.raw_response?.choices;
+ const sumParts=(rows,get)=>{
+   if(!Array.isArray(rows)||!rows.length)return null;
+   let total=0;
+   for(const row of rows){const n=get(row);if(n===null)return null;total+=n}
+   return total>0?total:null;
+ };
+ const plainText=m=>!m||m.tool_calls||m.function_call||m.refusal||m.audio?null:estimateRequestLogText(m.content);
+ const input=u.input===null&&!payload?.tools&&!payload?.functions?sumParts(payload?.messages,plainText):null;
+ const output=u.output===null?sumParts(choices,c=>c?.error||['tool_calls','function_call','content_filter'].includes(c?.finish_reason)?null:plainText(c?.message)):null;
+ // Never add an estimate to a reported value or to a partially unavailable request.
+ return {input,output,total:u.total===null&&input!==null&&output!==null?input+output:null};
+}
+function requestTokenLabel(reported,estimated){
+ const format=n=>n.toLocaleString('en-US');
+ return reported!==null?format(reported):estimated!==null?format(estimated)+'（估算）':'—';
+}
 function renderTokenUsagePanel(logs){
  const f=n=>n===null?'—':Number(n).toLocaleString('en-US');
- const rows=logs.map(log=>({log,u:requestTokenUsage(log),chars:requestTextLength(log)}));
+ const rows=logs.map(log=>{const u=requestTokenUsage(log);return {log,u,estimate:requestTokenEstimates(log,u),chars:requestTextLength(log)}});
  const counted=rows.filter(x=>x.u.total!==null),ins=rows.filter(x=>x.u.input!==null),outs=rows.filter(x=>x.u.output!==null);
  const sum=(arr,k)=>arr.reduce((n,x)=>n+x.u[k],0),missing=rows.filter(x=>!x.u.hasUsage).length;
  const stat=(label,n,sub)=>`<div class="token-summary"><small>${label}</small><strong>${f(n)}</strong><span>${sub}</span></div>`;
  const modeName=m=>m==='meeting'?'面对面':m==='chat'?'手机聊天':m==='translation'?'翻译':m==='json'?'结构化任务':m||'其他请求';
- const list=rows.map(({log,u,chars})=>{
+ const list=rows.map(({log,u,estimate,chars})=>{
    const dt=new Date(log.created_at||''),time=!Number.isNaN(dt.getTime())?dt.toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):String(log.created_at||'未知时间').slice(0,19);
    const note=u.source==='provider'?'接口 usage 已报告':u.source==='sum'?'输入和输出相加':u.source==='partial'?'部分统计':'未返回有效 usage（或返回全零占位），无法确认扣费';
+   const value=k=>requestTokenLabel(u[k],estimate[k]);
    return `<article class="token-request-row ${log.error?'token-request-error':''}">
      <div class="token-request-head"><div><span class="preset-badge ${log.mode==='meeting'?'ok':''}">${esc(modeName(log.mode))}</span> <strong>${esc(log.entry_point||'request')}</strong> <span class="caption">${esc(time)}</span></div><span class="preset-badge ${log.error?'danger':'ok'}">${log.error?'请求失败':'已返回'}</span></div>
      <div class="token-request-ident">${esc(log.character_name||log.profile_name||'—')} · ${esc(log.model||'未知模型')}</div>
-     <div class="token-request-values"><span>输入 <b>${f(u.input)}</b></span><span>输出 <b>${f(u.output)}</b></span><span>总计 <b>${f(u.total)}</b></span>${u.reasoning!==null&&u.reasoning>0?`<span>其中思考 <b>${f(u.reasoning)}</b></span>`:''}</div>
+     <div class="token-request-values"><span>输入 <b>${value('input')}</b></span><span>输出 <b>${value('output')}</b></span><span>总计 <b>${value('total')}</b></span>${u.reasoning!==null&&u.reasoning>0?`<span>其中思考 <b>${f(u.reasoning)}</b></span>`:''}</div>
      <div class="token-request-footer"><span>${esc(note)}${chars===null?'':` · 发送文本 ${f(chars)} 字符（不是 Token）`}</span><button type="button" class="btn soft" data-action="open-token-request-log" data-id="${esc(log.id)}">查看请求详情</button></div>
    </article>`;
  }).join('');
  return `<div class="token-usage-panel"><div class="kicker">TOKEN USAGE · PER REQUEST</div><h3>每次 Request 的 Token 用量</h3>
- <p class="caption">只统计当前筛选中保存的请求，不是全部历史账单；未报告的用量不会被当作 0。</p>
+ <p class="caption">只统计当前筛选中保存的请求，不是全部历史账单。「估算」只算现有日志中的文字，不发额外请求，不计入上方实报汇总。</p>
  <div class="token-summary-grid">
-   ${stat('已知总 Token',counted.length?sum(counted,'total'):null,counted.length+' / '+rows.length+' 条可汇总')}
+   ${stat('实报总 Token',counted.length?sum(counted,'total'):null,counted.length+' / '+rows.length+' 条可汇总')}
    ${stat('已报告输入',ins.length?sum(ins,'input'):null,ins.length+' 条有效')}
    ${stat('已报告输出',outs.length?sum(outs,'output'):null,outs.length+' 条有效')}
    ${stat('无法核实',missing,'缺失 / 全零占位')}
@@ -4068,6 +4100,7 @@ function renderSystemLogs(){
       const isErr=Boolean(log.error);
       const isTrunc=Boolean(log.truncation_warning)||log.finish_reason==='length'||log.finish_reason==='max_tokens';
       const u=requestTokenUsage(log);
+      const estimate=requestTokenEstimates(log,u),value=k=>requestTokenLabel(u[k],estimate[k]);
       const smp=log.sampling||{};
       const actList=Array.isArray(log.active_presets)?log.active_presets:[];
       const disList=Array.isArray(log.disabled_presets)?log.disabled_presets:[];
@@ -4094,7 +4127,7 @@ function renderSystemLogs(){
           <div><small>采样参数</small><b>T=${smp.temperature??'—'} · P=${smp.top_p??'—'} · Max=${smp.max_tokens??'—'}</b></div>
           <div><small>生效预设</small><b>${log.active_preset_count??actList.length} 启用 / ${log.disabled_preset_count??disList.length} 禁用</b></div>
           <div><small>正文字数</small><b>原始 ${log.char_count_raw??0} 字 → 展示 ${log.char_count_parsed??0} 字</b></div>
-          <div><small>Token 消耗</small><b>输入 ${u.input??'—'} · 输出 ${u.output??'—'}${u.reasoning?` (其中思考 ${u.reasoning})`:''} · 总计 ${u.total??'—'}${u.hasUsage?'':'（未核实）'}</b></div>
+          <div><small>Token 消耗</small><b>输入 ${value('input')} · 输出 ${value('output')}${u.reasoning?` (其中思考 ${u.reasoning})`:''} · 总计 ${value('total')}</b></div>
           <div><small>耗时与鉴权</small><b>${log.duration_ms??0} ms · ${esc(log.headers_masked?.Authorization||'Bearer ***')}</b></div>
         </div>
         <details class="syslog-details">
