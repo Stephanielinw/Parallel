@@ -364,7 +364,7 @@
     };
     save();
     const clockNow=Date.now(),departurePlanId=pendingDeparturePlan(p.id,c.id),remotePlanId=mode==='chat'?pendingRemoteAdvance(r):'';
-    let engine='demo',warning='',txt='',apiError=null,sceneTurn=null,sceneLocation=null,worldRaw='';
+    let engine='demo',warning='',txt='',apiError=null,sceneTurn=null,sceneLocation=null,worldRaw='',impressionCandidate=null;
     const turnWorld=worldPlan(p,c.id);
     if(curMode==='live'){
       try{
@@ -374,6 +374,7 @@
           character:c,
           mode,
           entry_point:ep,
+          impressionReply:true,onImpressionReply:value=>{impressionCandidate=value;},
           task_id:taskId,
           retry_of_task_id:retryOfTaskId,
           attempt,
@@ -465,7 +466,7 @@
     bindReplyMemorySources(p,c,replies,memoryInputs);
     const reply=replies[replies.length-1]||null;
     if(reply)recordRemoteAdvance(curRel,remotePlanId,remoteNotice);
-    if(reply&&engine==='live')worldAccept(p,c,worldRaw||txt,replies.map(m=>m.text).join(' / '));
+    if(reply&&engine==='live'){worldAccept(p,c,worldRaw||txt,replies.map(m=>m.text).join(' / '));if(mode!=='meeting'||sceneTurn?.structured)impressionAccept(p,c,impressionCandidate,worldRaw||txt,replies);}
     if(reply&&mode==='meeting'){
       // Every successful turn carries an explicit scene position, even if the
       // character stayed put. The prose and label are stored separately.

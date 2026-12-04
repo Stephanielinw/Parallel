@@ -239,6 +239,9 @@
       case '/bootstrap':episodeStore();try{save();}catch{}return {profiles:db.profiles.slice(),sources:[...new Set([...SOURCES,...Array.from(byId.values(),c=>c.source)])].sort(),settings:pub(),catalog_size:byId.size};
       case '/world-anomalies':return worldList(getP(data.profileId||params.get('profileId')));
       case '/world-anomaly':return worldMutate(getP(data.profileId),data);
+      case '/memory-impressions':return impressionList(getP(data.profileId||params.get('profileId')));
+      case '/memory-impression':return impressionMutate(getP(data.profileId),data);
+      case '/parallel-story':return standaloneParallelWorld(getP(data.profileId),data);
       case '/square':{
         const p=getP(data.profileId||params.get('profileId'));return squareFeed(p,String(data.author||params.get('author')||''),String(data.before||params.get('before')||''));
       }

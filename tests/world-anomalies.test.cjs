@@ -37,3 +37,6 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  const backup=e.exportData();e=engine();e.importData(backup);assert.equal((await e.request('/world-anomalies',{profileId:pid})).rules[0].active,false);assert(JSON.stringify(e.buildPromptPreview(pid,cid)).includes('狼耳和狼尾'));
  assert.equal(calls.length,2);console.log('World anomalies: inactive creation, no extra model calls, Profile isolation, activation, individual continuity, removal and backup passed.');
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+// The deployed toolkit uses the same entry as the original world rules.
+require('./world-toolkit.test.cjs');

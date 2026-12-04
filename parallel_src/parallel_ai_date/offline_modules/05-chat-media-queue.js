@@ -740,7 +740,7 @@
     };
     const r=relation(p.id,c.id),memoryEpoch=memoryMutationEpoch(p.id,c.id),memoryInputs=new Set(pending);let txt,engine='demo',warning='',apiError=null;
     const turnWorld=worldPlan(p,c.id,simulatedAt);
-    let stage='save',recallCandidates=null;
+    let stage='save',recallCandidates=null,impressionCandidate=null;
     try{
       save();
       stage='prompt';
@@ -752,6 +752,7 @@
           character:c,
           mode:'chat',
           entry_point:'chat_flush',
+          impressionReply:true,onImpressionReply:value=>{impressionCandidate=value;},
           task_id:taskId,
           retry_of_task_id:retryOfTaskId,
           attempt,
@@ -850,7 +851,7 @@
       replies=writeChatReplyRows(p,c,rows,engine,simulatedAt);
       bindReplyMemorySources(p,c,replies,memoryInputs);
       if(replies.length)recordRemoteAdvance(r,remotePlanId,notice);
-      if(replies.length&&engine==='live')worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));
+      if(replies.length&&engine==='live'){worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));impressionAccept(p,c,impressionCandidate,txt,replies);}
       reply=replies[replies.length-1]||null;
       const combinedTxt=replies.map(m=>m.text).join(' / ');
       if(reply){recordDepartureNotice(p.id,c.id,departurePlanId,combinedTxt);recordReconnect(p.id,c.id,combinedTxt);}

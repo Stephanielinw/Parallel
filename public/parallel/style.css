@@ -1215,6 +1215,14 @@ body:has(#modal-overlay,.voice-call-screen) .world-anomaly-entry{visibility:hidd
 .world-anomaly-entry svg{width:24px;height:24px}
 .world-anomaly-entry.active{background:var(--blush);color:var(--ink);border-color:var(--pink)}
 .world-anomaly-entry[data-count]:not([data-count=""])::after{content:attr(data-count);position:absolute;right:-5px;top:-5px;min-width:15px;height:15px;border-radius:50%;background:var(--pink);color:var(--cream);font-size:10px;font-weight:800;display:grid;place-items:center}
+.world-toolkit-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}
+.world-toolkit-tabs .btn{flex:1 0 auto}
+.world-recipient-field{display:grid;gap:7px;min-width:0;border:1px solid var(--line);border-radius:12px;padding:8px 12px;margin:12px 0}
+.world-recipient-field legend{font-size:13px;color:var(--ink)}
+.world-recipient{display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--ink)}
+.world-recipient input{margin:0;flex:none;accent-color:var(--accent)}
+.world-recipient small{font-size:11px;color:var(--muted)}
+.world-story-prose{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);line-height:1.8;border-top:1px solid var(--line);padding-block:14px}
 .world-rule-list{display:grid;gap:8px;margin:16px 0}
 .world-rule{display:flex;gap:12px;align-items:center;border:1px solid var(--line);border-radius:14px;background:var(--bg);padding:12px}
 .world-rule-text{display:grid;gap:5px;min-width:0;flex:1;overflow-wrap:anywhere}

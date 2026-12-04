@@ -646,3 +646,63 @@ test('Diary: saved dates and an old rewrite stay accessible during a meeting',as
   });
   expect(retained).toEqual({scene:'diary-ui-meeting',older:'这篇较早的原文还在。'});
 });
+
+test('World toolkit: save and inject without a request, then write an isolated standalone story',async({page})=>{
+  const requests:string[]=[];
+  await page.route('https://world-toolkit.test/**',async route=>{
+    const headers={'access-control-allow-origin':'*','access-control-allow-headers':'authorization,content-type','access-control-allow-methods':'POST,OPTIONS'};
+    if(route.request().method()==='OPTIONS'){await route.fulfill({status:204,headers});return;}
+    requests.push(JSON.stringify(route.request().postDataJSON().messages));
+    if(requests.length===1){await route.fulfill({status:503,headers,json:{error:{message:'试验服务暂时不可用'}}});return;}
+    await route.fulfill({status:200,headers,json:{choices:[{message:{content:'旧唱片在雨夜的便利店又转了起来。'},finish_reason:'stop'}]}});
+  });
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  const cid='re-game:carlos:re3';
+  await page.evaluate(async cid=>{
+    const e=window.ParallelOffline!,pack=JSON.parse(e.exportData()),pid='toolkit-profile';
+    const at=new Date(Date.now()-60_000).toISOString();
+    pack.data.profiles=[{id:pid,name:'Toolkit',age:25,gender:'female',interested_in:['all'],min_age:18,max_age:65,sources:[],created_at:at}];
+    for(const c of [cid,'re-game:leon:re6']){
+      pack.data.relations[pid+'|'+c]={profile_id:pid,character_id:c,status:'matched',mode:'chat',diary_mode:'off',updated_at:at};
+    }
+    pack.data.messages=[{id:'joint-record',profile_id:pid,character_id:cid,mode:'chat',sender:'user',engine:'human',text:'我们一起整理过那批旧唱片。',created_at:at}];
+    await e.importData(JSON.stringify(pack));
+    localStorage.setItem('parallel-active-profile',pid);
+    await e.request('/settings',{base_url:'https://world-toolkit.test/v1',api_key:'test-only',model:'mock',auto_translate:false,archive_enabled:false,proactive_mode:'off'});
+  },cid);
+  await page.reload();
+  await page.locator('#world-anomaly-entry').click();
+  await page.getByRole('button',{name:'记忆注入',exact:true}).click();
+  await page.locator('#impression-name').fill('钟楼');
+  await page.locator('#impression-text').fill('一个未发生的钟楼梦境。');
+  await page.getByRole('button',{name:'保存草稿'}).click();
+  await expect(page.locator('#impression-template')).not.toHaveValue('');
+  const picks=page.locator('[data-impression-recipient]');
+  await expect(picks).toHaveCount(2);
+  await page.locator('[data-impression-recipient][value="'+cid+'"]').check();
+  await page.getByRole('button',{name:'注入',exact:true}).click();
+  await expect(page.locator('#impression-status')).toContainText('不能撤回');
+  await page.getByRole('button',{name:'确认注入'}).click();
+  await expect(page.locator('#impression-status')).toContainText('已注入');
+  await expect(page.locator('[data-impression-recipient][value="'+cid+'"]')).toBeDisabled();
+  await expect(page.locator('[data-impression-recipient][value="re-game:leon:re6"]')).toBeEnabled();
+  expect(requests).toHaveLength(0);
+  const main=()=>page.evaluate(()=>{
+    const d=JSON.parse(window.ParallelOffline!.exportData()).data;
+    return {profiles:d.profiles,messages:d.messages,diaries:d.diaries,events:d.events,episodes:d.episodicMemories,monitor:d.surveillance,relations:d.relations};
+  });
+  const before=await main();
+  await page.getByRole('button',{name:'平行世界',exact:true}).click();
+  await page.locator('#parallel-story-character').selectOption(cid);
+  await page.locator('#parallel-story-premise').fill('如果我们在雨夜的便利店听到那张旧唱片。');
+  await page.getByRole('button',{name:'生成文案'}).click();
+  await expect(page.locator('#parallel-story-status')).toContainText('生成失败');
+  await expect(page.locator('#parallel-story-premise')).toHaveValue('如果我们在雨夜的便利店听到那张旧唱片。');
+  await page.getByRole('button',{name:'一键重试'}).click();
+  await expect(page.locator('#parallel-story-prose')).toHaveText('旧唱片在雨夜的便利店又转了起来。');
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toContain('我们一起整理过那批旧唱片');
+  expect(requests[1]).not.toContain('一个未发生的钟楼梦境');
+  expect(await main()).toEqual(before);
+});

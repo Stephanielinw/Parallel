@@ -593,18 +593,35 @@ function renderWorldEntry(){
   const rules=activeProfile()?.world_anomalies?.rules||[],count=rules.filter(r=>r.active).length;
   el.classList.toggle('active',count>0);el.setAttribute('aria-label',count?'世界扰动，'+count+' 项生效':'世界扰动');el.dataset.count=count?String(count):'';updateWorldEntryPlacement?.();
 }
-async function openWorldAnomalies(){
+const worldToolkitTabs=active=>'<nav class="world-toolkit-tabs" aria-label="世界扰动玩法">'+
+  [['rules','世界扰动'],['impression','记忆注入'],['story','平行世界']].map(([id,label])=>
+    '<button type="button" class="btn '+(active===id?'primary':'ghost')+'" aria-pressed="'+String(active===id)+'" data-world-toolkit-tab="'+id+'">'+label+'</button>').join('')+'</nav>';
+function bindWorldToolkitTabs(pid){
+  $('modal-root').querySelectorAll('[data-world-toolkit-tab]').forEach(button=>button.onclick=()=>{
+    if(state.activeId===pid&&button.getAttribute('aria-pressed')!=='true')void openWorldAnomalies(button.dataset.worldToolkitTab);
+  });
+}
+const worldToolkitClose='<button type="button" class="btn ghost" data-action="close-modal">关闭</button>';
+async function openWorldAnomalies(tab='rules'){
   if(!globalThis.ParallelOffline||!activeProfile())return toast('请先创建 Profile');
   const pid=state.activeId;
-  modal('<h2>世界扰动</h2><p class="caption">正在读取当前世界……</p>');
+  modal(worldToolkitTabs(tab)+'<p class="caption">正在读取当前世界……</p>',worldToolkitClose);
+  bindWorldToolkitTabs(pid);
   const epoch=modalRequestSeq;
-  try{const data=await api('/world-anomalies',{profileId:pid});if(state.activeId!==pid||epoch!==modalRequestSeq)return;renderWorldAnomalies(pid,data);}
+  try{
+    const data=tab==='rules'?await api('/world-anomalies',{profileId:pid}):await rawApi('/memory-impressions',{profileId:pid});
+    if(state.activeId!==pid||epoch!==modalRequestSeq)return;
+    if(tab==='impression')renderMemoryImpressions(pid,data);
+    else if(tab==='story')renderParallelStory(pid,data.characters);
+    else renderWorldAnomalies(pid,data);
+  }
   catch(e){if(epoch===modalRequestSeq){closeModal();toast(e.message);}}
 }
 function renderWorldAnomalies(pid,data){
   const p=state.profiles.find(x=>x.id===pid);if(!p||state.activeId!==pid)return;
   p.world_anomalies={...(p.world_anomalies||{}),rules:data.rules,revision:data.revision};renderWorldEntry();
-  modal('<div class="kicker">WORLD ANOMALIES</div><h2>世界扰动</h2><p class="caption">改变 '+esc(p.name)+' 所处世界的规则。开关影响所有角色与互动模式；角色会在下一次自然生成时感知变化。</p><div class="world-rule-list">'+(data.rules.length?data.rules.map(r=>'<div class="world-rule"><div class="world-rule-text"><b>'+esc(r.name)+'</b><small>'+esc(r.description)+'</small><span class="world-rule-status">'+(r.active?'正在影响世界':'未激活')+'</span></div><button type="button" role="switch" aria-checked="'+String(r.active)+'" class="world-switch" data-world-id="'+esc(r.id)+'" aria-label="'+esc(r.name)+'"><span></span></button></div>').join(''):'<div class="world-empty">目前没有世界扰动。创建一个设定，等你想玩的时候再开启。</div>')+'</div><div class="world-create"><h3>新建世界扰动</h3><div class="field"><label for="world-name">名称</label><input id="world-name" maxlength="60" placeholder="例如：兽化"></div><div class="field"><label for="world-description">世界观设定</label><textarea id="world-description" rows="4" maxlength="1600" placeholder="例如：所有角色长出符合自己气质的兽耳和兽尾。"></textarea></div><p class="caption">新设定默认关闭，不需要填写开启或关闭时的反应。</p></div>','<button type="button" class="btn ghost" data-action="close-modal">关闭</button><button type="button" class="btn primary" id="world-create-btn">创建</button>');
+  modal(worldToolkitTabs('rules')+'<div class="kicker">WORLD ANOMALIES</div><h2>世界扰动</h2><p class="caption">改变 '+esc(p.name)+' 所处世界的规则。开关影响所有角色与互动模式；角色会在下一次自然生成时感知变化。</p><div class="world-rule-list">'+(data.rules.length?data.rules.map(r=>'<div class="world-rule"><div class="world-rule-text"><b>'+esc(r.name)+'</b><small>'+esc(r.description)+'</small><span class="world-rule-status">'+(r.active?'正在影响世界':'未激活')+'</span></div><button type="button" role="switch" aria-checked="'+String(r.active)+'" class="world-switch" data-world-id="'+esc(r.id)+'" aria-label="'+esc(r.name)+'"><span></span></button></div>').join(''):'<div class="world-empty">目前没有世界扰动。创建一个设定，等你想玩的时候再开启。</div>')+'</div><div class="world-create"><h3>新建世界扰动</h3><div class="field"><label for="world-name">名称</label><input id="world-name" maxlength="60" placeholder="例如：兽化"></div><div class="field"><label for="world-description">世界观设定</label><textarea id="world-description" rows="4" maxlength="1600" placeholder="例如：所有角色长出符合自己气质的兽耳和兽尾。"></textarea></div><p class="caption">新设定默认关闭，不需要填写开启或关闭时的反应。</p></div>','<button type="button" class="btn ghost" data-action="close-modal">关闭</button><button type="button" class="btn primary" id="world-create-btn">创建</button>');
+  bindWorldToolkitTabs(pid);
   const epoch=modalRequestSeq;let busy=false;
   const mutate=async(action)=>{
     if(busy||pid!==state.activeId||epoch!==modalRequestSeq)return;busy=true;
@@ -615,6 +632,96 @@ function renderWorldAnomalies(pid,data){
   };
   $('world-create-btn').onclick=()=>{const name=$('world-name').value.trim(),description=$('world-description').value.trim();if(!name||!description)return toast('请填写名称和世界观设定');void mutate({action:'create',name,description});};
   $('modal-root').querySelectorAll('[data-world-id]').forEach(el=>el.onclick=()=>void mutate({action:'toggle',id:el.dataset.worldId,active:el.getAttribute('aria-checked')!=='true'}));
+}
+
+function renderMemoryImpressions(pid,data,selectedId=''){
+  if(pid!==state.activeId)return;
+  const current=data.templates.find(t=>t.id===selectedId)||null;
+  const locked=current?.locked===true;
+  const options=data.templates.map(t=>'<option value="'+esc(t.id)+'"'+(current===t?' selected':'')+'>'+esc(t.name)+'</option>').join('');
+  const picks=current?data.characters.map(c=>{
+    const done=current.recipients.includes(c.id);
+    return '<label class="world-recipient"><input type="checkbox" value="'+esc(c.id)+'" data-impression-recipient'+(done?' disabled':'')+'><span>'+esc(c.name)+' <small>'+esc(c.source)+'</small></span>'+(done?'<small>已注入</small>':'')+'</label>';
+  }).join(''):'';
+  modal(worldToolkitTabs('impression')+'<h2>记忆注入</h2><p class="caption">先保存，再选角色注入。已经注入的不能撤回，同一条还可以给其他角色。</p>'+
+    '<div class="field"><label for="impression-template">记忆</label><select id="impression-template"><option value="">新建记忆</option>'+options+'</select></div>'+
+    '<div class="field"><label for="impression-name">名称</label><input id="impression-name" maxlength="60" value="'+esc(current?.name||'')+'"'+(locked?' readonly':'')+'></div>'+
+    '<div class="field"><label for="impression-text">突然出现的念头或记忆</label><textarea id="impression-text" rows="4" maxlength="1600"'+(locked?' readonly':'')+'>'+esc(current?.text||'')+'</textarea></div>'+
+    (current?'<fieldset class="world-recipient-field"><legend>选择角色</legend>'+(picks||'<p class="caption">还没有匹配的角色。</p>')+'</fieldset>':'')+
+    '<p class="caption" id="impression-status" role="status"></p>',worldToolkitClose+
+    (current&&!locked?'<button type="button" class="btn ghost" id="impression-delete">删除草稿</button>':'')+
+    (!locked?'<button type="button" class="btn '+(current?'ghost':'primary')+'" id="impression-save">保存草稿</button>':'')+
+    (current?'<button type="button" class="btn primary" id="impression-inject"'+(!data.characters.some(c=>!current.recipients.includes(c.id))?' disabled':'')+'>注入</button>':''));
+  bindWorldToolkitTabs(pid);
+  const epoch=modalRequestSeq,isCurrent=()=>state.activeId===pid&&epoch===modalRequestSeq;
+  const status=$('impression-status');
+  let busy=false,confirmation='';
+  $('impression-template').onchange=e=>{if(!busy)renderMemoryImpressions(pid,data,e.target.value);};
+  $('modal-root').querySelectorAll('[data-impression-recipient],#impression-name,#impression-text').forEach(el=>el.addEventListener('input',()=>{
+    if(confirmation){confirmation='';status.textContent='';const b=$('impression-inject');if(b)b.textContent='注入';}
+  }));
+  const update=async(action,values={})=>{
+    if(busy||!isCurrent())return;
+    busy=true;
+    const controls=[...$('modal-root').querySelectorAll('button:not([disabled]),select:not([disabled]),input:not([disabled]),textarea:not([disabled])')];
+    controls.forEach(el=>el.disabled=true);
+    try{
+      const next=await rawApi('/memory-impression',{profileId:pid,expectedRevision:data.revision,action,id:current?.id,...values});
+      if(!isCurrent())return;
+      renderMemoryImpressions(pid,next,action==='create'?next.templates.at(-1)?.id:action==='delete'?'':current?.id);
+      if(action==='inject')$('impression-status').textContent='已注入。角色会在下次正常回复时自己消化。';
+    }catch(e){if(isCurrent()){status.textContent=e.message;controls.forEach(el=>el.disabled=false);}}
+    finally{busy=false;}
+  };
+  if($('impression-save'))$('impression-save').onclick=()=>{
+    const name=$('impression-name').value.trim(),text=$('impression-text').value.trim();
+    if(!name||!text){status.textContent='请填写名称和记忆内容。';return;}
+    void update(current?'edit':'create',{name,text});
+  };
+  if($('impression-delete'))$('impression-delete').onclick=()=>{
+    if(confirmation!=='delete'){confirmation='delete';status.textContent='再次点「删除草稿」确认。';return;}
+    void update('delete');
+  };
+  if($('impression-inject'))$('impression-inject').onclick=()=>{
+    if(busy)return;
+    const characterIds=[...$('modal-root').querySelectorAll('[data-impression-recipient]:checked:not([disabled])')].map(el=>el.value);
+    if(!characterIds.length){status.textContent='请先选择角色。';return;}
+    if($('impression-name').value.trim()!==current.name||$('impression-text').value.trim()!==current.text){
+      status.textContent='草稿有修改，请先保存，再选择注入。';return;
+    }
+    const key=JSON.stringify(characterIds);
+    if(confirmation!==key){
+      confirmation=key;
+      status.textContent='将注入给 '+data.characters.filter(c=>characterIds.includes(c.id)).map(c=>c.name).join('、')+'。注入后不能撤回。';
+      $('impression-inject').textContent='确认注入';return;
+    }
+    void update('inject',{characterIds});
+  };
+}
+
+function renderParallelStory(pid,characters){
+  if(pid!==state.activeId)return;
+  modal(worldToolkitTabs('story')+'<h2>平行世界</h2><p class="caption">借用主线里这个角色的记忆，生成一篇独立文案。故事不会进入主线。</p>'+
+    '<div class="field"><label for="parallel-story-character">角色</label><select id="parallel-story-character"><option value="">请选择角色</option>'+characters.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name+' · '+c.source)+'</option>').join('')+'</select></div>'+
+    '<div class="field"><label for="parallel-story-premise">设定或故事前情</label><textarea id="parallel-story-premise" maxlength="3200" rows="5" placeholder="这一次，如果故事从别处开始……"></textarea></div>'+
+    '<p class="caption" role="status" id="parallel-story-status"></p><div class="world-story-prose" id="parallel-story-prose" hidden></div>',
+    worldToolkitClose+'<button type="button" id="parallel-story-generate" class="btn primary"'+(characters.length?'':' disabled')+'>生成文案</button>');
+  bindWorldToolkitTabs(pid);
+  const epoch=modalRequestSeq,isCurrent=()=>state.activeId===pid&&epoch===modalRequestSeq;
+  const go=$('parallel-story-generate'),status=$('parallel-story-status'),output=$('parallel-story-prose');
+  go.onclick=async()=>{
+    if(go.disabled||!isCurrent())return;
+    const character=$('parallel-story-character'),premise=$('parallel-story-premise');
+    const characterId=character.value,setting=premise.value.trim();
+    if(!characterId||!setting){status.textContent='请选角色并填写设定或故事前情。';return;}
+    go.disabled=character.disabled=premise.disabled=true;status.textContent='正在生成文案……';
+    try{
+      const data=await rawApi('/parallel-story',{profileId:pid,characterId,premise:setting});
+      if(!isCurrent())return;
+      output.textContent=data.text;output.hidden=false;status.textContent='';go.textContent='重新生成';
+    }catch(e){if(isCurrent()){status.textContent='生成失败：'+e.message;go.textContent='一键重试';}}
+    finally{if(isCurrent())go.disabled=character.disabled=premise.disabled=false;}
+  };
 }
 
 const parallelAvatarCrop=(()=>{

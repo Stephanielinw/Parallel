@@ -193,13 +193,15 @@
     const baselineTokens=resolveTaskMaxTokens(db.connection,mode,entryPoint,options.max_tokens);
     const reqMaxTokens=options.min_output_tokens&&mode==='meeting_summary'?Math.min(4096,Math.max(baselineTokens,options.min_output_tokens)):baselineTokens;
     const extraCanon=pObj&&cObj&&['surveillance','diary','meeting_summary','archive'].includes(mode)?profileCanonContext(pObj):'';
-    const remote=!['chat','meeting','remote_event','meeting_summary','archive'].includes(mode)&&pObj&&cObj?remoteContext(relation(pObj.id,cObj.id),options.worldDate?Math.min(Date.now(),Date.parse(options.worldDate+'T23:59:59')||Date.now()):Number(options.simulatedAt)||Date.now()):'';
+    const remote=!['chat','meeting','remote_event','meeting_summary','archive','parallel_story'].includes(mode)&&pObj&&cObj?remoteContext(relation(pObj.id,cObj.id),options.worldDate?Math.min(Date.now(),Date.parse(options.worldDate+'T23:59:59')||Date.now()):Number(options.simulatedAt)||Date.now()):'';
     const baseMessages=extraCanon||remote?[{role:'system',content:extraCanon+remote},...messages]:messages;
     const worldPrimary=['chat','meeting','call'].includes(mode),worldHistorical=['surveillance','diary'].includes(mode);
     const worldAt=options.worldDate?Math.min(Date.now(),Date.parse(options.worldDate+'T23:59:59')||Date.now()):Number(options.simulatedAt)||0;
     const disturbance=(worldPrimary||worldHistorical||mode==='match')?worldPlan(pObj,cObj?.id,worldAt,worldPrimary):null;
-    const modelMessages=worldAugment(baseMessages,disturbance,worldPrimary?'primary':'historical');
-    let squarePlan=null;try{if(mode!=='remote_event'&&!options.surveillanceOnly)squarePlan=squarePrepare(options);}catch(e){console.warn('Square context skipped:',String(e?.message||e));}
+    const impression=impressionPlan(pObj,cObj,baseMessages,options);
+    const modelMessages=impressionAugment(worldAugment(baseMessages,disturbance,worldPrimary?'primary':'historical'),impression);
+    // Never place a second actor or public posting in the same response as private impressions.
+    let squarePlan=null;try{if(!impression&&mode!=='remote_event'&&!options.surveillanceOnly)squarePlan=squarePrepare(options);}catch(e){console.warn('Square context skipped:',String(e?.message||e));}
     const payload={model:s.model,messages:await resolveChatPhotoInput(squareAugment(modelMessages,squarePlan)),temperature:options.temperature??s.temperature,top_p:s.top_p,max_tokens:reqMaxTokens};
     if(options.json_mode&&options.omit_response_format!==true)payload.response_format={type:'json_object'};
     const presetMode=(mode==='meeting'||mode==='chat')?mode:null;
@@ -432,7 +434,8 @@
     }
     const squareResult=squareSeparate(result,squarePlan,isTruncated);
     const worldResult=worldSeparate(squareResult.primary,disturbance);
-    const rawTrimmed=String(worldResult.primary||'').trim();
+    const impressionResult=impressionSeparate(worldResult.primary,impression);
+    const rawTrimmed=String(impressionResult.primary||'').trim();
     if(isTruncated&&squareResult.primaryComplete)isTruncated=false;
     // Check if HTTP 200 assistant content is actually a reverse-proxy wrapped error string
     const proxyWrapped=detectProxyWrappedError(rawTrimmed);
@@ -584,6 +587,7 @@
     });
     const finalText=options.json_mode?rawTrimmed.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1').trim():replyContent;
     worldHold(disturbance,finalText,worldResult.facts);
+    if(impression?.pending.length)options.onImpressionReply?.({raw:finalText,pending:impression.pending.map(d=>d.id),reactions:impressionResult.reactions});
     return finalText;
   }
   // Discovery uses stable identities, not random IDs for each new card.
