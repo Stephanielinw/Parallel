@@ -330,11 +330,7 @@
         const profile={id:existing?.id||uid(),name,age,gender:['male','female','nonbinary','other'].includes(data.gender)?data.gender:'other',interested_in:(data.interested_in||['all']).filter(x=>['all','male','female','nonbinary','other'].includes(x)),min_age:Math.max(18,Number(data.min_age)||18),max_age:Math.min(120,Number(data.max_age)||60),intent:String(data.intent||''),bio:String(data.bio||'').slice(0,500),interests:(data.interests||[]).slice(0,12),sources:[...new Map((data.sources||[]).filter(x=>typeof x==='string').map(x=>x.trim().replace(/\s+/g,' ').slice(0,80)).filter(Boolean).map(x=>[x.toLocaleLowerCase(),x])).values()].slice(0,20),avatar:String(data.avatar||''),role_character_id:role,canon_identity:canonIdentity,role_source:canonText(data.role_source,160),role_hint:String(data.role_hint||'').slice(0,300),created_at:existing?.created_at||stamp()};
         if(profile.max_age<profile.min_age)profile.max_age=profile.min_age;
         if(profile.avatar&&(!profile.avatar.startsWith('data:image/')||profile.avatar.length>2000000))bodyErr('头像需是小于约 1.5MB 的图片');
-        if(Object.hasOwn(data,'avatar_frame')){
-          profile.avatar_frame=safeAvatarFrame(data.avatar_frame);
-          if(data.avatar_frame!=null&&!profile.avatar_frame)bodyErr('头像框选项无效');
-        }
-        if(existing)Object.assign(existing,profile);else db.profiles.push(profile);save();return {profile:existing||profile};
+        if(existing)Object.assign(existing,profile);else db.profiles.push(profile);save();return {profile};
       }
       case '/discover-session':{
         const p=getP(data.profileId||params.get('profileId'));
@@ -718,19 +714,13 @@
       }
       case '/role-avatar-look':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
-        const patch={};
-        if(Object.hasOwn(data,'avatar')){
-          patch.custom_avatar=data.avatar==null?null:safeRoleAvatar(data.avatar);
-          if(data.avatar!=null&&!patch.custom_avatar)bodyErr('角色头像无效或太大');
-        }
-        if(Object.hasOwn(data,'frame')){
-          patch.avatar_frame=safeAvatarFrame(data.frame);
-          if(data.frame!=null&&!patch.avatar_frame)bodyErr('头像框选项无效');
-        }
-        const keys=Object.keys(patch),before=keys.map(key=>[key,Object.getOwnPropertyDescriptor(r,key)]);
-        Object.assign(r,patch);
+        if(!Object.hasOwn(data,'avatar'))bodyErr('未提供角色头像');
+        const avatar=data.avatar===null?null:safeRoleAvatar(data.avatar);
+        if(data.avatar!==null&&!avatar)bodyErr('角色头像无效或太大');
+        const before=Object.getOwnPropertyDescriptor(r,'custom_avatar');
+        r.custom_avatar=avatar;
         try{save();await mainFlush();}catch(error){
-          for(const [key,d] of before){if(d)Object.defineProperty(r,key,d);else delete r[key];}
+          if(before)Object.defineProperty(r,'custom_avatar',before);else delete r.custom_avatar;
           throw error;
         }
         return {character:char(c,p.id)};

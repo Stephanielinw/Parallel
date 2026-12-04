@@ -1274,23 +1274,16 @@ body:has(#modal-overlay,.voice-call-screen) .world-anomaly-entry{visibility:hidd
 .chat-look-preset-actions .btn{justify-self:start}
 .chat-look-preset-actions .caption{margin:0}
 
-.avatar-crop-dialog{width:min(calc(100vw - 32px),370px);margin:auto;padding:20px;border-radius:18px;border:1px solid var(--line);background:var(--sheet,#fff);color:var(--ink,#222);box-sizing:border-box}
+.avatar-crop-dialog{width:min(calc(100vw - 32px),370px);margin:auto;padding:20px;border-radius:18px;border:1px solid var(--line);background:var(--cream);color:var(--ink,#222);box-sizing:border-box}
 .avatar-crop-dialog::backdrop{background:#0008}
 .avatar-crop-dialog h2{margin:0}
-.avatar-crop-stage{position:relative;width:min(100%,236px);aspect-ratio:1;margin:14px auto;overflow:hidden;border-radius:50%;background:var(--surface2,#e5e5e5);touch-action:none;cursor:grab}
+.avatar-crop-stage{position:relative;width:min(100%,236px);aspect-ratio:1;margin:14px auto;overflow:hidden;border-radius:50%;background:var(--bg);touch-action:none;cursor:grab}
 .avatar-crop-stage:active{cursor:grabbing}
 .avatar-crop-stage img{position:absolute;max-width:none;max-height:none;transform:translate(-50%,-50%);pointer-events:none}
 .avatar-crop-dialog label{display:grid;gap:5px}
 .avatar-crop-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:12px}
-.avatar-crop-actions button{border:1px solid var(--line);background:var(--sheet,#fff);color:var(--ink);border-radius:8px;padding:7px 10px;font:inherit}
-.avatar-crop-actions [data-avatar-confirm]{background:var(--accent);color:var(--cream,#fff)}
+.avatar-crop-actions button{border:1px solid var(--line);background:var(--cream);color:var(--ink);border-radius:8px;padding:7px 10px;font:inherit}
+.avatar-crop-actions [data-avatar-confirm]{background:var(--blush);color:var(--ink)}
 
-
-.parallel-framed-avatar{position:relative;overflow:visible!important;isolation:isolate}
-.parallel-framed-avatar .parallel-avatar-photo{border-radius:50%}
-.parallel-framed-avatar .parallel-avatar-frame{position:absolute;top:50%;left:50%;width:100%;height:100%;object-fit:contain;transform:translate(calc(-50% + var(--pf-x,0%)),calc(-50% + var(--pf-y,0%))) scale(var(--pf-scale,1.21));z-index:2;pointer-events:none;max-width:none;border-radius:0}
-.parallel-profile-preview-avatar{width:100%;height:100%;display:grid;place-items:center;border-radius:inherit}
-.profile-pic:has(.parallel-framed-avatar){overflow:visible}
-.parallel-frame-sample{display:grid;place-items:center;margin:15px;min-height:100px}
-.parallel-frame-sample .parallel-frame-sample-avatar{width:68px;height:68px}
 .char-hub-avatar-options{padding:4px 0 10px}
+:where(html[data-parallel-theme="night"]) .avatar-crop-dialog{color-scheme:dark}
