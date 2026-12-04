@@ -42,12 +42,21 @@ const browserRoutes=new Set([...read('parallel_src/parallel_ai_date/offline_modu
 const pythonRoutes=new Set([...read('parallel_src/parallel_ai_date/server.py').matchAll(routeRegexPY)].map(x=>x[1]));
 // M13: intentional browser/portable-only capability, like photo storage and episode archive.
 // The shared UI must explicitly gate the legacy Python shell; this is not a parity bypass.
-const browserOnly=['character-freeze','character-freeze-tick','character-remote','character-remote-tick','chat-photo-read','chat-photos','diary-mode','diary-tick','discover-progress','discover-session','episode-archive-tick','role-avatar-look','square','square-action','square-home','square-photo-read','square-read','sticker-pack','stickers','surveillance-life-tick','voice-call-end','voice-call-speak','voice-call-start','world-anomalies','world-anomaly'];
+// The World toolkit extends the existing browser/portable-only modal. Private
+// impressions use the browser Profile ledger, and standalone stories read the
+// browser memory projection without writing back. Legacy SQLite does neither.
+const browserOnly=['character-freeze','character-freeze-tick','character-remote','character-remote-tick','chat-photo-read','chat-photos','diary-mode','diary-tick','discover-progress','discover-session','episode-archive-tick','memory-impression','memory-impressions','parallel-story','role-avatar-look','square','square-action','square-home','square-photo-read','square-read','sticker-pack','stickers','surveillance-life-tick','voice-call-end','voice-call-speak','voice-call-start','world-anomalies','world-anomaly'];
 assert.deepEqual([...browserRoutes].filter(x=>!pythonRoutes.has(x)).sort(),browserOnly,'unexpected browser-only route: investigate feature drift');
 assert.deepEqual([...pythonRoutes].filter(x=>!browserRoutes.has(x)).sort(),[],'unexpected Python-only route: investigate fork');
 assert(staticApp.includes("if(!globalThis.ParallelOffline)return toast('当前版本暂不支持模拟电话，请使用网页版')"),'Legacy Python must not call browser-only voice call routes');
 assert(staticApp.includes("if(!globalThis.ParallelOffline||state.chatMode!=='chat'||!state.threadId)return toast('请在网页版手机聊天模式发送表情包')"),'Legacy Python must not call browser-only sticker routes');
-assert(staticApp.includes("if(!globalThis.ParallelOffline||!activeProfile())return toast('请先创建 Profile')"),'Legacy Python must not call browser-only world routes');
+const worldEntryBlock=staticApp.slice(staticApp.indexOf('function renderWorldEntry()'),staticApp.indexOf('const worldToolkitTabs='));
+const worldOpenBlock=staticApp.slice(staticApp.indexOf('async function openWorldAnomalies('),staticApp.indexOf('function renderWorldAnomalies('));
+assert.match(worldEntryBlock,/if\(!globalThis\.ParallelOffline\|\|!activeProfile\(\)\)\{el\?\.remove\(\)/,
+  'Legacy Python must hide the floating entry for all three World tools');
+const worldOpenGuard="if(!globalThis.ParallelOffline||!activeProfile())return toast('请先创建 Profile')";
+assert(worldOpenBlock.includes(worldOpenGuard)&&worldOpenBlock.indexOf(worldOpenGuard)<worldOpenBlock.indexOf("rawApi('/memory-impressions'"),
+  'Legacy Python must return before loading the World toolkit or exposing its draft/generation controls');
 assert(staticApp.includes('!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy'),'Legacy Python must not call browser-only life tick');
 assert(!staticApp.includes('surv-life-settings'),'Neither runtime should show deleted independent-life settings');
 // Square requires the browser ledger and the same-request text sidecar. The legacy Python runtime explicitly hides its tab.
