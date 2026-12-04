@@ -908,7 +908,6 @@
     // Archived full-session prose is a summary, not a footprint witness.
     // The exact surviving meeting turns are supplied in their own section.
     const actual=slots.filter(isDiaryObservedSlot).map(s=>s.source==='meeting'&&s.meeting_id?{...s,scene:''}:s);
-    const projected=slots.filter(s=>!isDiaryObservedSlot(s));
     const meetingRecords=(db.meetings||[]).filter(m=>m.profile_id===p.id&&m.character_id===c.id&&Array.isArray(m.entries)&&m.entries.some(e=>e.sender==='user')&&
       m.started_at&&(localDateStr(m.started_at)===dateStr||localDateStr(m.ended_at||m.finished_at||m.started_at)===dateStr))
       .map(m=>({...m,entries:m.entries.filter(e=>{
@@ -928,59 +927,11 @@
       (!Number.isFinite(created)||Date.parse(m.event_at)>=created)&&[dateStr,offsetDateStr(dateStr,-1)].includes(localDateStr(Date.parse(m.event_at))))
       .map(m=>({id:m.id,at:m.event_at,text:m.manual_correction_text||m.summary,priorImpression:false}));
     const corrections=[...chatCorrections,...manualCorrections].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).slice(-4);
-    return {actual,projected:projected.filter(s=>!ownLife.includes(s)),meetingRecords,messages,ownLife,socialEvents,corrections};
+    return {actual,meetingRecords,messages,ownLife,socialEvents,corrections};
   };
   const diaryRows=slots=>slots.map(s=>String(s.start||'')+'-'+String(s.end||'')+
     ' 【'+String(s.location||'地点未知')+'】'+String(s.activity||'')+
     '（'+String(s.scene||'')+'）').join('\n');
-  const buildDefaultDiary=(p,c,dateStr,survRec)=>{
-    const evidence=diarySourceEvidence(p,c,dateStr,survRec);
-    const {actual,projected,meetingRecords:dayMeetings,messages:dayMsgs}=evidence;
-    const intimacy=computeIntimacyInfo(p,c);
-    let h=0;for(const ch of (c.id+dateStr))h=(Math.imul(31,h)+ch.charCodeAt(0))|0;
-    const weathers=['晴朗微风','多云转晴','微凉阴天','夜风清朗','浅雾转晴'];
-    const moods=intimacy.stage==='deep_love'?['心绪温柔','满怀牵挂','平静而笃定']:['专注沉稳','平静松弛','略感倦意但踏实','波澜不惊'];
-    const weather=weathers[(h>>>0)%weathers.length],mood=moods[((h>>>2)>>>0)%moods.length];
-    let title='《'+dateStr+' · 日常记录》';
-    const first=actual[0],last=actual.at(-1);
-    const paras=[];
-    if(first){
-      paras.push('今天有明确记录的一段行踪是在「'+first.location+'」：'+first.activity+'。'+
-        (actual.length>1?'后来可确认的地点还包括「'+last.location+'」。':'其他时段并没有足够的现场记录。')+
-        '我宁愿只记下能确定的部分，也不替那些空白编造答案。');
-    }else{
-      paras.push('今天没有完整、可核对的现场行踪记录。即使日程表上安排得很满，也不能断定所有事情都照计划发生。工作与生活还有很多没有留下记录的细节。');
-    }
-    if(projected.length){
-      paras.push('原先的日程里还计划去「'+String(projected[0].location||'其他地方')+'」处理「'+String(projected[0].activity||'个人事务')+
-        '」。这只是计划或推演，我不知道最后是否成行。无论如何，明天还有自己的事情要安排。');
-    }else{
-      paras.push('今天留给自己的时间也很重要。工作、休息和生活都应按实际情况调整；没有记录的部分暂且不下结论。');
-    }
-    if(evidence.socialEvents.length)paras.push('今天在广场有真实记录的公开互动：'+evidence.socialEvents.slice(-3).map(e=>e.summary).join('；')+'。动态中提及的线下事件并不因此得到确认。');
-    if(dayMeetings.length||actual.some(s=>s.source==='meeting')){
-      const mLoc=dayMeetings[0]?.location||actual.find(s=>s.source==='meeting')?.location||'约定的地方';
-      title='《在'+mLoc+'相见的一天》';
-      paras.push('今天确实在「'+mLoc+'」和 '+p.name+' 当面见过。这是有现场记录的一段经历，值得记住。至于分别之后各自去了哪里，若没有后续证据，就留待以后再说。');
-    }else if(dayMsgs.length){
-      const quote=dayMsgs.filter(m=>m.sender==='user').at(-1)?.text?.slice(0,28)||'近况';
-      paras.push('今天在手机上和 '+p.name+' 交流过，谈到了「'+quote+'」。聊天中说过的计划未必就已经兑现。其他时间也要留给自己的生活。');
-    }else{
-      paras.push(intimacy.stage==='deep_love'
-        ?'今天没有可确认的线下相处或短信互动，但安静下来时，我还是会想起 '+p.name+'。这份牵挂是真实的心绪，不代表今天已经见面或有过联系。自己的生活也仍要好好过下去。'
-        :'今天没有可确认的线下相处或短信互动。那些没被记录下来的日常不必强行写成已经发生的故事；先整理心绪，接着过自己的生活。');
-    }
-    return {
-      id:'diary_'+c.id+'_'+dateStr,date:dateStr,profile_id:p.id,character_id:c.id,
-      title,weather,mood,
-      intimacy_stage:intimacy.stage,intimacyStage:intimacy.stage,
-      intimacy_label:intimacy.label,intimacy_score:intimacy.score,
-      content:paras.join('\n\n'),
-      footprints:[...actual.slice(0,4).map(s=>s.start+' '+s.location+'（'+s.activity+'）'),...evidence.socialEvents.slice(-4).map(e=>fmtHHMM(e.at)+' 广场 · '+e.summary.slice(0,80))],
-      sourceLocations:actual.slice(0,4).map(s=>s.location),
-      engine:'demo',created_at:stamp()
-    };
-  };
   // Reading archives never creates an entry or paid task.
   const ensureDiariesUpToDate=(p,c)=>({diaryStore:db.diaries?.[pairKey(p.id,c.id)]||{byDate:{}},newlyGenerated:[]});
   const diaryMode=r=>r?.diary_mode==='off'?'off':'daily';
@@ -1030,17 +981,15 @@
     const previous=store.byDate[d],oldAttempt=store.attempts[d];
     if(!manual&&(previous||oldAttempt))return blocked('已经写过或尝试过，不重复生成。');
     const snapshot=JSON.stringify(input),revision=freezeEpoch(p.id,c.id);
-    const entry=buildDefaultDiary(p,c,d,db.surveillance?.[key]?.byDate?.[d]);
-    const attempt=previous&&manual?null:(oldAttempt||{status:'sent',at:stamp()});
-    const newAttempt=attempt&&!oldAttempt;
+    const attempt=manual&&previous?null:{status:'sent',at:stamp()};
     const valid=()=>archiveStoredCurrent()&&db.diaries?.[key]===store&&relation(p.id,c.id)===r&&
       freezeEpoch(p.id,c.id)===revision&&r.mode!=='meeting'&&!currentVoiceCall(p.id,c.id)&&store.byDate[d]===previous&&
       JSON.stringify(diaryEligibility(p,c,d,Date.now(),manual))===snapshot;
     let written=null;
     const failure=message=>({status:'failed',message});
     try{
-      if(newAttempt){store.attempts[d]=attempt;save();await mainFlush();}
-      if(!valid()){if(newAttempt){attempt.status='invalidated';save();}return blocked('这一天的记录已变化，请重新打开日记。');}
+      if(attempt){store.attempts[d]=attempt;save();await mainFlush();}
+      if(!valid()){if(attempt){attempt.status='invalidated';save();}return blocked('这一天的记录已变化，请重新打开日记。');}
       const {e,calls}=input,intimacy=computeIntimacyInfo(p,c);
       const rows=(label,content)=>content?label+'\n'+content:'';
       const meetingTxt=e.meetingRecords.slice(-3).map(m=>{
@@ -1064,28 +1013,32 @@
         '如果材料只有寒暄或实在没有值得写的事，只返回 {"skip":true}。否则只返回 JSON {"title":"简短标题","mood":"可留空","weather":"材料未提供则留空","content":"真正的日记正文"}。';
       const out=await llm([{role:'system',content:sys},{role:'user',content:evidence}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:d,background:true,surveillanceOnly:true});
       const result=JSON.parse(out);
-      if(!valid()){if(newAttempt&&db.diaries?.[key]===store&&archiveStoredCurrent()){attempt.status='invalidated';save();}return blocked('这一天的记录在生成中变了，未改原日记。');}
-      if(result?.skip===true){if(newAttempt){attempt.status='skipped';save();await mainFlush();}return {status:manual?'failed':'skipped',message:'这次没有写出值得留下的内容。'};}
+      if(!valid()){if(attempt&&db.diaries?.[key]===store&&archiveStoredCurrent()){attempt.status='invalidated';save();}return blocked('这一天的记录在生成中变了，未改原日记。');}
+      if(result?.skip===true){if(attempt){attempt.status='skipped';save();await mainFlush();}return {status:manual?'failed':'skipped',message:'这次没有写出值得留下的内容。'};}
       const content=typeof result?.content==='string'?result.content.trim():'';
-      if(content.length<8||content===entry.content||content===previous?.content||
+      if(content.length<8||content===previous?.content||
          /^今天没有完整、可核对的现场行踪记录/.test(content))throw Error('无可用日记正文');
-      written={...entry,id:previous?.id||entry.id,created_at:previous?.created_at||entry.created_at,
+      written={id:previous?.id||'diary_'+c.id+'_'+d,date:d,profile_id:p.id,character_id:c.id,
+        created_at:previous?.created_at||stamp(),
+        intimacy_stage:intimacy.stage,intimacyStage:intimacy.stage,intimacy_label:intimacy.label,intimacy_score:intimacy.score,
+        footprints:[...e.actual.slice(0,4).map(s=>s.start+' '+s.location+'（'+s.activity+'）'),...e.socialEvents.slice(-4).map(x=>fmtHHMM(x.at)+' 广场 · '+x.summary.slice(0,80))],
+        sourceLocations:e.actual.slice(0,4).map(s=>s.location),
         title:String(result.title||'随手记').trim().slice(0,40)||'随手记',
         weather:typeof result.weather==='string'?result.weather.trim().slice(0,16):'',
         mood:typeof result.mood==='string'?result.mood.trim().slice(0,16):'',
         content:content.slice(0,1600),engine:'live',updated_at:stamp()};
       store.byDate[d]=written;
-      if(newAttempt)attempt.status='completed';
+      if(attempt)attempt.status='completed';
       clearBgError(p.id,c.id,'diary');save();await mainFlush();
       return {status:'generated',entry:written,message:'日记已写好。'};
     }catch(e){
       if(written&&store.byDate[d]===written){if(previous)store.byDate[d]=previous;else delete store.byDate[d];}
       if(db.diaries?.[key]===store&&archiveStoredCurrent()){
-        if(newAttempt)attempt.status='uncertain';
+        if(attempt)attempt.status='failed';
         if(!manual)recordBgError(p.id,c.id,'diary',e.apiError||{message:String(e.message||e)});
         try{save();await mainFlush();}catch{}
       }
-      return failure(previous?'这次没能重新生成，原日记已保留。':'这次日记没有生成成功，可以手动再试。');
+      return failure(previous?'日记重新生成失败，原文已保留。':'日记生成失败，可以手动再试。');
     }
   }
   async function ensureLiveDiary(p,c,d){return (await writeNaturalDiary(p,c,d)).entry||null;}
