@@ -2760,7 +2760,7 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
   const dName=displayName(c);
   const pid=state.activeId,scope=beginPairModalRequest(pid,c.id);
   try{
-    const settingsOpen=readOnly&&document.querySelector('.surv-life-settings')?.open,scrollTop=readOnly?document.querySelector('#modal-root .modal')?.scrollTop||0:0;
+    const scrollTop=readOnly?document.querySelector('#modal-root .modal')?.scrollTop||0:0;
     const data=await api('/surveillance',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh),readOnly:Boolean(readOnly),retryLife:Boolean(retryLife),continueLife:Boolean(retryLife)});
     if(!ownsPairModalRequest(scope))return;
     if(data.isToday!==false)state.surveillanceMap[typingPair(pid,c.id)]=data;
@@ -2790,7 +2790,6 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
           ${!isToday?`<button type="button" class="btn soft tiny-btn" data-action="select-surv-date" data-date="${esc(todayStr)}">回到今日</button>`:''}
         </div>
       </div>
-      ${isToday&&globalThis.ParallelOffline?`<details class="surv-life-settings"><summary>独立生活设置 · 最近24小时 ${Number(data.lifeUsed||0)}/${Number(data.lifeDailyLimit||4)} 次</summary><p class="caption">开启后，网页在前台时自动为匹配角色安排生活；查看既有记录不重复请求，失败仍占额度。</p><div class="row">${[1,2,4,8,16].map(n=>`<button type="button" class="btn soft tiny-btn" data-action="surv-life-limit" data-limit="${n}" ${n===data.lifeDailyLimit?'disabled':''}>${n}</button>`).join('')}<button type="button" class="btn soft tiny-btn" data-action="surv-life-auto" data-enabled="${data.lifeAuto?'false':'true'}">${data.lifeAuto?'暂停自动安排':'开启自动安排'}</button></div></details>`:''}
       ${isToday?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>${manualLife.failed||data.bgError?'上次生活安排生成未成功。':manualLife.incomplete?'见面后的生活安排尚未生成。':''} ${esc(manualLife.available?'只补今天剩下的日程，保留已有记录。':manualLife.reason||'暂时无法接续。')}</span><button type="button" class="btn soft tiny-btn" data-action="retry-surveillance-life" data-date="${esc(curDateVal)}" ${manualLife.available?'':'disabled'}>继续生成今日日程</button></div>`:''}
       ${isToday?`<div class="surv-live-card">
         <div class="surv-live-head">
@@ -2831,7 +2830,7 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
       `;
     modal(html,`<button class="btn soft" data-action="open-char-hub">返回角色空间</button><button class="btn primary" data-action="close-modal">关闭监控</button>`);
     const mEl=document.querySelector('#modal-root .modal');
-    if(mEl){mEl.classList.add('modal-wide');if(readOnly){mEl.scrollTop=scrollTop;const settings=mEl.querySelector('.surv-life-settings');if(settings)settings.open=Boolean(settingsOpen);}}
+    if(mEl){mEl.classList.add('modal-wide');if(readOnly)mEl.scrollTop=scrollTop;}
   }catch(e){if(!readOnly&&ownsPairModalRequest(scope))toast('读取实时监控失败：'+e.message)}
 }
 const diaryRewritePending=new Set();
@@ -4746,7 +4745,6 @@ if(a==='retry-surveillance-life'){
  try{return await openSurveillanceModal(false,el.dataset.date||'',false,true)}
  finally{manualSurveillanceBusy=false;if(el.isConnected){el.disabled=false;el.textContent='继续生成今日日程'}}
 }
-    if(a==='surv-life-limit'||a==='surv-life-auto'){try{const result=await api('/settings',a==='surv-life-limit'?{life_daily_limit:Number(el.dataset.limit)}:{life_auto_enabled:el.dataset.enabled==='true'});state.settings=result.settings;return openSurveillanceModal(false);}catch(e){toast(e.message);return;}}
 if(a==='select-surv-date')return openSurveillanceModal(false,el.dataset.date||'');
 if(a==='open-diary')return openDiaryModal('',false);
 if(a==='refresh-diary'&&!globalThis.ParallelOffline)return openDiaryModal(el.dataset.date||'',true);

@@ -88,8 +88,7 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   assert.equal(orig.meetings[0].entries.length,meeting.entries.length);
   await a.engine.request('/surveillance',pair);
   assert.equal(a.calls.length,1,'no repeated paid model calls when plan is current');
-  // An additional SMS after the plan should trigger a new forecast after a
-  // cooldown, rather than silently ignoring all subsequent conversation.
+  // Neither an additional SMS nor simply opening the monitor should cause a paid replan.
   const changed=JSON.parse(a.engine.exportData());
   changed.data.messages.push(msg('chat-c','chat','user','晚上如果要加班就记得带好装备。','2026-11-22T21:06:00.000Z'));
   a.engine.importData(JSON.stringify(changed));
@@ -97,14 +96,11 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   await a.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
   now=Date.parse('2026-11-22T13:26:00-08:00');
   await a.engine.request('/surveillance',pair);
-  assert.equal(a.calls.length,2,'new SMS after cooldown updates remaining itinerary');
+  assert.equal(a.calls.length,1,'fresh SMS does not trigger a paid replan when viewing');
   assert.equal(JSON.parse(a.engine.exportData()).data.surveillance[key].byDate['2026-11-22'].slots.filter(s=>s.source==='life_simulation').length,1,'same elapsed window not regenerated');
-  assert(JSON.stringify(a.calls[1].messages).includes('晚上如果要加班'),'new chat included in replan');
   now=Date.parse('2026-11-22T18:10:00-08:00');
   const executed=await a.engine.request('/surveillance',pair);
-  assert.equal(executed.current.source,'life_simulation');assert.equal(executed.current.is_simulated,true);assert.equal(a.calls.length,2,'executing accepted plan does not call the model again');
-  await a.engine.request('/settings',{life_daily_limit:2});
-  await a.engine.request('/surveillance',{...pair,refresh:true});assert.equal(a.calls.length,2,'explicit refresh still respects shared budget');
+  assert.equal(executed.current.source,'life_simulation');assert.equal(executed.current.is_simulated,true);assert.equal(a.calls.length,1,'executing accepted plan does not call the model again');
   // A provider failure should not be mistaken for a completed replan, nor
   // should repeated modal opens immediately burn tokens.
   now=Date.parse('2026-11-22T13:05:00-08:00');
@@ -117,10 +113,12 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   assert.equal(failed.current.last_confirmed_location,'宿舍外廊露台');
   assert(failed.bgError,'a failed replan has a visible diagnostic');
   await b.engine.request('/surveillance',pair);
-  assert.equal(b.calls.length,1,'failed replan respects retry cooldown');
+  assert.equal(b.calls.length,1,'a failed replan waits for manual action');
   now+=3*60000;
-  const recovered=await b.engine.request('/surveillance',pair);
-  assert.equal(b.calls.length,2,'a later normal open automatically retries');
+  await b.engine.request('/surveillance',pair);
+  assert.equal(b.calls.length,1,'even a later normal open must not retry');
+  const recovered=await b.engine.request('/surveillance',{...pair,continueLife:true});
+  assert.equal(b.calls.length,2,'a manual retry requests one new plan');
   assert.equal(recovered.current.is_planned,true);
   assert.equal(recovered.current.location,'U.B.C.S.训练区');
   assert(!recovered.bgError,'successful replan clears its background error');
@@ -144,14 +142,12 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   await stuck.engine.request('/surveillance',{...pair,retryLife:true});
   await stuck.engine.request('/surveillance',{...pair,date:'2026-11-21',retryLife:true});
   assert.equal(stuck.calls.length,2,'retry is limited to a current unresolved life plan, never an archived day');
-  const limited=makeEngine(true);
-  await limited.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',life_daily_limit:1,auto_translate:false});
-  const lv=await limited.engine.request('/surveillance',pair);assert.equal(lv.recovery.available,false);
-  await limited.engine.request('/surveillance',{...pair,retryLife:true});assert.equal(limited.calls.length,1,'manual retry cannot spend above the existing user setting');
   // Historical saves can have a placeholder after a meeting but no usable
   // anchor, archived user entry, or current failure receipt.
   const orphan=makeEngine(false,()=>{now+=60000;},data=>{
     const rec=data.surveillance[key].byDate['2026-11-22'];
+    data.connection.life_daily_limit=2;data.connection.life_auto_enabled=true;
+    rec.life_attempts=Array.from({length:5},(_,i)=>now-60000*(i+1));
     rec.engine='live';rec.post_meeting_anchor='2026-11-22T17:50:00.000Z';
     data.meetings[0].entries=[];
     delete rec.slots[1].id;
@@ -160,7 +156,7 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   const archivedInput=JSON.parse(orphan.engine.exportData()).data.surveillance[key].byDate['2026-11-21'];
   const disconnected=await orphan.engine.request('/surveillance',{...pair,readOnly:true});
   assert.equal(disconnected.manualLife.available,false);assert.match(disconnected.manualLife.reason,/连接模型/);
-  await orphan.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false,life_daily_limit:1});
+  await orphan.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
   const legacy=await orphan.engine.request('/surveillance',{...pair,readOnly:true});
   assert.equal(legacy.recovery,null);assert.equal(legacy.manualLife.available,true);
   assert.equal(legacy.current.is_unconfirmed,true);assert.equal(legacy.unlockedSlots[0].location,'地点未确认');
@@ -172,15 +168,13 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   assert.deepEqual(continued.current,duplicate.current);
   assert.equal(continued.current.start,'13:06','slots start at apply time instead of filling elapsed minutes');
   assert.equal(continued.current.location,'U.B.C.S.训练区');assert.equal(continued.current.is_planned,true);
-  assert.equal(continued.manualLife.available,false);assert.match(continued.manualLife.reason,/额度/);
+  assert.equal(continued.manualLife.available,true);
   assert(!continued.unlockedSlots.some(slot=>slot.source==='life_simulation'),'a manual generation never adds elapsed simulation');
   const nextOrphan=JSON.parse(orphan.engine.exportData()).data;
   assert.deepEqual(nextOrphan.meetings,originalOrphan.meetings);assert.deepEqual(nextOrphan.messages,originalOrphan.messages);
   assert.deepEqual(nextOrphan.surveillance[key].byDate['2026-11-21'],archivedInput);
   const reopen=await orphan.engine.request('/surveillance',pair);
   assert.equal(reopen.current.location,'U.B.C.S.训练区');assert.equal(orphan.calls.length,1,'opening must retain successful manual plan');
-  await orphan.engine.request('/surveillance',{...pair,continueLife:true});
-  assert.equal(orphan.calls.length,1,'blocked manual action does not call model');
   now=Date.parse('2026-11-22T13:05:00-08:00');
   const normalMeeting=makeEngine();
   await normalMeeting.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
@@ -188,22 +182,23 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   const manualPrompt=normalMeeting.calls[0].messages.map(x=>x.content).join(' ');
   assert.match(manualPrompt,/今天剩下尚未发生/);assert.match(manualPrompt,/elapsed 必须为空/);
   assert.equal(meetingManual.current.is_planned,true);assert(!meetingManual.unlockedSlots.some(x=>x.source==='life_simulation'));
-  const auto=makeEngine(true);
-  await auto.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',life_auto_enabled:true,auto_translate:false});
+  const auto=makeEngine(true,null,data=>{data.connection.life_auto_enabled=true;});
+  await auto.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
   await auto.engine.request('/surveillance',pair);
   now+=3*60000;
   await auto.engine.request('/surveillance-life-tick',{profileId:p.id,allow:true});
   const autoRecovered=await auto.engine.request('/surveillance',{...pair,readOnly:true});
-  assert.equal(auto.calls.length,2,'a paused post-meeting replan resumes from an eligible background tick');
-  assert.equal(autoRecovered.current.location,'U.B.C.S.训练区');
+  assert.equal(auto.calls.length,1,'even a legacy enabled setting cannot cause a paid background generation');
+  assert.equal(autoRecovered.current.is_unconfirmed,true);
   now=Date.parse('2026-11-22T23:50:00-08:00');
   const delayed=makeEngine(false,()=>{now=Date.parse('2026-11-23T00:05:00-08:00');});
   await delayed.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
   await delayed.engine.request('/surveillance',pair);
   const old=JSON.parse(delayed.engine.exportData()).data.surveillance[key].byDate['2026-11-22'];
   assert(!old.slots.some(s=>String(s.id).startsWith('slot_replanned_')),'a result from yesterday must not rewrite yesterday after rollover');
+  assert(!ui.includes('独立生活设置')&&!ui.includes('surv-life-auto')&&!ui.includes('surv-life-limit'));
   assert(ui.includes('当前动态')&&ui.includes('今日生活足迹')&&!ui.includes('尚未现场确认')&&!ui.includes('当前地点未确认 · 请先在聊天中约定'),'daily surveillance uses clean presentation');
   assert(ui.includes('当前去向未确认')&&ui.includes('上次确认地点：')&&ui.includes('data-action="retry-surveillance-life"'));
   assert(ui.includes('!cur.is_planned&&!cur.is_unconfirmed'),'unconfirmed location still cannot offer a direct meeting action');
-  console.log('Post-meeting surveillance: old stuck save recovers, scene+SMS grounding, cooldown/retry, independent schedule, safe archive and simplified daily display passed.');
+  console.log('Post-meeting surveillance: old stuck save recovers, scene+SMS grounding, manual retry, no background generation, safe archive and simplified daily display passed.');
 })().catch(e=>{console.error(e);process.exitCode=1});

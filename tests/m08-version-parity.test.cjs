@@ -49,7 +49,7 @@ assert(staticApp.includes("if(!globalThis.ParallelOffline)return toast('当前�
 assert(staticApp.includes("if(!globalThis.ParallelOffline||state.chatMode!=='chat'||!state.threadId)return toast('请在网页版手机聊天模式发送表情包')"),'Legacy Python must not call browser-only sticker routes');
 assert(staticApp.includes("if(!globalThis.ParallelOffline||!activeProfile())return toast('请先创建 Profile')"),'Legacy Python must not call browser-only world routes');
 assert(staticApp.includes('!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy'),'Legacy Python must not call browser-only life tick');
-assert(staticApp.includes('isToday&&globalThis.ParallelOffline?`<details class="surv-life-settings">'),'Legacy Python must not show browser-only life controls');
+assert(!staticApp.includes('surv-life-settings'),'Neither runtime should show deleted independent-life settings');
 // Square requires the browser ledger and the same-request text sidecar. The legacy Python runtime explicitly hides its tab.
 assert(staticApp.includes("globalThis.ParallelOffline?[{id:'square'"),'Python must not expose unsupported Square navigation');
 assert(staticApp.includes("if(!globalThis.ParallelOffline)return toast('广场主页目前在网页版和单 HTML 版可用')"),'Python must not call Square home routes');
