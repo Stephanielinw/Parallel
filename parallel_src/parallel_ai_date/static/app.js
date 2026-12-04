@@ -2852,9 +2852,9 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
       return;
     }
     const diary=data.diary||{};
-    // Old versions saved system copy as a diary. Keep the record intact, but
-    // don't present that template as character prose or a successful write.
-    const legacyTemplate=Boolean(globalThis.ParallelOffline&&data.diary&&
+    // Preserve every saved diary. Old engine labels are metadata, not a
+    // reason to hide a stored entry or to create a replacement.
+    const legacyDiary=Boolean(globalThis.ParallelOffline&&data.diary&&
       ['demo','curated','fallback'].includes(diary.engine));
     const diaryAttempt=data.attempt?.status;
     const writingFailed=['failed','uncertain'].includes(diaryAttempt);
@@ -2862,7 +2862,6 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
       diaryAttempt==='skipped'?'这一天没有值得写进日记的事。':
       diaryAttempt==='sent'?'这一天尚未保存日记。如果上次生成中断，可以手动重试。':
       diaryAttempt==='invalidated'?'当天记录发生变化，未保存日记。':
-      legacyTemplate?'这一天只留下了旧版模板，没有角色写的日记。':
       '这一天暂无已归档日记。翻阅不会触发生成。';
 
     const isLatest=(diary.date===data.latestDate);
@@ -2902,7 +2901,7 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
       </div>
       <p id="diary-regenerate-result" class="caption" role="status" hidden></p>`:''}
       ${diary.stale_after_recovery?`<p class="caption">当日有补发的聊天记录，原日记已保留。需要时可选择${globalThis.ParallelOffline?'重新生成日记':'重新执笔'}。</p>`:''}
-      ${!data.diary||legacyTemplate?`<div class="glass-info" role="status">${esc(diaryNoEntry)}</div>`:`<article class="diary-sheet">
+      ${!data.diary?`<div class="glass-info" role="status">${esc(diaryNoEntry)}</div>`:`<article class="diary-sheet">
         <header class="diary-sheet-head">
           <div class="diary-meta-pills">
             <span class="diary-date-pill">${I('calendar')}<span>${esc(curDiaryDate)}${isLatest?' · 最新一篇':' · 过往日记'}</span></span>
@@ -2911,6 +2910,7 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
           </div>
           <span class="diary-focus-badge ${diary.intimacy_stage==='deep_love'?'is-deeplove':''}" title="${esc(data.intimacy?.desc||'')}">${esc(diary.intimacy_label||data.intimacy?.label||'独立生活 · 自有天地')}</span>
         </header>
+        ${legacyDiary?'<p class="caption">旧版存档 · 以下是当时保存的原文</p>':''}
         <h3 class="diary-title">${esc(diary.title||`《${c.name}的日常手记》`)}</h3>
         <div class="diary-prose">${formatNovelParagraphs(diary.content||'')}</div>
         <footer class="diary-sheet-foot">
