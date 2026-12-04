@@ -983,82 +983,122 @@
   };
   // Reading archives never creates an entry or paid task.
   const ensureDiariesUpToDate=(p,c)=>({diaryStore:db.diaries?.[pairKey(p.id,c.id)]||{byDate:{}},newlyGenerated:[]});
-  const diaryMode=r=>['active','daily','off'].includes(r?.diary_mode)?r.diary_mode:'active';
-  function diaryDateEligible(p,c,dateStr,now=Date.now()){
-    const r=relation(p.id,c.id),today=localDateStr(now);
-    if(!r||r.status!=='matched'||diaryMode(r)==='off'||characterFrozen(p.id,c.id)||!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)||dateStr>=today||
-       !Number.isFinite(Date.parse(dateStr+'T00:00:00Z'))||new Date(dateStr+'T00:00:00Z').toISOString().slice(0,10)!==dateStr)return false;
-    if(r.diary_created_at&&dateStr<localDateStr(r.diary_created_at))return false;
-    const gap=freezeReconnect(p.id,c.id);
-    if(gap?.from&&gap?.to&&dateStr>=localDateStr(gap.from)&&dateStr<=localDateStr(gap.to))return false;
-    const rec=db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[dateStr],e=diarySourceEvidence(p,c,dateStr,rec);
-    const userMessage=e.messages.some(m=>m.sender==='user'&&(!r.diary_created_at||Date.parse(m.created_at)>=Date.parse(r.diary_created_at)));
-    const connectedCall=messagesOf(p.id,c.id).some(m=>{const call=m.call_record;if(!call?.connected_at||m.recalled||m.engine==='recalled')return false;const start=Date.parse(call.connected_at),end=Date.parse(call.ended_at||'')||now;return Number.isFinite(start)&&start<=end&&localDateStr(start)<=dateStr&&localDateStr(end)>=dateStr&&(!r.diary_created_at||start>=Date.parse(r.diary_created_at));});
-    if(userMessage||connectedCall||e.meetingRecords.some(m=>(m.entries||[]).some(row=>row.sender==='user'&&localDateStr(row.created_at||m.started_at)===dateStr)))return true;
-    return diaryMode(r)==='daily'&&Boolean(r.diary_mode_since)&&dateStr>=r.diary_mode_since&&(e.ownLife.length>0||e.socialEvents.length>0);
+  const diaryMode=r=>r?.diary_mode==='off'?'off':'daily';
+  const diaryDateClosed=(d,today)=>/^\d{4}-\d{2}-\d{2}$/.test(d)&&d<today&&
+    Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
+  const diaryMessage=m=>m.mode==='chat'&&!isChatArtifact(m)&&/[^\s.!?…。！？～~，,、]/u.test(String(m.text||''));
+  function diaryConnectedCalls(p,c,d,now){
+    const created=Date.parse(relation(p.id,c.id)?.diary_created_at||'');
+    return messagesOf(p.id,c.id).filter(m=>{
+      const call=m.call_record,start=Date.parse(call?.connected_at||''),end=Date.parse(call?.ended_at||'')||now;
+      return !m.recalled&&m.engine!=='recalled'&&Number.isFinite(start)&&start<=end&&localDateStr(start)<=d&&localDateStr(end)>=d&&(!Number.isFinite(created)||start>=created);
+    }).slice(-3);
   }
-  async function ensureLiveDiary(p,c,dStr){
-    const r=relation(p.id,c.id),key=pairKey(p.id,c.id);
-    if(pub().mode!=='live'||!diaryDateEligible(p,c,dStr)||!archiveStoredCurrent())return null;
-    db.diaries||={};const diaryStore=db.diaries[key]||={byDate:{}};
-    diaryStore.byDate||={};diaryStore.attempts||={};
-    if(diaryStore.byDate[dStr]||diaryStore.attempts[dStr])return diaryStore.byDate[dStr]||null;
-    const survRec=db.surveillance?.[key]?.byDate?.[dStr];
-    const snapshot=JSON.stringify(diarySourceEvidence(p,c,dStr,survRec)),revision=freezeEpoch(p.id,c.id);
-    const entry=buildDefaultDiary(p,c,dStr,survRec);
-    const attempt=diaryStore.attempts[dStr]={status:'sent',at:stamp()};
-    save();await mainFlush();
-    const valid=()=>archiveStoredCurrent()&&db.diaries?.[key]===diaryStore&&relation(p.id,c.id)===r&&freezeEpoch(p.id,c.id)===revision&&diaryDateEligible(p,c,dStr)&&!diaryStore.byDate[dStr]&&JSON.stringify(diarySourceEvidence(p,c,dStr,db.surveillance?.[key]?.byDate?.[dStr]))===snapshot;
-    if(!valid()){attempt.status='invalidated';save();return null;}
+  function diaryEligibility(p,c,d,now=Date.now(),manual=false){
+    const r=relation(p.id,c.id),today=localDateStr(now);
+    if(!r||r.status!=='matched'||(!manual&&diaryMode(r)==='off')||characterFrozen(p.id,c.id)||!diaryDateClosed(d,today)||
+       r.diary_created_at&&d<localDateStr(r.diary_created_at))return null;
+    const gap=freezeReconnect(p.id,c.id);
+    if(gap?.from&&gap?.to&&d>=localDateStr(gap.from)&&d<=localDateStr(gap.to))return null;
+    const rec=db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[d];
+    const e=diarySourceEvidence(p,c,d,rec),calls=diaryConnectedCalls(p,c,d,now);
+    const shared=e.messages.some(m=>m.sender==='user'&&diaryMessage(m)&&!/^(?:嗯+|哦+|哈+|好[的哦呀]?|收到|ok(?:ay)?|早安|晚安|在吗|你好)[\s.!?…。！？～~，,、]*$/iu.test(String(m.text||'').trim()))||calls.length||
+      e.meetingRecords.some(m=>m.entries.some(row=>row.sender==='user'&&localDateStr(row.created_at||m.started_at)===d));
+    // Imported/older interaction-only roles use the unified policy going
+    // forward, without backfilling newly eligible life-only dates on rollout.
+    const lifeStart=r.diary_mode==='daily'?r.diary_mode_since||today:today;
+    return shared||(manual||d>=lifeStart)&&(e.ownLife.length||e.socialEvents.length)?{e,calls}:null;
+  }
+  const diaryDateEligible=(p,c,d)=>Boolean(diaryEligibility(p,c,d));
+  function manualDiaryState(p,c,d){
+    const rel=relation(p.id,c.id);
+    const reason=!diaryDateClosed(d,localDateStr())?'只能为已经结束的日期写日记。':
+      pub().mode!=='live'?'请先在终端连接模型。':
+      !archiveStoredCurrent()?'存档已变化，请刷新页面。':
+      characterFrozen(p.id,c.id)?'角色当前已冻结。':
+      rel?.mode==='meeting'||currentVoiceCall(p.id,c.id)?'请先结束当前见面或通话。':
+      !diaryEligibility(p,c,d,Date.now(),true)?'这一天没有可写的内容。':'';
+    return {available:!reason,reason};
+  }
+  async function writeNaturalDiary(p,c,d,manual=false){
+    const blocked=message=>({status:'blocked',message});
+    if(pub().mode!=='live'||!archiveStoredCurrent())return blocked('模型未连接，或存档已在另一页面更新。');
+    const r=relation(p.id,c.id),key=pairKey(p.id,c.id),input=diaryEligibility(p,c,d,Date.now(),manual);
+    if(!input)return blocked('这一天没有可写的内容。');
+    db.diaries||={};const store=db.diaries[key]||={byDate:{}};
+    store.byDate||={};store.attempts||={};
+    const previous=store.byDate[d],oldAttempt=store.attempts[d];
+    if(!manual&&(previous||oldAttempt))return blocked('已经写过或尝试过，不重复生成。');
+    const snapshot=JSON.stringify(input),revision=freezeEpoch(p.id,c.id);
+    const entry=buildDefaultDiary(p,c,d,db.surveillance?.[key]?.byDate?.[d]);
+    const attempt=previous&&manual?null:(oldAttempt||{status:'sent',at:stamp()});
+    const newAttempt=attempt&&!oldAttempt;
+    const valid=()=>archiveStoredCurrent()&&db.diaries?.[key]===store&&relation(p.id,c.id)===r&&
+      freezeEpoch(p.id,c.id)===revision&&r.mode!=='meeting'&&!currentVoiceCall(p.id,c.id)&&store.byDate[d]===previous&&
+      JSON.stringify(diaryEligibility(p,c,d,Date.now(),manual))===snapshot;
+    let written=null;
+    const failure=message=>({status:'failed',message});
     try{
-      const intimacy=computeIntimacyInfo(p,c);
-      const evidence=diarySourceEvidence(p,c,dStr,survRec);
-      const slotsTxt=diaryRows(evidence.actual)||'未取得可确认的现场地点记录';
-      const planTxt=diaryRows(evidence.projected)||'无';
-      const ownLifeTxt=diaryRows(evidence.ownLife)||'无';
-      const socialTxt=evidence.socialEvents.map(e=>chatClockLabel(e.at)+' '+e.summary).join('\n')||'无';
-      const meetingTxt=evidence.meetingRecords.map(m=>{
-        const turns=(m.entries||[]).filter(e=>e.sender==='user'||e.sender==='ai').slice(-4);
-        return '已发生的见面 '+String(m.started_at||'')+' 至 '+String(m.ended_at||m.finished_at||'')+'，最后确认地点：'+String(m.location||'未知')+'；末尾原文：'+turns.map(e=>(e.sender==='user'?p.name:c.name)+'：'+String(e.text||'').replace(/\s+/g,' ').slice(0,180)).join(' / ');
-      }).join('\n')||'没有确认的线下见面';
-      const revisionsTxt=evidence.corrections.length?'\n\n【今日可用的记忆修订（对方已说明）】：\n'+evidence.corrections.map(x=>chatClockLabel(x.at)+' '+String(x.text).replace(/\s+/g,' ').slice(0,200)+(x.priorImpression?'（角色先前确实表达过旧理解）':'（不确定角色先前如何理解）')).join('\n')+
-        '\n只按修订后的现行说法记。仅在明确记录角色先前确有旧理解且相关时，可以按自己的性格自然写到原来理解有误；不必每次写，不补出旧说法、时间或情节。其他情况不自行声称记错。':'';
-      const dayMsgs=evidence.messages;
-      const chatTxt=dayMsgs.length?dayMsgs.slice(-8).map(m=>`${m.sender==='user'?p.name:c.name}：${m.text.slice(0,80)}`).join('\n'):'当日无手机聊天';
-      const sys=`你是 ${c.name}（来自《${c.source}》· ${c.version}，设定：${c.canon}）。现在是午夜 00:00 之后，请根据你【${dStr} 全天的监控行踪记录】写一篇你自己的第一人称私密日记。现实日历日期仅用于应用调度与记录；原作时期、人物年龄、历史事件与技术水平保持对应版本，不因现实年份改变。
-核心铁律（必须严格遵守）：
-1. 日记只把【确实发生的现场足迹】和【真实见面原文】当作已发生事实；【计划/AI 推演】只能用“原计划”“本想”“尚未确认”一类措辞提及，绝不能用“我去了”“我已经完成”等完成式陈述。即便日期已过去，推演也不会自动升级成事实。原始短信中对未来的约定也不等于已经兑现。已确认事实优先于推演。
-2. 记住：你有自己独立完整的生活、事业与世界，并不是以用户（${p.name}）为生活核心！
-   - 当前你对 ${p.name} 的感情阶段为：${intimacy.label}（阶段代码：${intimacy.stage}，好感分：${intimacy.score}/100）。
-   - 如果阶段不是 deep_love（深陷偏爱）：日记 80%–90% 必须写你自己的工作、日常经历与独处感想；如果当天和 ${p.name} 聊过天或见过面，只在日记中自然、克制地顺带提一两句；如果当天没有互动，就完全不提或仅一笔带过，绝不围着用户转！
-   - 只有当阶段为 deep_love（爱到不行了）时，才会在记录日常之余流露出对 ${p.name} 浓烈的爱意与反复回味。
-3. 严禁使用任何 emoji 表情符号！文风必须符合 ${c.name} 的性格（第一人称“我”，分 3 个自然段，段与段之间用 \\n\\n 分隔）。
-4. 只输出 JSON 对象，格式为：{"title":"《...》","weather":"纯文字天气（如：夜风微凉）","mood":"纯文字心情（如：平静专注）","content":"第一人称日记正文（3段）"}`;
-      const out=await llm([{role:'system',content:sys},{role:'user',content:`【${dStr} 已确认的现场足迹（可以作为事实）】：\n${slotsTxt}\n\n【已发生的线下见面与末尾原文】：\n${meetingTxt}\n\n【${dStr} 已执行并保存的角色独立生活模拟（角色私人生活，不能据此断言用户参与或目击）】：\n${ownLifeTxt}\n\n【${dStr} 本人已发生的广场公开互动（只证明发布、评论或点赞；内容不是线下事实）】：\n${socialTxt}\n\n【${dStr} 计划与模型推演（未证实发生，禁止倒填为事实）】：\n${planTxt}\n\n【${dStr} 与 ${p.name} 的真实消息（消息中的主张或未来计划不自动成为客观事实）】：\n${chatTxt}${revisionsTxt}\n\n请严格区分已发生事实与推测；没有对方明确修订且角色先前持有旧理解的记录，不可编造自己曾记错。生成该日日记 JSON。`}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:dStr,background:true});
-      const parsed=JSON.parse(out);
-      if(!valid()){attempt.status='invalidated';save();return null;}
-      if(parsed&&parsed.content&&String(parsed.content).trim().length>=30){
-        entry.title=String(parsed.title||entry.title).trim().slice(0,40);
-        entry.weather=String(parsed.weather||entry.weather).trim().slice(0,16);
-        entry.mood=String(parsed.mood||entry.mood).trim().slice(0,16);
-        entry.content=String(parsed.content).trim().slice(0,2400);
-        entry.intimacy_stage=intimacy.stage;
-        entry.intimacyStage=intimacy.stage;
-        entry.intimacy_label=intimacy.label;
-        entry.intimacy_score=intimacy.score;
-        entry.engine='live';
-        delete entry.stale_after_recovery;
-        entry.updated_at=stamp();
-        diaryStore.byDate[dStr]=entry;attempt.status='completed';
-        clearBgError(p.id,c.id,'diary');
-        save();await mainFlush();
-      }else{attempt.status='failed';save();
-      }
+      if(newAttempt){store.attempts[d]=attempt;save();await mainFlush();}
+      if(!valid()){if(newAttempt){attempt.status='invalidated';save();}return blocked('这一天的记录已变化，请重新打开日记。');}
+      const {e,calls}=input,intimacy=computeIntimacyInfo(p,c);
+      const rows=(label,content)=>content?label+'\n'+content:'';
+      const meetingTxt=e.meetingRecords.slice(-3).map(m=>{
+        const turns=m.entries.filter(e=>e.sender==='user'||e.sender==='ai');
+        const selected=turns.length>8?[...turns.slice(0,2),...turns.slice(-6)]:turns;
+        return '地点：'+String(m.location||'未知')+'；原话：'+selected.map(e=>(e.sender==='user'?p.name:c.name)+'：'+String(e.text||'').replace(/\s+/g,' ').slice(0,220)).join(' / ');
+      }).join('\n');
+      const revisionTxt=e.corrections.map(x=>String(x.text).replace(/\s+/g,' ').slice(0,200)+(x.priorImpression?'（角色先前确实表达过旧理解）':'（不确定角色先前如何理解）')).join('\n');
+      const evidence=[
+        rows('【已确认的现场足迹】',diaryRows(e.actual.slice(-5))),
+        rows('【已发生的线下见面】',meetingTxt),
+        rows('【已发生的角色独立生活】',diaryRows(e.ownLife.slice(-5))),
+        rows('【本人已发生的广场互动】',e.socialEvents.slice(-4).map(e=>e.summary.slice(0,180)).join('\n')),
+        rows('【真实聊天，只代表当时说了什么】',e.messages.filter(diaryMessage).slice(-12).map(m=>(m.sender==='user'?p.name:c.name)+'：'+String(m.text||'').slice(0,220)).join('\n')),
+        rows('【已接通的通话】',calls.map(m=>chatClockLabel(m.call_record.connected_at)+' 与 '+p.name+' 通话'+(m.call_record.kind==='video'?'（视频）':'')).join('\n')),
+        rows('【今日可用的记忆修订】',revisionTxt)
+      ].filter(Boolean).join('\n\n');
+      const sys='你是 '+c.name+'，来自《'+c.source+'》'+c.version+'。人物设定：'+String(c.canon||'').slice(0,900)+
+        '。以这个人的语气写 '+d+' 当天的第一人称私密日记，写给自己，不是给玩家的剧情复盘。与 '+p.name+' 的关系：'+intimacy.label+'。挑一两件真正值得记的事，用材料里的具体细节带出你当时的想法；有时是自己的生活，有时是见面或聊天，当天什么更在意就写什么。几句话也可以，不凑字数、段落或互动比例，不要用万能总结。'+
+        '不编造地点、动作、对话、天气或玩家参与；短信里的约定不是已经发生，广场发言也不是线下事实。独立生活可写成自己的经历，不能暗示对方目击或参与。缺的直接不写，不在正文提监控、记录不足、证据或模型。修订用现行说法；只有明确曾持有旧理解且自然相关时才轻轻提起记错，不补写旧情节。'+
+        '如果材料只有寒暄或实在没有值得写的事，只返回 {"skip":true}。否则只返回 JSON {"title":"简短标题","mood":"可留空","weather":"材料未提供则留空","content":"真正的日记正文"}。';
+      const out=await llm([{role:'system',content:sys},{role:'user',content:evidence}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:d,background:true,surveillanceOnly:true});
+      const result=JSON.parse(out);
+      if(!valid()){if(newAttempt&&db.diaries?.[key]===store&&archiveStoredCurrent()){attempt.status='invalidated';save();}return blocked('这一天的记录在生成中变了，未改原日记。');}
+      if(result?.skip===true){if(newAttempt){attempt.status='skipped';save();await mainFlush();}return {status:manual?'failed':'skipped',message:'这次没有写出值得留下的内容。'};}
+      const content=typeof result?.content==='string'?result.content.trim():'';
+      if(content.length<8||content===entry.content||content===previous?.content||
+         /^今天没有完整、可核对的现场行踪记录/.test(content))throw Error('无可用日记正文');
+      written={...entry,id:previous?.id||entry.id,created_at:previous?.created_at||entry.created_at,
+        title:String(result.title||'随手记').trim().slice(0,40)||'随手记',
+        weather:typeof result.weather==='string'?result.weather.trim().slice(0,16):'',
+        mood:typeof result.mood==='string'?result.mood.trim().slice(0,16):'',
+        content:content.slice(0,1600),engine:'live',updated_at:stamp()};
+      store.byDate[d]=written;
+      if(newAttempt)attempt.status='completed';
+      clearBgError(p.id,c.id,'diary');save();await mainFlush();
+      return {status:'generated',entry:written,message:'日记已写好。'};
     }catch(e){
-      recordBgError(p.id,c.id,'diary',e.apiError||{message:String(e.message||e)});
-      attempt.status='uncertain';save();
+      if(written&&store.byDate[d]===written){if(previous)store.byDate[d]=previous;else delete store.byDate[d];}
+      if(db.diaries?.[key]===store&&archiveStoredCurrent()){
+        if(newAttempt)attempt.status='uncertain';
+        if(!manual)recordBgError(p.id,c.id,'diary',e.apiError||{message:String(e.message||e)});
+        try{save();await mainFlush();}catch{}
+      }
+      return failure(previous?'这次没能重新生成，原日记已保留。':'这次日记没有生成成功，可以手动再试。');
     }
-    return diaryStore.byDate[dStr]||null;
+  }
+  async function ensureLiveDiary(p,c,d){return (await writeNaturalDiary(p,c,d)).entry||null;}
+  async function regenerateDiary(p,c,d){
+    const initial=manualDiaryState(p,c,d);
+    if(!initial.available)return {status:'blocked',message:initial.reason};
+    const result=await withArchiveLease(async()=>{
+      if(archiveChatBusy())return {status:'blocked',message:'正在处理回复，稍等再试。'};
+      const state=manualDiaryState(p,c,d);
+      return state.available?writeNaturalDiary(p,c,d,true):{status:'blocked',message:state.reason};
+    });
+    return {status:result.status==='generated'?'generated':result.status==='failed'?'failed':'blocked',
+      message:result.message||'另一处正在整理日记或记忆，稍等再试。'};
   }
   const buildDiaryPayload=(p,c,requestedDate='')=>{
     const {diaryStore,newlyGenerated}=ensureDiariesUpToDate(p,c);
@@ -1083,6 +1123,7 @@
       diary:diary||null,
       diaryMode:diaryMode(relation(p.id,c.id)),
       attempt:diaryStore.attempts?.[selectedDate]||null,
+      manualDiary:manualDiaryState(p,c,selectedDate),
       bgError:bgErr,
       apiError:apiErr
     };

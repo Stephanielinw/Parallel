@@ -102,7 +102,7 @@ async function match(e,pid,cid){
  const diaryPayload=JSON.stringify(diaryCalls.at(-1).messages);
  assert(diaryPayload.includes('已确认的现场足迹'));
  assert(diaryPayload.includes('露台喝完了热汤'));
- assert(diaryPayload.includes('计划与模型推演'));
+ assert(!diaryPayload.includes('计划与模型推演'),'omit the unexecuted plans entirely');
  assert.equal(diary.diary.date,'2026-11-22');
  const persisted=JSON.parse(e.exportData()).data;
  const raw=persisted.messages.filter(x=>x.profile_id===pid&&x.character_id===cid&&x.meeting_id===mid);

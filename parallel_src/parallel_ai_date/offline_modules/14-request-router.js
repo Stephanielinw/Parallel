@@ -388,7 +388,7 @@
         if(prior?.status==='matched'){save();return {direction:'right',matched:true,already_matched:true,character:char(c)}}
         save(); // record the swipe before any slow model call
         const attempt=(prior?.attempts||0)+1,{matched,engine}=await matchDecision(p,c,attempt);
-        db.relations[pairKey(p.id,c.id)]={profile_id:p.id,character_id:c.id,status:matched?'matched':'pending',mode:'chat',hot_chat:Boolean(prior?.hot_chat),attempts:attempt,updated_at:stamp(),...(matched?{diary_created_at:prior?.diary_created_at||stamp(),diary_mode:prior?.diary_mode||'active',diary_mode_since:prior?.diary_mode_since||localDateStr()}: {})};
+        db.relations[pairKey(p.id,c.id)]={profile_id:p.id,character_id:c.id,status:matched?'matched':'pending',mode:'chat',hot_chat:Boolean(prior?.hot_chat),attempts:attempt,updated_at:stamp(),...(matched?{diary_created_at:prior?.diary_created_at||stamp(),diary_mode:prior?.diary_mode||'daily',diary_mode_since:prior?.diary_mode_since||localDateStr()}: {})};
         let greetingReplies=[],apiError=null,taskState=null,warning='';
         if(matched){
           event(p.id,c.id,'matched',p.name+(again?' 重新匹配':' 首次匹配'));
@@ -693,6 +693,7 @@
             for(const r of Object.values(db.relations)){
               if(r.profile_id!==p.id||r.status!=='matched'||r.mode!=='chat'||currentVoiceCall(p.id,r.character_id))continue;
               const c=byId.get(r.character_id);if(!c)continue;
+              if(r.diary_mode!=='daily'&&r.diary_mode!=='off'){r.diary_mode='daily';r.diary_mode_since=today;save();await mainFlush();}
               const q=queueInfo(p.id,c.id);if(q.count||q.status==='inflight'||q.paused)continue;
               for(let age=1;age<=7;age++){
                 const day=offsetDateStr(today,-age),store=db.diaries?.[pairKey(p.id,c.id)];
@@ -709,13 +710,15 @@
       case '/diary-mode':{
         const p=getP(data.profileId),c=getC(data.characterId),r=requireMatch(p.id,c.id);
         if(!['active','daily','off'].includes(data.mode))bodyErr('无效日记策略');
-        r.diary_mode=data.mode;r.diary_mode_since=localDateStr();save();await mainFlush();
+        const mode=data.mode==='off'?'off':'daily';
+        if(r.diary_mode!==mode){r.diary_mode=mode;r.diary_mode_since=localDateStr();save();await mainFlush();}
         return {mode:r.diary_mode};
       }
       case '/diary':{
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
+        if(data.regenerate===true)return regenerateDiary(p,c,reqDate);
         return buildDiaryPayload(p,c,reqDate);
       }
       case '/role-avatar-look':{

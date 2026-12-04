@@ -2682,7 +2682,7 @@ function openCharacterHubModal(editingNick=false){
   const surv=state.surveillanceMap[typingPair(state.activeId,c.id)];
   const curLoc=surv?.current?.location||'';
   const dSum=state.diarySummaryMap[typingPair(state.activeId,c.id)];
-  const latestDiaryHint=dSum?.latestDate?`最新：${dSum.latestDate} 日记`:'每日 00:00 自动生成';
+  const latestDiaryHint=dSum?.latestDate?`最新：${dSum.latestDate} 日记`:(globalThis.ParallelOffline?'有值得记的事才写':'每日 00:00 自动生成');
   const html=`<div class="kicker">CHARACTER POCKET · 角色专属空间</div>
     <div class="char-hub-header">
       <div class="char-hub-top">
@@ -2716,7 +2716,7 @@ function openCharacterHubModal(editingNick=false){
         <b>实时监控</b>
         <small>${esc(surv?.current?.is_unconfirmed?'当前去向未确认':curLoc?`此刻在：${curLoc}`:'查看实时画面与过往行踪')}</small>
       </button>
-      <button type="button" class="char-hub-item" data-action="open-diary" title="每日 00:00 根据前日监控自动生成角色私密日记，可按日期翻阅过往">
+      <button type="button" class="char-hub-item" data-action="open-diary" title="${globalThis.ParallelOffline?'有值得记的事才写，可按日期翻阅过往':'每日 00:00 根据前日监控自动生成角色私密日记，可按日期翻阅过往'}">
         <span class="char-hub-ic">${I('diary')}</span>
         <b>角色日记</b>
         <small>${esc(latestDiaryHint)}</small>
@@ -2834,6 +2834,8 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
     if(mEl){mEl.classList.add('modal-wide');if(readOnly){mEl.scrollTop=scrollTop;const settings=mEl.querySelector('.surv-life-settings');if(settings)settings.open=Boolean(settingsOpen);}}
   }catch(e){if(!readOnly&&ownsPairModalRequest(scope))toast('读取实时监控失败：'+e.message)}
 }
+const diaryRewritePending=new Set();
+const diaryRewriteKey=(pid,cid,date)=>JSON.stringify([pid,cid,date]);
 async function openDiaryModal(selectedDate='',forceRefresh=false){
   const thread=state.threads.find(x=>x.character.id===state.threadId);
   if(!thread||!state.activeId)return;
@@ -2854,11 +2856,16 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
     const curDiaryDate=data.selectedDate||diary.date||data.latestDate||localDateStr();
     const yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);const maxDiaryDate=localDateStr(yesterday);
     const footprints=Array.isArray(diary.footprints)?diary.footprints:[];
+    const diaryActionLabel=data.diary?'重新生成日记':'生成日记';
+    const diaryActionPending=diaryRewritePending.has(diaryRewriteKey(pid,c.id,curDiaryDate));
+    const diaryActionReason=diaryActionPending?'正在写日记，请稍等。':data.manualDiary?.reason||'这一天暂时不能生成日记。';
+    const showDiaryWeather=diary.weather||(!globalThis.ParallelOffline?'晴朗微风':'');
+    const showDiaryMood=diary.mood||(!globalThis.ParallelOffline?'专注沉稳':'');
     const html=`<div class="kicker">CHARACTER DIARY · 角色私密日记</div>
       <div class="modal-head-bar">
         <div class="modal-head-titles">
           <h2>${esc(dName)} 的日记本</h2>
-          <p class="caption">${globalThis.ParallelOffline?'零点自动结算 · 重新打开应用时检查有资格的历史日期':'本地服务旧版日记 · 新版自动结算与策略仅在网页 / 单 HTML 版支持'}</p>
+          <p class="caption">${globalThis.ParallelOffline?'有值得记的事才写 · 翻阅不会触发生成':'本地服务旧版日记 · 新版自动结算与策略仅在网页 / 单 HTML 版支持'}</p>
         </div>
         <div class="modal-head-controls">
           <div class="modal-date-picker" data-action="open-date-picker" title="点击打开日历选择日记日期">
@@ -2866,17 +2873,29 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
             <input type="date" id="diary-date-input" class="modal-date-input" value="${esc(curDiaryDate)}" max="${esc(maxDiaryDate)}" aria-label="选择日记日期">
           </div>
           ${!isLatest&&data.latestDate?`<button type="button" class="btn soft tiny-btn" data-action="select-diary-date" data-date="${esc(data.latestDate)}">最新一篇</button>`:''}
-          ${globalThis.ParallelOffline?`<div class="modal-head-controls">${['active','daily','off'].map(mode=>`<button type="button" class="btn ${data.diaryMode===mode?'primary':'soft'} tiny-btn" data-action="diary-mode" data-mode="${mode}" data-date="${esc(curDiaryDate)}">${mode==='active'?'互动日记':mode==='daily'?'独立生活日记':'停止生成'}</button>`).join('')}</div>`:state.settings?.mode==='live'?`<button type="button" class="btn soft tiny-btn" data-action="refresh-diary" data-date="${esc(curDiaryDate)}">${I('refresh')} 重新执笔</button>`:''}
+          ${globalThis.ParallelOffline?`<div class="modal-head-controls">${['daily','off'].map(mode=>`<button type="button" class="btn ${(data.diaryMode==='off'?'off':'daily')===mode?'primary':'soft'} tiny-btn" aria-pressed="${(data.diaryMode==='off'?'off':'daily')===mode}" data-action="diary-mode" data-mode="${mode}" data-date="${esc(curDiaryDate)}">${mode==='daily'?'写日记':'停止生成'}</button>`).join('')}</div>`:state.settings?.mode==='live'?`<button type="button" class="btn soft tiny-btn" data-action="refresh-diary" data-date="${esc(curDiaryDate)}">${I('refresh')} 重新执笔</button>`:''}
         </div>
       </div>
+      ${globalThis.ParallelOffline?`<div class="modal-head-controls"><button type="button" class="btn soft tiny-btn" data-action="ask-diary-regenerate" aria-controls="diary-regenerate-confirm" aria-expanded="false" ${data.manualDiary?.available&&!diaryActionPending?'':'disabled aria-describedby="diary-regenerate-reason"'}>${I('refresh')} ${diaryActionLabel}</button></div>
+      ${!data.manualDiary?.available||diaryActionPending?`<p id="diary-regenerate-reason" class="caption">${esc(diaryActionReason)}</p>`:''}
+      <div id="diary-regenerate-confirm" hidden>
+        <div class="glass-info">
+          <p>为 ${esc(curDiaryDate)} ${data.diary?'重写这篇':'写一篇'}日记会调用一次模型。${data.diary?'只有成功才会替换原文；失败会保留原文。':''}</p>
+          <div class="modal-head-controls">
+            <button type="button" class="btn soft tiny-btn" data-action="cancel-diary-regenerate">取消</button>
+            <button type="button" class="btn primary tiny-btn" data-action="confirm-diary-regenerate" data-date="${esc(curDiaryDate)}">确认${diaryActionLabel}</button>
+          </div>
+        </div>
+      </div>
+      <p id="diary-regenerate-result" class="caption" role="status" hidden></p>`:''}
       ${data.bgError?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>上次自动执笔日记未成功（${esc(data.bgError.error_code)}：${esc(data.bgError.title)}），当前展示已保留的日记内容。</span></div>`:''}
-      ${diary.stale_after_recovery?`<p class="caption">当日有补发的聊天记录，原日记已保留。需要时可选择重新执笔。</p>`:''}
-      ${!data.diary?`<div class="glass-info">${data.attempt?'本日生成未确认；不会自动重复请求。':'这一天暂无已归档日记。翻阅不会触发生成。'}</div>`:`<article class="diary-sheet">
+      ${diary.stale_after_recovery?`<p class="caption">当日有补发的聊天记录，原日记已保留。需要时可选择${globalThis.ParallelOffline?'重新生成日记':'重新执笔'}。</p>`:''}
+      ${!data.diary?`<div class="glass-info">${data.attempt?.status==='skipped'?'这一天没有值得写进日记的事。':data.attempt?'本日没有写成；不会自动重复请求。':'这一天暂无已归档日记。翻阅不会触发生成。'}</div>`:`<article class="diary-sheet">
         <header class="diary-sheet-head">
           <div class="diary-meta-pills">
             <span class="diary-date-pill">${I('calendar')}<span>${esc(curDiaryDate)}${isLatest?' · 最新一篇':' · 过往日记'}</span></span>
-            <span class="diary-meta-tag">天气：${esc(diary.weather||'晴朗微风')}</span>
-            <span class="diary-meta-tag">心情：${esc(diary.mood||'专注沉稳')}</span>
+            ${showDiaryWeather?`<span class="diary-meta-tag">天气：${esc(showDiaryWeather)}</span>`:''}
+            ${showDiaryMood?`<span class="diary-meta-tag">心情：${esc(showDiaryMood)}</span>`:''}
           </div>
           <span class="diary-focus-badge ${diary.intimacy_stage==='deep_love'?'is-deeplove':''}" title="${esc(data.intimacy?.desc||'')}">${esc(diary.intimacy_label||data.intimacy?.label||'独立生活 · 自有天地')}</span>
         </header>
@@ -2894,6 +2913,51 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
     const mEl=document.querySelector('#modal-root .modal');
     if(mEl)mEl.classList.add('modal-wide');
   }catch(e){if(ownsPairModalRequest(scope))toast('读取角色日记失败：'+e.message)}
+}
+function toggleDiaryRegenerateConfirm(open){
+  const confirm=$('diary-regenerate-confirm');
+  const trigger=document.querySelector('#modal-root [data-action="ask-diary-regenerate"]');
+  if(!confirm||!trigger||trigger.disabled)return;
+  confirm.hidden=!open;
+  trigger.setAttribute('aria-expanded',String(open));
+  if(open)confirm.querySelector('[data-action="confirm-diary-regenerate"]')?.focus();
+  else trigger.focus();
+}
+async function regenerateShownDiary(el){
+  const trigger=document.querySelector('#modal-root [data-action="ask-diary-regenerate"]'),confirm=$('diary-regenerate-confirm');
+  const status=$('diary-regenerate-result');
+  if(el.disabled||!el.isConnected||!globalThis.ParallelOffline||!trigger||trigger.disabled||!confirm?.contains(el)||confirm.hidden)return;
+  const profileId=state.activeId,characterId=state.threadId,date=el.dataset.date||'';
+  const scope={pid:profileId,cid:characterId,seq:modalRequestSeq};
+  if(!ownsPairModalRequest(scope)||!/^\d{4}-\d{2}-\d{2}$/.test(date))return;
+  const key=diaryRewriteKey(profileId,characterId,date);
+  if(diaryRewritePending.has(key))return;
+  diaryRewritePending.add(key);
+  const cancel=confirm.querySelector('[data-action="cancel-diary-regenerate"]');
+  const oldLabel=el.textContent;
+  el.disabled=true;trigger.disabled=true;if(cancel)cancel.disabled=true;
+  el.textContent='正在写日记…';
+  if(status){status.hidden=true;status.textContent='';}
+  let result;
+  try{result=await api('/diary',{profileId,characterId,date,regenerate:true});}
+  catch(e){result={status:'failed',message:'日记没写成，已有原文未改动。'};}
+  finally{
+    diaryRewritePending.delete(key);
+    if(ownsPairModalRequest(scope)&&el.isConnected){
+      el.disabled=false;trigger.disabled=false;if(cancel)cancel.disabled=false;
+      el.textContent=oldLabel;
+    }
+  }
+  if(!ownsPairModalRequest(scope))return;
+  if(result?.status==='generated'){
+    await openDiaryModal(date);
+    return;
+  }
+  toggleDiaryRegenerateConfirm(false);
+  if(status){
+    status.hidden=false;
+    status.textContent=result?.message||'日记没写成，已有原文未改动。';
+  }
 }
 const MEM_SOURCE_LABEL={
   meeting_summary:'见面回忆',
@@ -4675,7 +4739,19 @@ if(a==='retry-surveillance-life'){
 if(a==='select-surv-date')return openSurveillanceModal(false,el.dataset.date||'');
 if(a==='open-diary')return openDiaryModal('',false);
 if(a==='refresh-diary'&&!globalThis.ParallelOffline)return openDiaryModal(el.dataset.date||'',true);
-if(a==='diary-mode'){if(!globalThis.ParallelOffline)return toast('日记策略仅在网页版 / 单 HTML 版支持');const pid=state.activeId,cid=state.threadId;try{await api('/diary-mode',{profileId:pid,characterId:cid,mode:el.dataset.mode});if(isCurrentPair(pid,cid))await openDiaryModal(el.dataset.date||'');}catch(e){toast(e.message);}return;}
+if(a==='ask-diary-regenerate')return toggleDiaryRegenerateConfirm(true);
+if(a==='cancel-diary-regenerate')return toggleDiaryRegenerateConfirm(false);
+if(a==='confirm-diary-regenerate')return regenerateShownDiary(el);
+if(a==='diary-mode'){
+  if(!globalThis.ParallelOffline)return toast('日记策略仅在网页版 / 单 HTML 版支持');
+  if(el.disabled||el.getAttribute('aria-pressed')==='true')return;
+  const pid=state.activeId,cid=state.threadId,scope={pid,cid,seq:modalRequestSeq};
+  const controls=Array.from(document.querySelectorAll('#modal-root [data-action="diary-mode"]'));
+  controls.forEach(x=>x.disabled=true);
+  try{await api('/diary-mode',{profileId:pid,characterId:cid,mode:el.dataset.mode});if(ownsPairModalRequest(scope))await openDiaryModal(el.dataset.date||'');}
+  catch(e){if(ownsPairModalRequest(scope)){controls.forEach(x=>x.disabled=false);toast(e.message);}}
+  return;
+}
 if(a==='select-diary-date')return openDiaryModal(el.dataset.date||'',false);
 if(a==='surv-enter-meeting'){
   const loc=el.dataset.loc||'';

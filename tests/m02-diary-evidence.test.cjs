@@ -6,11 +6,12 @@ assert.equal(script,fs.readFileSync(path.join(root,'parallel_src/parallel_ai_dat
 let now=Date.parse('2026-11-23T09:30:00-08:00');
 class Clock extends Date{constructor(...x){super(...(x.length?x:[now]));}static now(){return now;}}
 const calls=[];
+let manualOutput;
 const fetch=async(_url,options)=>{
  const data=JSON.parse(options.body),system=String(data.messages[0]?.content||'');
  assert(system.includes('日记'),'unexpected external request: '+system.slice(0,100));
  calls.push(data);
- return {ok:true,status:200,json:async()=>({choices:[{message:{role:'assistant',content:JSON.stringify({
+ return {ok:true,status:200,json:async()=>({choices:[{message:{role:'assistant',content:manualOutput??JSON.stringify({
    title:'《只写确认的记录》',weather:'夜风微凉',mood:'清醒',
    content:'我确实在公寓露台与 Lin 见了一面。那是我能够确认的事情。\n\n至于计划中的机场训练，我只知道那曾写在日程上，并没有证据表明我真的去了。\n\n今天还有很多不需要向别人解释的个人事务。我只记下有依据的部分。'
  })},finish_reason:'stop'}]})};
@@ -62,8 +63,8 @@ engine.importData(JSON.stringify(pack));
  assert(text.includes('已确认的现场足迹'),'AI must receive an observed-only section');
  assert(text.includes('【已发生的线下见面'),'AI must receive original meeting evidence');
  assert(text.includes(scene),'meeting raw transcript must ground diary when summary is absent');
- assert(text.includes('【2026-11-22 计划与模型推演'),'predicted routes must be labeled unverified');
- assert(text.includes('虚构特训基地')&&text.includes('未证实发生'),'projected route tagged as not observed');
+ assert(!text.includes('虚构特训基地')&&!text.includes('计划中的机场'),'unexecuted plans are omitted instead of turned into a report');
+ assert(text.includes('不在正文提监控'),'source bookkeeping is not character prose');
  assert(!text.includes('日记主要来源于你这一天的监控行踪'),'old treating-all-slots-as-facts rule must be removed');
  assert(!text.includes('OTHER_PROFILE_PRIVATE'),'no external Profile evidence');
  const second=await engine.request('/diary',{profileId:pid,characterId:cid,date:day});
@@ -73,5 +74,49 @@ engine.importData(JSON.stringify(pack));
  assert(backup.data.meetings[0].entries.some(x=>x.text===scene));
  assert(backup.data.messages.some(x=>x.text===scene));
  assert(backup.data.diaries[pair].byDate[day].content.includes('公寓露台'));
+ assert.equal(second.diaryMode,'daily');assert.equal(second.manualDiary.available,true);
+ const regenerate=date=>engine.request('/diary',{profileId:pid,characterId:cid,date,regenerate:true});
+ for(const date of ['2026-11-23','2026-11-31','2026-11-21']){
+   assert.equal((await regenerate(date)).status,'blocked');
+ }
+ assert.equal(calls.length,1,'today, malformed or empty dates must not spend');
+ manualOutput='invalid JSON';
+ const fail=await regenerate(day);
+ assert.equal(fail.status,'failed');
+ assert.deepEqual((await engine.request('/diary',{profileId:pid,characterId:cid,date:day})).diary,second.diary);
+ manualOutput=JSON.stringify({skip:true});
+ assert.equal((await regenerate(day)).status,'failed','a skipped rewrite also keeps the saved entry');
+ assert.deepEqual((await engine.request('/diary',{profileId:pid,characterId:cid,date:day})).diary,second.diary);
+ await engine.request('/diary-mode',{profileId:pid,characterId:cid,mode:'off'});
+ manualOutput=JSON.stringify({title:'露台',content:'汤已经凉了。Lin 还是和我把它喝完了。那一刻我一点也不想回营地。'});
+ const manual=await Promise.all([regenerate(day),regenerate(day)]);
+ assert.equal(manual.filter(r=>r.status==='generated').length,1,'a duplicate explicit rewrite must not dispatch again');
+ assert.equal(calls.length,4);
+ const rewritten=(await engine.request('/diary',{profileId:pid,characterId:cid,date:day})).diary;
+ assert.equal(rewritten.title,'露台');
+ assert.equal(rewritten.id,second.diary.id);assert.equal(rewritten.created_at,second.diary.created_at);
+ assert.deepEqual(JSON.parse(engine.exportData()).data.meetings,backup.data.meetings);
+ assert.deepEqual(JSON.parse(engine.exportData()).data.messages,backup.data.messages);
+ const noSource=JSON.parse(engine.exportData());
+ noSource.data.meetings=[];noSource.data.diaries={};
+ noSource.data.messages=[{...pack.data.messages[1],text:'嗯。'}];
+ noSource.data.surveillance[pair].byDate[day].slots=[pack.data.surveillance[pair].byDate[day].slots[0]];
+ noSource.data.relations[pair].diary_mode='active'; // Imported legacy mode.
+ engine.importData(JSON.stringify(noSource));
+ await engine.request('/settings',{base_url:'https://example.invalid/v1',api_key:'mock-key',model:'fixture',auto_translate:false});
+ assert.equal((await engine.request('/diary',{profileId:pid,characterId:cid,date:day})).diaryMode,'daily');
+ assert.equal((await engine.request('/diary-tick',{profileId:pid,allow:true})).generated,false);
+ assert.equal(calls.length,4,'an empty day with only a plan and filler does not call the model');
+ const independent=JSON.parse(engine.exportData()),otherDay='2026-11-23';
+ independent.data.surveillance[pair].byDate[otherDay]={...independent.data.surveillance[pair].byDate[day],date:otherDay,slots:[
+  {id:'confirmed-life',start:'13:00',end:'14:00',source:'life_simulation',is_simulated:true,simulation_receipt:'test',location:'营地',activity:'打磨生锈的钢锁',scene:'铜刷断了几根毛。'}
+ ]};
+ now=Date.parse('2026-11-24T01:00:00-08:00');
+ engine.importData(JSON.stringify(independent));
+ await engine.request('/settings',{base_url:'https://example.invalid/v1',api_key:'mock-key',model:'fixture',auto_translate:false});
+ manualOutput=JSON.stringify({title:'锁',content:'铜刷又断了几根毛。下次给工具箱多留一把，免得修一半卡住。'});
+ assert.equal((await engine.request('/diary-tick',{profileId:pid,allow:true})).generated,true);
+ assert.match(JSON.stringify(calls[4].messages),/打磨生锈的钢锁/);
+ assert.equal((await engine.request('/diary',{profileId:pid,characterId:cid,date:otherDay})).diary.title,'锁');
  console.log('M02 C-11 diary: fallback/AI actual-vs-predicted, raw meeting, no phantom completion, persistence, and no surprise paid overwrite passed.');
 })().catch(e=>{console.error(e);process.exitCode=1;});
