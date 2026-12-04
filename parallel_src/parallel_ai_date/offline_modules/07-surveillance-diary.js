@@ -940,7 +940,7 @@
     const messages=messagesOf(p.id,c.id).filter(m=>m.created_at&&localDateStr(m.created_at)===dateStr&&
       usable(m)&&(!Number.isFinite(created)||Date.parse(m.created_at)>=created))
       .map(projection.evidence);
-    const ownLife=all.filter(s=>s?.source==='life_simulation'&&s.is_simulated===true&&!s.is_planned&&!s.is_unconfirmed&&s.simulation_receipt);
+    const ownLife=slots.filter(s=>s?.source==='life_simulation'&&s.is_simulated===true&&!s.is_planned&&!s.is_unconfirmed&&s.simulation_receipt);
     const socialEvents=squareDailyEvents(p,c,dateStr).filter(e=>!Number.isFinite(created)||Date.parse(e.at)>=created);
     const chatCorrections=projection.currentCorrections.filter(x=>current.valid(x.source)&&
       [dateStr,offsetDateStr(dateStr,-1)].includes(localDateStr(Date.parse(x.at)))&&
@@ -952,9 +952,16 @@
     const corrections=[...chatCorrections,...manualCorrections].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).slice(-4);
     return {actual,meetingRecords,messages,ownLife,socialEvents,corrections};
   };
+  const diaryExcerpt=(value,limit)=>String(value||'').replace(/\s+/g,' ').trim().slice(0,limit);
   const diaryRows=slots=>slots.map(s=>String(s.start||'')+'-'+String(s.end||'')+
-    ' 【'+String(s.location||'地点未知')+'】'+String(s.activity||'')+
-    '（'+String(s.scene||'')+'）').join('\n');
+    ' 【'+(diaryExcerpt(s.location,40)||'地点未知')+'】'+diaryExcerpt(s.activity,72)+
+    (s.scene?'（'+diaryExcerpt(s.scene,150)+'）':'')).join('\n');
+  // Keep examples across the day, rather than letting a full evening erase the morning.
+  function diaryLifeSamples(slots){
+    const ordered=[...slots].sort((a,b)=>hhmmToMin(a.start)-hhmmToMin(b.start));
+    const count=Math.min(8,ordered.length);
+    return count<=1?ordered:Array.from({length:count},(_,i)=>ordered[Math.round(i*(ordered.length-1)/(count-1))]);
+  }
   // Reading archives never creates an entry or paid task.
   const ensureDiariesUpToDate=(p,c)=>({diaryStore:db.diaries?.[pairKey(p.id,c.id)]||{byDate:{}},newlyGenerated:[]});
   const diaryMode=r=>r?.diary_mode==='off'?'off':'daily';
@@ -1016,21 +1023,23 @@
       const rows=(label,content)=>content?label+'\n'+content:'';
       const meetingTxt=e.meetingRecords.slice(-3).map(m=>{
         const turns=m.entries.filter(e=>e.sender==='user'||e.sender==='ai');
-        const selected=turns.length>8?[...turns.slice(0,2),...turns.slice(-6)]:turns;
-        return '地点：'+String(m.location||'未知')+'；原话：'+selected.map(e=>(e.sender==='user'?p.name:c.name)+'：'+String(e.text||'').replace(/\s+/g,' ').slice(0,220)).join(' / ');
+        const selected=turns.length>4?[...turns.slice(0,1),...turns.slice(-3)]:turns;
+        return '地点：'+String(m.location||'未知')+'；原话：'+selected.map(e=>(e.sender==='user'?p.name:c.name)+'：'+diaryExcerpt(e.text,110)).join(' / ');
       }).join('\n');
       const revisionTxt=e.corrections.map(x=>String(x.text).replace(/\s+/g,' ').slice(0,200)+(x.priorImpression?'（角色先前确实表达过旧理解）':'（不确定角色先前如何理解）')).join('\n');
       const evidence=[
+        rows('【已发生的角色独立生活】',diaryRows(diaryLifeSamples(e.ownLife))),
+        rows('【本人已发生的广场互动】',e.socialEvents.slice(-4).map(e=>diaryExcerpt(e.summary,180)).join('\n')),
         rows('【已确认的现场足迹】',diaryRows(e.actual.slice(-5))),
         rows('【已发生的线下见面】',meetingTxt),
-        rows('【已发生的角色独立生活】',diaryRows(e.ownLife.slice(-5))),
-        rows('【本人已发生的广场互动】',e.socialEvents.slice(-4).map(e=>e.summary.slice(0,180)).join('\n')),
-        rows('【真实聊天，只代表当时说了什么】',e.messages.filter(diaryMessage).slice(-12).map(m=>(m.sender==='user'?p.name:c.name)+'：'+String(m.text||'').slice(0,220)).join('\n')),
+        rows('【真实聊天，只代表当时说了什么】',e.messages.filter(diaryMessage).slice(-6).map(m=>(m.sender==='user'?p.name:c.name)+'：'+diaryExcerpt(m.text,120)).join('\n')),
         rows('【已接通的通话】',calls.map(m=>chatClockLabel(m.call_record.connected_at)+' 与 '+p.name+' 通话'+(m.call_record.kind==='video'?'（视频）':'')).join('\n')),
         rows('【今日可用的记忆修订】',revisionTxt)
       ].filter(Boolean).join('\n\n');
       const sys='你是 '+c.name+'，来自《'+c.source+'》'+c.version+'。人物设定：'+String(c.canon||'').slice(0,900)+
-        '。以这个人的语气写 '+d+' 当天的第一人称私密日记，写给自己，不是给玩家的剧情复盘。直接写正文，不加标题或日期行。与 '+p.name+' 的关系：'+intimacy.label+'。挑一两件真正值得记的事，用材料里的具体细节带出你当时的想法；有时是自己的生活，有时是见面或聊天，当天什么更在意就写什么。几句话也可以，不凑字数、段落或互动比例，不要用万能总结。'+
+        '。以这个人的语气写 '+d+' 当天的第一人称私密日记。你在记自己今天过得怎么样，不是在记录玩家的一天，也不是写给玩家看的故事。直接写正文，不加标题或日期行。'+
+        '先想想独自做的事里，有没有一件忙不过来、让人惦记、烦人或高兴的小事；挑真正想记的细节，不按时间复述行程。见面、聊天或通话只在自己想记时写，也可以完全不提；如果那天最挂心的确实是一次见面，也不用硬塞别的事。对方是你生活中的一个人，不是每篇的中心。'+
+        '保留人物自己的说话习惯。忙就写忙，烦就抱怨两句，写到想停的地方就停。不凑字数、段落或互动比例，不把原话串成剧情，不用俏皮话、告白或感悟来收尾。'+
         '不编造地点、动作、对话、天气或玩家参与；短信里的约定不是已经发生，广场发言也不是线下事实。独立生活可写成自己的经历，不能暗示对方目击或参与。缺的直接不写，不在正文提监控、记录不足、证据或模型。修订用现行说法；只有明确曾持有旧理解且自然相关时才轻轻提起记错，不补写旧情节。'+
         '如果材料只有寒暄或实在没有值得写的事，只返回 {"skip":true}。否则只返回 JSON {"mood":"可留空","weather":"材料未提供则留空","content":"真正的日记正文"}。';
       const out=await llm([{role:'system',content:sys},{role:'user',content:evidence}],{json_mode:true,profile:p,character:c,mode:'diary',entry_point:'diary',worldDate:d,background:true,surveillanceOnly:true});

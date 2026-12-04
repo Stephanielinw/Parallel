@@ -35,10 +35,17 @@ pack.data.messages=[
  {id:'real-1',profile_id:pid,character_id:cid,mode:'meeting',meeting_id:meeting.id,sender:'user',engine:'human',text:scene,created_at:'2026-11-22T17:22:00.000Z'},
  {id:'future-claim',profile_id:pid,character_id:cid,mode:'chat',sender:'user',engine:'human',text:'下周准备去冰岛',created_at:'2026-11-22T20:50:00.000Z'}
 ];
+for(let i=0;i<10;i++)pack.data.messages.push({
+ ...pack.data.messages[1],id:'busy-chat-'+i,sender:i%2?'ai':'user',created_at:new Date(Date.parse('2026-11-22T22:00:00.000Z')+i*600000).toISOString(),
+ text:'聊天原话'+i+'。'+'聊天长句'.repeat(45)
+});
 pack.data.meetings=[meeting];
 pack.data.surveillance={
  [pair]:{byDate:{[day]:{date:day,profile_id:pid,character_id:cid,engine:'live',
   slots:[
+   {id:'own-morning',start:'07:00',end:'08:00',source:'life_simulation',is_simulated:true,simulation_receipt:'morning',location:'修理铺',activity:'找替换零件',scene:'配错尺寸，白跑一趟。'},
+   ...Array.from({length:8},(_,i)=>({id:'own-'+i,start:`${12+i}:00`,end:`${13+i}:00`,source:'life_simulation',is_simulated:true,simulation_receipt:'receipt-'+i,location:'营地',activity:'忙自己的事'+i,scene:'忙得来不及吃东西。'})),
+   {id:'invalidated-life',start:'19:15',end:'20:00',source:'life_simulation',is_simulated:true,simulation_receipt:'stale',memory_source_refs:[{id:'deleted-reference'}],location:'删掉的夜市',activity:'不该进日记'},
    {id:'fantasy',start:'07:00',end:'09:00',source:'schedule',location:'虚构特训基地',activity:'完成极限任务',scene:'已经完成挑战'},
    {id:'actual',start:'09:10',end:'09:51',source:'meeting',meeting_id:meeting.id,location:'公寓露台',activity:'面对面见面',scene:'一起喝了热汤'},
    {id:'future',start:'10:00',end:'23:59',source:'meeting_shift',meeting_id:meeting.id,is_planned:true,location:'计划中的机场',activity:'下一步计划训练',scene:'只是假设'}
@@ -63,6 +70,16 @@ engine.importData(JSON.stringify(pack));
  const text=JSON.stringify(calls[0].messages);
  assert(text.includes('已确认的现场足迹'),'AI must receive an observed-only section');
  assert(text.includes('【已发生的线下见面'),'AI must receive original meeting evidence');
+ const input=calls[0].messages.at(-1).content;
+ const ownBlock=input.split('【已发生的角色独立生活】')[1].split('\n\n')[0];
+ const chatBlock=input.split('【真实聊天，只代表当时说了什么】')[1].split('\n\n')[0];
+ assert(input.startsWith('【已发生的角色独立生活】'),'the writer starts with offscreen life even on an interaction-heavy day');
+ assert.match(ownBlock,/配错尺寸，白跑一趟/,'morning detail must survive even when there are several later life entries');
+ assert.match(ownBlock,/忙自己的事7/,'also preserve the latest eligible detail');
+ assert.doesNotMatch(input,/删掉的夜市/,'revoked source evidence may not reappear through the independent-life channel');
+ assert(chatBlock.split('\n').filter(Boolean).length<=6);
+ assert.doesNotMatch(chatBlock,/聊天长句(?:聊天长句){34}/,'conversation excerpts must not dominate the request');
+ assert.match(calls[0].messages[0].content,/不是在记录玩家的一天/);
  assert(text.includes(scene),'meeting raw transcript must ground diary when summary is absent');
  assert(!text.includes('虚构特训基地')&&!text.includes('计划中的机场'),'unexecuted plans are omitted instead of turned into a report');
  assert(text.includes('不在正文提监控'),'source bookkeeping is not character prose');
