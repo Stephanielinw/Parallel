@@ -38,7 +38,7 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   const calls=[],storage=new Map(),win={};let attempted=0;
   const fetchMock=async(url,opts)=>{
     const data=JSON.parse(opts.body),system=data.messages.find(x=>x.role==='system')?.content||'';
-    if(!system.includes('你是角色个人日程规划器'))throw Error('Unexpected model call: '+system.slice(0,120));
+    if(!system.includes('你是角色个人日程规划器')&&!system.includes('尚未发生的日程'))throw Error('Unexpected model call: '+system.slice(0,120));
     calls.push(data);attempted++;
     if(beforeReply)await beforeReply();
     let content=JSON.stringify({elapsed:[{start:'10:10',end:'11:00',location:'营地',status:'整理',activity:'整理物资',scene:'Carlos安静整理自己的物资。'},{start:'10:20',end:'10:40',location:'街角',status:'约会',activity:'与 Lin 一起喝咖啡',scene:'两人聊天。'}],slots:[
@@ -57,9 +57,9 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   const pack=JSON.parse(engine.exportData());
   pack.data.profiles=[p];
   pack.data.relations[key]={profile_id:p.id,character_id:cid,status:'matched',mode:'chat',active_meeting_id:'',updated_at:meetingEnd};
-  pack.data.messages=messages;
-  pack.data.meetings=[meeting];
-  pack.data.surveillance={[key]:initialSurv};
+  pack.data.messages=structuredClone(messages);
+  pack.data.meetings=structuredClone([meeting]);
+  pack.data.surveillance=structuredClone({[key]:initialSurv});
   pack.data.connection.base_url='https://mock.example/v1';
   pack.data.connection.api_key='mock-no-real-requests';
   pack.data.connection.model='mock';
@@ -148,6 +148,46 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   await limited.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',life_daily_limit:1,auto_translate:false});
   const lv=await limited.engine.request('/surveillance',pair);assert.equal(lv.recovery.available,false);
   await limited.engine.request('/surveillance',{...pair,retryLife:true});assert.equal(limited.calls.length,1,'manual retry cannot spend above the existing user setting');
+  // Historical saves can have a placeholder after a meeting but no usable
+  // anchor, archived user entry, or current failure receipt.
+  const orphan=makeEngine(false,()=>{now+=60000;},data=>{
+    const rec=data.surveillance[key].byDate['2026-11-22'];
+    rec.engine='live';rec.post_meeting_anchor='2026-11-22T17:50:00.000Z';
+    data.meetings[0].entries=[];
+    delete rec.slots[1].id;
+    data.surveillance[key].byDate['2026-11-21']={...rec,date:'2026-11-21',slots:rec.slots.map(slot=>({...slot}))};
+  });
+  const archivedInput=JSON.parse(orphan.engine.exportData()).data.surveillance[key].byDate['2026-11-21'];
+  const disconnected=await orphan.engine.request('/surveillance',{...pair,readOnly:true});
+  assert.equal(disconnected.manualLife.available,false);assert.match(disconnected.manualLife.reason,/连接模型/);
+  await orphan.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false,life_daily_limit:1});
+  const legacy=await orphan.engine.request('/surveillance',{...pair,readOnly:true});
+  assert.equal(legacy.recovery,null);assert.equal(legacy.manualLife.available,true);
+  assert.equal(legacy.current.is_unconfirmed,true);assert.equal(legacy.unlockedSlots[0].location,'地点未确认');
+  const originalOrphan=JSON.parse(orphan.engine.exportData()).data;
+  const oldDay=await orphan.engine.request('/surveillance',{...pair,date:'2026-11-21',continueLife:true});
+  assert.equal(oldDay.manualLife,null);assert.equal(orphan.calls.length,0);
+  const [continued,duplicate]=await Promise.all([orphan.engine.request('/surveillance',{...pair,continueLife:true}),orphan.engine.request('/surveillance',{...pair,continueLife:true})]);
+  assert.equal(orphan.calls.length,1,'double-click joins one future-only generation');
+  assert.deepEqual(continued.current,duplicate.current);
+  assert.equal(continued.current.start,'13:06','slots start at apply time instead of filling elapsed minutes');
+  assert.equal(continued.current.location,'U.B.C.S.训练区');assert.equal(continued.current.is_planned,true);
+  assert.equal(continued.manualLife.available,false);assert.match(continued.manualLife.reason,/额度/);
+  assert(!continued.unlockedSlots.some(slot=>slot.source==='life_simulation'),'a manual generation never adds elapsed simulation');
+  const nextOrphan=JSON.parse(orphan.engine.exportData()).data;
+  assert.deepEqual(nextOrphan.meetings,originalOrphan.meetings);assert.deepEqual(nextOrphan.messages,originalOrphan.messages);
+  assert.deepEqual(nextOrphan.surveillance[key].byDate['2026-11-21'],archivedInput);
+  const reopen=await orphan.engine.request('/surveillance',pair);
+  assert.equal(reopen.current.location,'U.B.C.S.训练区');assert.equal(orphan.calls.length,1,'opening must retain successful manual plan');
+  await orphan.engine.request('/surveillance',{...pair,continueLife:true});
+  assert.equal(orphan.calls.length,1,'blocked manual action does not call model');
+  now=Date.parse('2026-11-22T13:05:00-08:00');
+  const normalMeeting=makeEngine();
+  await normalMeeting.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
+  const meetingManual=await normalMeeting.engine.request('/surveillance',{...pair,continueLife:true});
+  const manualPrompt=normalMeeting.calls[0].messages.map(x=>x.content).join(' ');
+  assert.match(manualPrompt,/今天剩下尚未发生/);assert.match(manualPrompt,/elapsed 必须为空/);
+  assert.equal(meetingManual.current.is_planned,true);assert(!meetingManual.unlockedSlots.some(x=>x.source==='life_simulation'));
   const auto=makeEngine(true);
   await auto.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',life_auto_enabled:true,auto_translate:false});
   await auto.engine.request('/surveillance',pair);
@@ -162,7 +202,7 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   await delayed.engine.request('/surveillance',pair);
   const old=JSON.parse(delayed.engine.exportData()).data.surveillance[key].byDate['2026-11-22'];
   assert(!old.slots.some(s=>String(s.id).startsWith('slot_replanned_')),'a result from yesterday must not rewrite yesterday after rollover');
-  assert(ui.includes('当前动态')&&ui.includes('今日足迹')&&!ui.includes('尚未现场确认')&&!ui.includes('当前地点未确认 · 请先在聊天中约定'),'daily surveillance uses clean presentation');
+  assert(ui.includes('当前动态')&&ui.includes('今日生活足迹')&&!ui.includes('尚未现场确认')&&!ui.includes('当前地点未确认 · 请先在聊天中约定'),'daily surveillance uses clean presentation');
   assert(ui.includes('当前去向未确认')&&ui.includes('上次确认地点：')&&ui.includes('data-action="retry-surveillance-life"'));
   assert(ui.includes('!cur.is_planned&&!cur.is_unconfirmed'),'unconfirmed location still cannot offer a direct meeting action');
   console.log('Post-meeting surveillance: old stuck save recovers, scene+SMS grounding, cooldown/retry, independent schedule, safe archive and simplified daily display passed.');

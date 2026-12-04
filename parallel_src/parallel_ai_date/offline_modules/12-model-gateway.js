@@ -199,7 +199,7 @@
     const worldAt=options.worldDate?Math.min(Date.now(),Date.parse(options.worldDate+'T23:59:59')||Date.now()):Number(options.simulatedAt)||0;
     const disturbance=(worldPrimary||worldHistorical||mode==='match')?worldPlan(pObj,cObj?.id,worldAt,worldPrimary):null;
     const modelMessages=worldAugment(baseMessages,disturbance,worldPrimary?'primary':'historical');
-    let squarePlan=null;try{if(mode!=='remote_event')squarePlan=squarePrepare(options);}catch(e){console.warn('Square context skipped:',String(e?.message||e));}
+    let squarePlan=null;try{if(mode!=='remote_event'&&!options.surveillanceOnly)squarePlan=squarePrepare(options);}catch(e){console.warn('Square context skipped:',String(e?.message||e));}
     const payload={model:s.model,messages:await resolveChatPhotoInput(squareAugment(modelMessages,squarePlan)),temperature:options.temperature??s.temperature,top_p:s.top_p,max_tokens:reqMaxTokens};
     if(options.json_mode&&options.omit_response_format!==true)payload.response_format={type:'json_object'};
     const presetMode=(mode==='meeting'||mode==='chat')?mode:null;

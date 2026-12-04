@@ -2657,10 +2657,10 @@ async function tickCharacterFreezes(){
   }catch{}finally{freezeTickBusy=false;}
 }
 setInterval(()=>{void tickCharacterFreezes();},5000);
-let lifeTickBusy=false;
+let lifeTickBusy=false,manualSurveillanceBusy=false;
 async function tickSurveillanceLife(){
-  if(lifeTickBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy||state.flushBusy||state.proactiveBusy||state.revealingBubbles||recoveryBusy)return;
-  lifeTickBusy=true;const pid=state.activeId;try{await api('/surveillance-life-tick',{profileId:pid,allow:true});const date=$('surv-date-input');if(state.activeId===pid&&date?.value===localDateStr()&&document.activeElement!==date)await openSurveillanceModal(false,date.value,true);}catch{}finally{lifeTickBusy=false;}
+  if(lifeTickBusy||manualSurveillanceBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy||state.flushBusy||state.proactiveBusy||state.revealingBubbles||recoveryBusy)return;
+  lifeTickBusy=true;const pid=state.activeId;try{await api('/surveillance-life-tick',{profileId:pid,allow:true});const date=$('surv-date-input');if(!manualSurveillanceBusy&&state.activeId===pid&&date?.value===localDateStr()&&document.activeElement!==date)await openSurveillanceModal(false,date.value,true);}catch{}finally{lifeTickBusy=false;}
 }
 setInterval(()=>{void tickSurveillanceLife();},60000);
 let diaryTickBusy=false;
@@ -2761,7 +2761,7 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
   const pid=state.activeId,scope=beginPairModalRequest(pid,c.id);
   try{
     const settingsOpen=readOnly&&document.querySelector('.surv-life-settings')?.open,scrollTop=readOnly?document.querySelector('#modal-root .modal')?.scrollTop||0:0;
-    const data=await api('/surveillance',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh),readOnly:Boolean(readOnly),retryLife:Boolean(retryLife)});
+    const data=await api('/surveillance',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh),readOnly:Boolean(readOnly),retryLife:Boolean(retryLife),continueLife:Boolean(retryLife)});
     if(!ownsPairModalRequest(scope))return;
     if(data.isToday!==false)state.surveillanceMap[typingPair(pid,c.id)]=data;
     if(forceRefresh&&data.apiError){
@@ -2769,10 +2769,10 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
       return;
     }
     const isToday=data.isToday!==false;
+    const manualLife=data.manualLife||{available:state.settings?.mode==='live'&&state.chatMode!=='meeting',reason:state.chatMode==='meeting'?'请先结束当前见面。':'请先在终端连接模型。'};
     const cur=data.current||{};
     const unlocked=data.unlockedSlots||[];
     const squareEvents=Array.isArray(data.socialEvents)?data.socialEvents:[];
-    const timeline=squareEvents.length?[...unlocked,...squareEvents.map(e=>({source:'square',start:fmtTime(e.at),activity:e.summary}))].sort((a,b)=>String(b.start).localeCompare(String(a.start))):unlocked;
     const lockedCount=Number(data.lockedCount||0);
     const todayStr=data.today||localDateStr();
     const curDateVal=data.date||todayStr;
@@ -2788,14 +2788,13 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
             <input type="date" id="surv-date-input" class="modal-date-input" value="${esc(curDateVal)}" max="${esc(todayStr)}" aria-label="选择监控日期">
           </div>
           ${!isToday?`<button type="button" class="btn soft tiny-btn" data-action="select-surv-date" data-date="${esc(todayStr)}">回到今日</button>`:''}
-          ${state.settings?.mode==='live'&&isToday?`<button type="button" class="btn soft tiny-btn" data-action="refresh-surveillance" data-date="${esc(curDateVal)}">${I('refresh')} ${globalThis.ParallelOffline?'重新规划（消耗额度）':'同步'}</button>`:''}
         </div>
       </div>
       ${isToday&&globalThis.ParallelOffline?`<details class="surv-life-settings"><summary>独立生活设置 · 最近24小时 ${Number(data.lifeUsed||0)}/${Number(data.lifeDailyLimit||4)} 次</summary><p class="caption">开启后，网页在前台时自动为匹配角色安排生活；查看既有记录不重复请求，失败仍占额度。</p><div class="row">${[1,2,4,8,16].map(n=>`<button type="button" class="btn soft tiny-btn" data-action="surv-life-limit" data-limit="${n}" ${n===data.lifeDailyLimit?'disabled':''}>${n}</button>`).join('')}<button type="button" class="btn soft tiny-btn" data-action="surv-life-auto" data-enabled="${data.lifeAuto?'false':'true'}">${data.lifeAuto?'暂停自动安排':'开启自动安排'}</button></div></details>`:''}
-      ${data.recovery?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>${data.recovery.failed?'生活安排生成未成功。':'见面后的生活安排尚未生成。'} ${data.recovery.available?'重试只补生活安排，不改见面记录。':'最近 24 小时的生活安排额度已用完。'}</span><button type="button" class="btn soft tiny-btn" data-action="retry-surveillance-life" data-date="${esc(curDateVal)}" ${data.recovery.available?'':'disabled'}>重试生活安排</button></div>`:data.bgError?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>上次生成监控未成功（${esc(data.bgError.title)}），已保留原记录。</span></div>`:''}
+      ${isToday?`<div class="preset-diag-warn" style="margin-bottom:10px"><span>${manualLife.failed||data.bgError?'上次生活安排生成未成功。':manualLife.incomplete?'见面后的生活安排尚未生成。':''} ${esc(manualLife.available?'只补今天剩下的日程，保留已有记录。':manualLife.reason||'暂时无法接续。')}</span><button type="button" class="btn soft tiny-btn" data-action="retry-surveillance-life" data-date="${esc(curDateVal)}" ${manualLife.available?'':'disabled'}>继续生成今日日程</button></div>`:''}
       ${isToday?`<div class="surv-live-card">
         <div class="surv-live-head">
-          <span class="surv-live-badge"><i class="surv-live-dot"></i> 当前动态</span>
+          <span class="surv-live-badge"><i class="surv-live-dot"></i> ${cur.is_unconfirmed?'去向待确认':cur.is_planned?'预计安排':'当前动态'}</span>
           <span class="surv-live-time">${esc(cur.start||'00:00')}</span>
         </div>
         <div class="surv-live-loc">${I('map')}<span>${esc(cur.is_unconfirmed?'当前去向未确认':cur.location||`${c.name}的常去地点`)}</span></div>
@@ -2803,21 +2802,32 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
         <div class="surv-live-scene">${esc(cur.is_unconfirmed?(cur.last_confirmed_location?'上次确认地点：'+cur.last_confirmed_location:''):(cur.scene||`${c.name}正在当下所在的位置处理日常事务。`))}</div>
         ${state.chatMode==='meeting'?`<div class="surv-live-actions"><button type="button" class="btn soft tiny-btn" data-action="surv-close-meeting">结束本次见面</button></div>`:(!cur.is_planned&&!cur.is_unconfirmed&&cur.location?`<div class="surv-live-actions"><button type="button" class="btn primary tiny-btn" data-action="surv-enter-meeting" data-loc="${esc(cur.location)}">${I('map')} 前往此处与 TA 见面</button></div>`:'')}
       </div>`:''}
-      <div class="surv-section-head">
-        <h3>${isToday?'今日足迹':`${esc(curDateVal)} 行踪记录回溯`}</h3>
-        <span class="caption">${unlocked.length} 条足迹${squareEvents.length?` · ${squareEvents.length} 条广场互动`:''}</span>
-      </div>
-      <div class="surv-timeline">
-        ${timeline.map(s=>s.source==='square'?`<div class="surv-slot"><div class="surv-slot-top"><span class="surv-slot-time">${esc(s.start)}</span><span class="surv-slot-tag">广场 · 公开互动</span></div><div class="surv-slot-act">${esc(s.activity)}</div></div>`:`<div class="surv-slot ${s.isCurrent?'is-current':''} ${s.source==='meeting'?'is-meeting':''}">
-          <div class="surv-slot-top">
-            <span class="surv-slot-time">${esc(s.start)}</span>
-            <span class="surv-slot-loc">${I('map')}<span>${esc(s.location)}</span></span>
-            ${s.source==='meeting'?'<span class="surv-slot-tag">见面</span>':s.is_simulated?'<span class="surv-slot-tag">独立生活</span>':s.is_planned?'<span class="surv-slot-tag">计划</span>':''}
-          </div>
-          <div class="surv-slot-act">${esc(s.activity)}</div>
-          ${((!isToday||s.source==='meeting')&&s.scene)?`<div class="surv-slot-scene">${esc(s.scene)}</div>`:''}
-        </div>`).join('')}
-      </div>
+      <section aria-labelledby="surv-footprints-title">
+        <div class="surv-section-head">
+          <h3 id="surv-footprints-title">${isToday?'今日生活足迹':`${esc(curDateVal)} 生活足迹`}</h3>
+          <span class="caption">${unlocked.length} 条足迹</span>
+        </div>
+        <div class="surv-timeline">
+          ${unlocked.length?unlocked.map(s=>`<div class="surv-slot ${s.isCurrent?'is-current':''} ${s.source==='meeting'?'is-meeting':''}">
+            <div class="surv-slot-top">
+              <span class="surv-slot-time">${esc(s.start)}</span>
+              <span class="surv-slot-loc">${I('map')}<span>${esc(s.location)}</span></span>
+              ${s.source==='meeting'?'<span class="surv-slot-tag">见面</span>':s.is_simulated?'<span class="surv-slot-tag">独立生活</span>':s.is_planned?'<span class="surv-slot-tag">计划</span>':''}
+            </div>
+            <div class="surv-slot-act">${esc(s.activity)}</div>
+            ${((!isToday||s.source==='meeting')&&s.scene)?`<div class="surv-slot-scene">${esc(s.scene)}</div>`:''}
+          </div>`).join(''):'<p class="caption">所选日期暂无生活足迹。</p>'}
+        </div>
+      </section>
+      <section aria-labelledby="surv-square-title">
+        <div class="surv-section-head">
+          <h3 id="surv-square-title">广场互动</h3>
+          <span class="caption">${squareEvents.length} 条互动</span>
+        </div>
+        <div class="surv-timeline">
+          ${squareEvents.length?squareEvents.map(e=>`<div class="surv-slot"><div class="surv-slot-top"><span class="surv-slot-time">${esc(fmtTime(e.at))}</span><span class="surv-slot-tag">广场 · 公开互动</span></div><div class="surv-slot-act">${esc(e.summary)}</div></div>`).join(''):'<p class="caption">所选日期暂无广场互动。</p>'}
+        </div>
+      </section>
       `;
     modal(html,`<button class="btn soft" data-action="open-char-hub">返回角色空间</button><button class="btn primary" data-action="close-modal">关闭监控</button>`);
     const mEl=document.querySelector('#modal-root .modal');
@@ -4656,10 +4666,10 @@ if(a==='open-date-picker'){
 if(a==='open-surveillance')return openSurveillanceModal(false,'');
 if(a==='refresh-surveillance')return openSurveillanceModal(true,el.dataset.date||'');
 if(a==='retry-surveillance-life'){
- if(el.disabled)return;
- el.disabled=true;el.textContent='正在重试…';
+ if(el.disabled||manualSurveillanceBusy)return;
+ manualSurveillanceBusy=true;el.disabled=true;el.textContent='正在生成…';
  try{return await openSurveillanceModal(false,el.dataset.date||'',false,true)}
- finally{if(el.isConnected){el.disabled=false;el.textContent='重试生活安排'}}
+ finally{manualSurveillanceBusy=false;if(el.isConnected){el.disabled=false;el.textContent='继续生成今日日程'}}
 }
     if(a==='surv-life-limit'||a==='surv-life-auto'){try{const result=await api('/settings',a==='surv-life-limit'?{life_daily_limit:Number(el.dataset.limit)}:{life_auto_enabled:el.dataset.enabled==='true'});state.settings=result.settings;return openSurveillanceModal(false);}catch(e){toast(e.message);return;}}
 if(a==='select-surv-date')return openSurveillanceModal(false,el.dataset.date||'');

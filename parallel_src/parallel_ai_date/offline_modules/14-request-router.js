@@ -672,7 +672,9 @@
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
-        if(data.retryLife===true){
+        if(data.continueLife===true){
+          await continueTodayLife(p,c,reqDate||localDateStr());
+        }else if(data.retryLife===true){
           const date=reqDate||localDateStr();
           const recovery=surveillanceRecovery(p,c,getOrInitSurveillance(p,c,date));
           if(recovery?.available)await ensureLiveSurveillance(p,c,true,date);
