@@ -1746,7 +1746,7 @@ function openChatVoice(mid){
   const m=state.messages.find(x=>x.id===mid),t=m&&m.mode==='chat'&&!m.recalled&&m.engine!=='recalled'?voiceTranscript(m.text):'';
   if(!t)return;
   const translation=visibleChatTranslation(m);
-  modal('<div class="kicker">VOICE MESSAGE</div><h2>'+(m.sender==='user'?'你发送的语音':'对方发送的语音')+'</h2><div class="voice-transcript"><p>'+esc(t)+'</p>'+(translation?'<div class="caption">中文译文</div><p>'+esc(voiceTranscript(translation)||translation)+'</p>':'')+'</div><p class="caption">模拟语音 · 括号内为语气或嗓音描述</p>','<button type="button" class="btn soft" data-action="open-chat-bubble-actions" data-id="'+esc(mid)+'">消息操作</button><button type="button" class="btn primary" data-action="close-modal">关闭</button>');
+  modal('<div class="kicker">VOICE MESSAGE</div><h2>'+(m.sender==='user'?'你发送的语音':'对方发送的语音')+'</h2><div class="voice-transcript"><p>'+esc(t)+'</p>'+(translation?'<div class="caption">中文译文</div><p>'+esc(voiceTranscript(translation)||translation)+'</p>':'')+'</div><p class="caption content-note">模拟语音 · 括号内为语气或嗓音描述</p>','<button type="button" class="btn soft" data-action="open-chat-bubble-actions" data-id="'+esc(mid)+'">消息操作</button><button type="button" class="btn primary" data-action="close-modal">关闭</button>');
 }
 const locationName=raw=>{
   const m=String(raw??'').trim().match(/^\[\[LOCATION:\s*([^\r\n]+?)\]\]$/);
@@ -2067,7 +2067,7 @@ function chatThoughtFor(mid){
 }
 function openChatThought(mid){
   const thought=chatThoughtFor(mid);if(!thought)return;
-  modal('<div class="kicker">PRIVATE THOUGHT</div><h2>这一轮的心声</h2><p style="white-space:pre-wrap">'+esc(thought.text)+'</p><p class="caption">角色当时的私人想法 · 并未作为消息告诉你</p>','<button type="button" class="btn primary" data-action="close-modal">关闭</button>');
+  modal('<div class="kicker">PRIVATE THOUGHT</div><h2>这一轮的心声</h2><p style="white-space:pre-wrap">'+esc(thought.text)+'</p><p class="caption content-note">角色当时的私人想法 · 并未作为消息告诉你</p>','<button type="button" class="btn primary" data-action="close-modal">关闭</button>');
 }
 function renderChatMessagesHtml(c){
   const pendingSet=new Set(state.queue?.pendingIds||[]);

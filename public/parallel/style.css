@@ -719,6 +719,9 @@ html,body,#root{width:100%;height:100%;min-height:0;margin:0;overflow:hidden;ove
 .voice-transcript{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;padding:12px 14px;border-radius:12px;background:#f7efe5;color:var(--ink)}
 .voice-transcript p{margin:0}
 .voice-transcript .caption{margin-top:12px}
+/* UI explanation, not part of a character's original text. */
+.modal .content-note{font:400 .6875rem/1.6 system-ui,sans-serif;color:#755a71}
+:where(html[data-parallel-theme="night"]) .modal .content-note{color:#b2a2d2}
 
 /* A simulated map share preserves the original artwork's full aspect ratio. */
 .chat-plus-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -789,7 +792,7 @@ html,body,#root{width:100%;height:100%;min-height:0;margin:0;overflow:hidden;ove
 .sticker-custom .sticker-custom-row{display:flex;align-items:center;gap:8px}
 .sticker-custom-row img{width:38px;height:38px;object-fit:contain}
 .bubble.sticker-bubble,.bubble-row.mine .bubble.sticker-bubble{background:transparent!important;border:0!important;box-shadow:none!important;padding:0!important}
-.chat-sticker-image{display:block;width:min(112px,34vw);height:min(112px,34vw);object-fit:contain}
+.chat-sticker-image{display:block;width:min(168px,51vw,100%);height:auto;aspect-ratio:1;object-fit:contain}
 
 /* OPTIONAL THEME — Prussian blue / deep violet. Light theme above is unchanged. */
 html[data-parallel-theme="night"]{
