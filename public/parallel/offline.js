@@ -1327,7 +1327,7 @@
     clearTaskState(pid,cid,'chat');
     clearTaskState(pid,cid,'meeting');
   };
-  const recordBgError=(pid,cid,taskType,errObj)=>{
+  const recordBgError=(pid,cid,taskType,errObj,retryContext=null)=>{
     db.bgErrors ||= {};
     const k=pairKey(pid||'_',cid||'_');
     const existing=db.bgErrors[k]||{};
@@ -1340,11 +1340,14 @@
       http_status:errObj?.http_status||0,
       title:errObj?.title||'后台任务调用失败',
       message:errObj?.message||String(errObj||'请求失败'),
+      ...(retryContext?{retry_context:retryContext,task_label:errObj?.task_label||TASK_LABELS[taskType]||taskType,
+        may_consume_tokens:Boolean(errObj?.may_consume_tokens),retry_after:Number(errObj?.retry_after)||0}:{}),
       count:((existing[taskType]?.count)||0)+1,
       updated_at:stamp()
     };
     db.bgErrors[k]=existing;
     save();
+    return existing[taskType];
   };
   const clearBgError=(pid,cid,taskType='')=>{
     if(!db.bgErrors)return;
@@ -2714,8 +2717,7 @@
           rec.post_meeting_attempts=attempts;
           rec.post_meeting_retry_at=Date.now()+Math.min(20*60000,(2**Math.min(attempts-1,4))*2*60000);
           rec.updated_at=stamp();
-          recordBgError(p.id,c.id,'surveillance',e.apiError||{message:String(e?.message||e),title:'见面后日程重排失败'});
-          rec._lastApiError=e.apiError||{message:String(e?.message||e),title:'见面后日程重排失败'};
+          recordSurveillanceFailure(p,c,rec,e,manualFutureOnly?'continue':'after_meeting');
         }
       }
       return rec;
@@ -2887,6 +2889,44 @@
     }).join('\n').slice(-3500);
   };
   const pendingDailyLife=new Map();
+  const surveillanceFailureKey=error=>String(error?.retry_context?.id||error?.updated_at||'');
+  function recordSurveillanceFailure(p,c,rec,error,operation){
+    const labels={daily:'每日监控行踪生成',after_meeting:'见面后日程重排',continue:'继续生成今日日程'};
+    const apiError=error?.apiError||{
+      error_code:error instanceof SyntaxError?'INVALID_STRUCTURED_JSON':'INVALID_SURVEILLANCE_PLAN',
+      title:'监控日程生成失败',
+      message:error instanceof SyntaxError?'模型返回的日程无法读取，已保留原有记录。':String(error?.message||'未收到有效日程。')
+    };
+    const saved=recordBgError(p.id,c.id,'surveillance',{...apiError,task_label:labels[operation]},{
+      id:'surv_failure_'+uid(),date:rec.date,operation,meeting_id:rec.post_meeting_id||'',
+      anchor:rec.post_meeting_anchor||'',freeze_epoch:freezeEpoch(p.id,c.id),
+      remote_revision:relation(p.id,c.id)?.remote?.revision||0
+    });
+    rec._lastApiError={...apiError,...saved};
+  }
+  async function retrySurveillanceFailure(p,c,date,failureKey){
+    if(date!==localDateStr())return '这次日程不是今天的，不能重新生成。';
+    const key=pairKey(p.id,c.id),error=db.bgErrors?.[key]?.surveillance;
+    const errorAt=Date.parse(error?.updated_at||'');
+    if(!error||!failureKey||surveillanceFailureKey(error)!==failureKey||!Number.isFinite(errorAt)||localDateStr(errorAt)!==date)return '这次失败记录已更新，不会重复生成。';
+    if(error.error_code==='UPSTREAM_OAUTH_REQUIRED')return '请先在终端修复上游认证。';
+    const rec=db.surveillance?.[key]?.byDate?.[date];
+    if(!rec)return '没有找到这次失败对应的日程。';
+    const retry=error.retry_context,rel=relation(p.id,c.id);
+    if(retry?(retry.date!==date||retry.meeting_id!==(rec.post_meeting_id||'')||retry.anchor!==(rec.post_meeting_anchor||'')||
+      retry.freeze_epoch!==freezeEpoch(p.id,c.id)||retry.remote_revision!==(rel?.remote?.revision||0)):
+      (Date.parse(rec.post_meeting_anchor||'')>errorAt)){
+      return '见面或角色状态已变更，不会重试旧日程。';
+    }
+    const availability=manualLifeState(p,c,rec);
+    if(!availability?.available)return availability?.reason||'暂时无法重试。';
+    // Never re-run a meeting or chat operation. Older records only support a
+    // future continuation when they have a meeting anchor; never infer a past.
+    const operation=retry?.operation||(rec.post_meeting_anchor?'after_meeting':'daily');
+    if(operation==='daily'&&!rec.post_meeting_id)await ensureLiveSurveillance(p,c,true,date,false,false);
+    else await continueTodayLife(p,c,date);
+    return '';
+  }
   function surveillanceRecovery(p,c,rec){
     if(!rec||rec.date!==localDateStr()||pub().mode!=='live'||characterFrozen(p.id,c.id)||
       relation(p.id,c.id)?.mode==='meeting'||currentVoiceCall(p.id,c.id))return null;
@@ -2928,13 +2968,13 @@
     if(!manualLifeState(p,c,rec,now)?.available)return;
     return await ensureLiveSurveillance(p,c,true,date,true);
   }
-  async function ensureLiveSurveillance(p,c,forceRefresh=false,targetDate='',manualFutureOnly=false){
+  async function ensureLiveSurveillance(p,c,forceRefresh=false,targetDate='',manualFutureOnly=false,allowPastSimulation=true){
     const key=pairKey(p.id,c.id)+'|'+(targetDate||localDateStr());
     if(pendingDailyLife.has(key))return pendingDailyLife.get(key);
-    const task=ensureLiveSurveillanceInner(p,c,forceRefresh,targetDate,manualFutureOnly);pendingDailyLife.set(key,task);
+    const task=ensureLiveSurveillanceInner(p,c,forceRefresh,targetDate,manualFutureOnly,allowPastSimulation);pendingDailyLife.set(key,task);
     try{return await task;}finally{if(pendingDailyLife.get(key)===task)pendingDailyLife.delete(key);}
   }
-  async function ensureLiveSurveillanceInner(p,c,forceRefresh=false,targetDate='',manualFutureOnly=false){
+  async function ensureLiveSurveillanceInner(p,c,forceRefresh=false,targetDate='',manualFutureOnly=false,allowPastSimulation=true){
     if(characterFrozen(p.id,c.id))return null;
     const today=localDateStr();
     const dStr=(targetDate&&/^\d{4}-\d{2}-\d{2}$/.test(targetDate))?targetDate:today;
@@ -2944,6 +2984,9 @@
     if(!manualFutureOnly&&advanceSurveillanceLife(p,c,rec))save();
     // Live meeting truth wins; re-generating a fake day while together is counterproductive.
     if(dStr===today&&(relation(p.id,c.id)?.mode==='meeting'||currentVoiceCall(p.id,c.id)))return rec;
+    const errorAt=Date.parse(db.bgErrors?.[pairKey(p.id,c.id)]?.surveillance?.updated_at||'');
+    const anchorAt=Date.parse(rec.post_meeting_anchor||'');
+    const failedCurrentPlan=Number.isFinite(errorAt)&&localDateStr(errorAt)===today&&(!Number.isFinite(anchorAt)||errorAt>=anchorAt);
     if(dStr===today&&rec.post_meeting_anchor&&rec.post_meeting_id){
       // Earlier versions saved a full-day "just ended meeting" placeholder even
       // when the replan model failed. Upgrade those saves without touching scenes.
@@ -2956,7 +2999,7 @@
       const now=Date.now(),lastPlan=oldPlan||surveillanceRecovery(p,c,rec)?.kind!=='after-meeting'?Date.parse(rec.post_meeting_planned_at||'')||0:0;
       // A visit to the monitor can initialize missing plans, but must not
       // retry a failed request or continually replan on new messages.
-      const shouldInitialize=!lastPlan&&!rec.post_meeting_attempted_at&&!rec.post_meeting_attempts;
+      const shouldInitialize=!lastPlan&&!failedCurrentPlan&&!rec.post_meeting_attempted_at&&!rec.post_meeting_attempts;
       const verifiedMeeting=meeting&&meeting.entries?.some(m=>m.sender==='user')&&
         Number.isFinite(Date.parse(meeting.ended_at||''))&&Date.parse(meeting.ended_at)<=now&&
         Date.parse(meeting.ended_at)===Date.parse(rec.post_meeting_anchor);
@@ -2968,12 +3011,12 @@
       if(!manualFutureOnly)return rec;
     }
     if(rec.engine==='live'&&!forceRefresh)return rec;
-    if(!forceRefresh&&rec.daily_surveillance_retry_at)return rec;
+    if(!forceRefresh&&(failedCurrentPlan||rec.daily_surveillance_retry_at))return rec;
     await mainFlush();
     // Capture the current scene/ledger authority before a potentially slow model request.
     const authority=()=>JSON.stringify([freezeEpoch(p.id,c.id),currentVoiceCall(p.id,c.id)?.id||'',rec.live_override||null,rec.post_meeting_id||'',rec.post_meeting_anchor||'',relation(p.id,c.id)?.mode||'',relation(p.id,c.id)?.active_meeting_id||'',remoteContext(relation(p.id,c.id),Date.now())||'']);
     const requestedAuthority=authority(),requestedAt=Date.now(),wasLive=rec.engine==='live';
-    const catchUp=!manualFutureOnly&&dStr===today&&!rec.life_simulated_at,catchFrom=simulationFloor(p,c,requestedAt),catchTo=hhmmToMin(fmtHHMM(requestedAt));
+    const catchUp=allowPastSimulation&&!manualFutureOnly&&dStr===today&&!rec.life_simulated_at,catchFrom=simulationFloor(p,c,requestedAt),catchTo=hhmmToMin(fmtHHMM(requestedAt));
     try{
       const appointmentEvidence=appointmentPlanningEvidence(p,c,dStr);
       const relSummary=relationshipBaselineSummary(p.id,c.id,p.name);
@@ -2992,7 +3035,7 @@
       const continuation='你是 '+c.name+'（'+c.source+' · '+c.version+'；'+c.canon+'）的日程规划器。只规划今天 '+start+' 到 23:59 尚未发生的日程。过去未记录的行动保持未知，不补写，不能把计划描述成已经发生。'+
         (lastKnown?'上次记录的地点是「'+lastKnown+'」，不是当前地点；不要假定角色还在这里。':'')+
         '按角色自身的生活和原作身份合理安排工作、交通与休息。用 JSON 格式 {"slots":[{"start":"HH:MM","end":"HH:MM","location":"地点","status":"状态","activity":"具体活动","scene":"第三人称描写"}],"elapsed":[]}。返回 1 至 5 个连续时段，首段从 '+start+' 开始，末段覆盖 23:59。';
-      const out=await llm([{role:'system',content:(manualFutureOnly?continuation:sys)+appointmentRules+simulationRule+executeRule},{role:'user',content:`目标日期 ${dStr}；可供核对的邀约上下文（不一定已经确认）：\n${appointmentEvidence||'无可核对的约会证据'}\n请生成 ${c.name} 的${manualFutureOnly?'今日剩余日程':'全天足迹'} JSON。`}],{json_mode:true,profile:p,character:c,mode:'surveillance',entry_point:'surveillance',worldDate:dStr,surveillanceOnly:manualFutureOnly,background:!forceRefresh});
+      const out=await llm([{role:'system',content:(manualFutureOnly?continuation:sys)+appointmentRules+simulationRule+executeRule},{role:'user',content:`目标日期 ${dStr}；可供核对的邀约上下文（不一定已经确认）：\n${appointmentEvidence||'无可核对的约会证据'}\n请生成 ${c.name} 的${manualFutureOnly?'今日剩余日程':'全天足迹'} JSON。`}],{json_mode:true,profile:p,character:c,mode:'surveillance',entry_point:'surveillance',worldDate:dStr,surveillanceOnly:manualFutureOnly||!allowPastSimulation,background:!forceRefresh});
       const parsed=JSON.parse(out);
       // Do not apply an obsolete schedule after a new encounter, freeze, restore or date rollover.
       if(characterFrozen(p.id,c.id)||getOrInitSurveillance(p,c,dStr)!==rec||requestedAuthority!==authority()||dStr===today&&(localDateStr()!==today||relation(p.id,c.id)?.mode==='meeting'))return rec;
@@ -3049,8 +3092,7 @@
     }catch(e){
       if(characterFrozen(p.id,c.id)||getOrInitSurveillance(p,c,dStr)!==rec||requestedAuthority!==authority()||localDateStr()!==today)return rec;
       rec.daily_surveillance_retry_at=Date.now()+2*60000;
-      recordBgError(p.id,c.id,'surveillance',e.apiError||{message:String(e.message||e)});
-      if(forceRefresh)rec._lastApiError=e.apiError||null;
+      recordSurveillanceFailure(p,c,rec,e,manualFutureOnly?'continue':'daily');
     }
     return rec;
   }
@@ -3153,12 +3195,17 @@
     // Archived full-session prose is a summary, not a footprint witness.
     // The exact surviving meeting turns are supplied in their own section.
     const actual=slots.filter(isDiaryObservedSlot).map(s=>s.source==='meeting'&&s.meeting_id?{...s,scene:''}:s);
-    const meetingRecords=(db.meetings||[]).filter(m=>m.profile_id===p.id&&m.character_id===c.id&&Array.isArray(m.entries)&&m.entries.some(e=>e.sender==='user')&&
-      m.started_at&&(localDateStr(m.started_at)===dateStr||localDateStr(m.ended_at||m.finished_at||m.started_at)===dateStr))
-      .map(m=>({...m,entries:m.entries.filter(e=>{
-        const source=projection.primary.get(e.id);
-        return usable(source)&&String(e.text)===String(source?.text);
-      })})).filter(m=>m.entries.some(e=>e.sender==='user'));
+    const meetingRecords=(db.meetings||[]).filter(m=>m.profile_id===p.id&&m.character_id===c.id&&Array.isArray(m.entries))
+      .map(m=>{
+        const entries=m.entries.flatMap(e=>{
+          const source=projection.primary.get(e.id),at=Date.parse(source?.created_at||'');
+          return Number.isFinite(at)&&localDateStr(at)===dateStr&&(!Number.isFinite(created)||at>=created)&&
+            usable(source)&&String(e.text)===String(source.text)?[{id:e.id,sender:source.sender,text:source.text,created_at:source.created_at}]:[];
+        });
+        const lastPlace=(m.location_history||[]).filter(x=>x.at&&localDateStr(x.at)===dateStr).at(-1)?.location;
+        const closedSameDay=m.started_at&&(m.ended_at||m.finished_at)&&localDateStr(m.started_at)===dateStr&&localDateStr(m.ended_at||m.finished_at)===dateStr;
+        return {entries,location:lastPlace||(closedSameDay?m.location:'')};
+      }).filter(m=>m.entries.some(e=>e.sender==='user'));
     const messages=messagesOf(p.id,c.id).filter(m=>m.created_at&&localDateStr(m.created_at)===dateStr&&
       usable(m)&&(!Number.isFinite(created)||Date.parse(m.created_at)>=created))
       .map(projection.evidence);
@@ -3180,8 +3227,9 @@
   // Reading archives never creates an entry or paid task.
   const ensureDiariesUpToDate=(p,c)=>({diaryStore:db.diaries?.[pairKey(p.id,c.id)]||{byDate:{}},newlyGenerated:[]});
   const diaryMode=r=>r?.diary_mode==='off'?'off':'daily';
-  const diaryDateClosed=(d,today)=>/^\d{4}-\d{2}-\d{2}$/.test(d)&&d<today&&
+  const validDiaryDate=d=>/^\d{4}-\d{2}-\d{2}$/.test(d)&&
     Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
+  const diaryDateClosed=(d,today)=>d<today&&validDiaryDate(d);
   const diaryMessage=m=>m.mode==='chat'&&!isChatArtifact(m)&&/[^\s.!?…。！？～~，,、]/u.test(String(m.text||''));
   function diaryConnectedCalls(p,c,d,now){
     const created=Date.parse(relation(p.id,c.id)?.diary_created_at||'');
@@ -3199,7 +3247,7 @@
     const rec=db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[d];
     const e=diarySourceEvidence(p,c,d,rec),calls=diaryConnectedCalls(p,c,d,now);
     const shared=e.messages.some(m=>m.sender==='user'&&diaryMessage(m)&&!/^(?:嗯+|哦+|哈+|好[的哦呀]?|收到|ok(?:ay)?|早安|晚安|在吗|你好)[\s.!?…。！？～~，,、]*$/iu.test(String(m.text||'').trim()))||calls.length||
-      e.meetingRecords.some(m=>m.entries.some(row=>row.sender==='user'&&localDateStr(row.created_at||m.started_at)===d));
+      e.meetingRecords.some(m=>m.entries.some(row=>row.sender==='user'));
     // Imported/older interaction-only roles use the unified policy going
     // forward, without backfilling newly eligible life-only dates on rollout.
     const lifeStart=r.diary_mode==='daily'?r.diary_mode_since||today:today;
@@ -3207,12 +3255,10 @@
   }
   const diaryDateEligible=(p,c,d)=>Boolean(diaryEligibility(p,c,d));
   function manualDiaryState(p,c,d){
-    const rel=relation(p.id,c.id);
     const reason=!diaryDateClosed(d,localDateStr())?'只能为已经结束的日期写日记。':
       pub().mode!=='live'?'请先在终端连接模型。':
       !archiveStoredCurrent()?'存档已变化，请刷新页面。':
       characterFrozen(p.id,c.id)?'角色当前已冻结。':
-      rel?.mode==='meeting'||currentVoiceCall(p.id,c.id)?'请先结束当前见面或通话。':
       !diaryEligibility(p,c,d,Date.now(),true)?'这一天没有可写的内容。':'';
     return {available:!reason,reason};
   }
@@ -3228,7 +3274,7 @@
     const snapshot=JSON.stringify(input),revision=freezeEpoch(p.id,c.id);
     const attempt=manual&&previous?null:{status:'sent',at:stamp()};
     const valid=()=>archiveStoredCurrent()&&db.diaries?.[key]===store&&relation(p.id,c.id)===r&&
-      freezeEpoch(p.id,c.id)===revision&&r.mode!=='meeting'&&!currentVoiceCall(p.id,c.id)&&store.byDate[d]===previous&&
+      freezeEpoch(p.id,c.id)===revision&&store.byDate[d]===previous&&
       JSON.stringify(diaryEligibility(p,c,d,Date.now(),manual))===snapshot;
     let written=null;
     const failure=message=>({status:'failed',message});
@@ -3301,10 +3347,18 @@
   const buildDiaryPayload=(p,c,requestedDate='')=>{
     const {diaryStore,newlyGenerated}=ensureDiariesUpToDate(p,c);
     const today=localDateStr();
-    const latestDate=Object.keys(diaryStore.byDate||{}).sort((a,b)=>b.localeCompare(a))[0]||'';
-    const selectedDate=(requestedDate&&/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)&&requestedDate<today)?requestedDate:(latestDate||offsetDateStr(today,-1));
-    const availableDates=Object.keys(diaryStore.byDate).sort((a,b)=>b.localeCompare(a));
-    const diary=diaryStore.byDate[selectedDate];
+    const yesterday=offsetDateStr(today,-1);
+    const availableDates=Object.keys(diaryStore.byDate||{}).filter(d=>diaryStore.byDate[d]&&validDiaryDate(d)).sort((a,b)=>b.localeCompare(a));
+    const latestDate=availableDates[0]||'';
+    const attemptDates=Object.keys(diaryStore.attempts||{}).filter(d=>diaryDateClosed(d,today)).sort((a,b)=>b.localeCompare(a));
+    const latestSaved=latestDate&&diaryStore.byDate[latestDate];
+    // Do not land on a weeks-old fallback as if it were the latest activity.
+    // Keep every saved date selectable, and make newer failed attempts visible.
+    const recentStatusDate=attemptDates[0]||'';
+    const firstDate=latestSaved&&!['demo','curated','fallback'].includes(latestSaved.engine)?latestDate:yesterday;
+    const selectedDate=availableDates.includes(requestedDate)||diaryDateClosed(requestedDate,today)?requestedDate:
+      (recentStatusDate>firstDate?recentStatusDate:firstDate);
+    const diary=diaryStore.byDate?.[selectedDate];
     const intimacy=computeIntimacyInfo(p,c);
     const bgErr=db.bgErrors?.[pairKey(p.id,c.id)]?.diary||null;
     const apiErr=diary?._lastApiError||null;
@@ -3316,6 +3370,7 @@
       latestDate,
       selectedDate,
       availableDates,
+      attemptDates,
       newlyGenerated,
       intimacy,
       diary:diary||null,
@@ -7342,7 +7397,10 @@
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
-        if(data.continueLife===true){
+        let retryBlocked='';
+        if(typeof data.retryFailureKey==='string'&&data.retryFailureKey){
+          retryBlocked=await retrySurveillanceFailure(p,c,reqDate,data.retryFailureKey);
+        }else if(data.continueLife===true){
           await continueTodayLife(p,c,reqDate||localDateStr());
         }else if(data.retryLife===true){
           const date=reqDate||localDateStr();
@@ -7350,7 +7408,7 @@
           if(recovery?.available)await ensureLiveSurveillance(p,c,true,date);
         }else if(data.readOnly!==true)await ensureLiveSurveillance(p,c,Boolean(data.refresh),reqDate);
         save();
-        return buildSurveillancePayload(p,c,reqDate);
+        return {...buildSurveillancePayload(p,c,reqDate),retryBlocked};
       }
       case '/diary-tick':{
         if(data.allow!==true||pub().mode!=='live')return {generated:false};
@@ -7361,10 +7419,13 @@
           if(!archiveStoredCurrent()||archiveChatBusy())return {generated:false};
           for(const p of [current,...db.profiles.filter(x=>x.id!==current.id)]){
             for(const r of Object.values(db.relations)){
-              if(r.profile_id!==p.id||r.status!=='matched'||r.mode!=='chat'||currentVoiceCall(p.id,r.character_id))continue;
+              // Closed-day diaries do not depend on whether a newer scene or
+              // call is still open. The lease and busy checks protect live turns.
+              if(r.profile_id!==p.id||r.status!=='matched')continue;
               const c=byId.get(r.character_id);if(!c)continue;
               if(r.diary_mode!=='daily'&&r.diary_mode!=='off'){r.diary_mode='daily';r.diary_mode_since=today;save();await mainFlush();}
-              const q=queueInfo(p.id,c.id);if(q.count||q.status==='inflight'||q.paused)continue;
+              const q=queueInfo(p.id,c.id);
+              if(q.status==='inflight'||(r.mode==='chat'&&!currentVoiceCall(p.id,c.id)&&q.count&&!q.paused))continue;
               for(let age=1;age<=7;age++){
                 const day=offsetDateStr(today,-age),store=db.diaries?.[pairKey(p.id,c.id)];
                 if(store?.byDate?.[day]||store?.attempts?.[day]||!diaryDateEligible(p,c,day))continue;
@@ -7388,6 +7449,15 @@
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
+        if(data.previewLegacyDiary===true){
+          // Local, read-only: only return this exact identity/character's
+          // diaries from the immutable pre-migration snapshot.
+          const snapshot=JSON.parse(await mainLegacyBackup());
+          const byDate=snapshot.data.diaries?.[pairKey(p.id,c.id)]?.byDate||{};
+          const dates=Object.keys(byDate).filter(d=>validDiaryDate(d)&&typeof byDate[d]?.content==='string').sort().reverse();
+          const date=dates.includes(reqDate)?reqDate:dates[0]||'';
+          return {dates,date,content:byDate[date]?.content||''};
+        }
         if(data.regenerate===true)return regenerateDiary(p,c,reqDate);
         return buildDiaryPayload(p,c,reqDate);
       }

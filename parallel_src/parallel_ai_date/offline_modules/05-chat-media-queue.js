@@ -558,7 +558,7 @@
     clearTaskState(pid,cid,'chat');
     clearTaskState(pid,cid,'meeting');
   };
-  const recordBgError=(pid,cid,taskType,errObj)=>{
+  const recordBgError=(pid,cid,taskType,errObj,retryContext=null)=>{
     db.bgErrors ||= {};
     const k=pairKey(pid||'_',cid||'_');
     const existing=db.bgErrors[k]||{};
@@ -571,11 +571,14 @@
       http_status:errObj?.http_status||0,
       title:errObj?.title||'后台任务调用失败',
       message:errObj?.message||String(errObj||'请求失败'),
+      ...(retryContext?{retry_context:retryContext,task_label:errObj?.task_label||TASK_LABELS[taskType]||taskType,
+        may_consume_tokens:Boolean(errObj?.may_consume_tokens),retry_after:Number(errObj?.retry_after)||0}:{}),
       count:((existing[taskType]?.count)||0)+1,
       updated_at:stamp()
     };
     db.bgErrors[k]=existing;
     save();
+    return existing[taskType];
   };
   const clearBgError=(pid,cid,taskType='')=>{
     if(!db.bgErrors)return;

@@ -9,6 +9,7 @@ const calls=[];
 let manualOutput;
 const fetch=async(_url,options)=>{
  const data=JSON.parse(options.body),system=String(data.messages[0]?.content||'');
+ if(system.includes('【实时模拟语音通话】'))return {ok:true,status:200,json:async()=>({choices:[{message:{content:JSON.stringify({action:'accept',original:'喂，听得见。',zh:''})},finish_reason:'stop'}]})};
  assert(system.includes('日记'),'unexpected external request: '+system.slice(0,100));
  calls.push(data);
  return {ok:true,status:200,json:async()=>({choices:[{message:{role:'assistant',content:manualOutput??JSON.stringify({
@@ -136,5 +137,64 @@ engine.importData(JSON.stringify(pack));
  unsuccessful=await engine.request('/diary',{profileId:pid,characterId:cid,date:day});
  assert.equal(unsuccessful.attempt.status,'failed');assert.equal(unsuccessful.diary,null);
  assert.equal(calls.length,7);
+ const ongoing=JSON.parse(JSON.stringify(pack)),yesterday='2026-12-03';
+ const older='2026-11-21',fallback='2026-11-24';
+ const original=(date,content,engine)=>({id:'old-'+date,date,profile_id:pid,character_id:cid,content,engine});
+ const originals={
+   [older]:original(older,'这是原来手写感的正文。','live'),
+   [fallback]:original(fallback,'今天没有完整、可核对的现场行踪记录。','fallback'),
+ };
+ const recentEntries=[
+   {id:'before-midnight',sender:'user',text:'今天一起把餐桌擦干净了。',created_at:'2026-12-04T07:22:00.000Z'},
+   {id:'after-midnight',sender:'user',text:'今天已经换了一间新房。',created_at:'2026-12-04T08:12:00.000Z'},
+ ];
+ const ongoingMeeting={...meeting,id:'long-running-scene',started_at:recentEntries[0].created_at,ended_at:'',finished_at:'',location:'次日才到的新房',
+   location_history:[{at:recentEntries[0].created_at,location:'旧公寓'},{at:recentEntries[1].created_at,location:'次日才到的新房'}],
+   entries:recentEntries,message_ids:recentEntries.map(x=>x.id)};
+ ongoing.data.meetings.push(ongoingMeeting);
+ ongoing.data.messages.push(...recentEntries.map(e=>({...e,profile_id:pid,character_id:cid,mode:'meeting',meeting_id:ongoingMeeting.id,engine:'human'})));
+ Object.assign(ongoing.data.relations[pair],{mode:'meeting',active_meeting_id:ongoingMeeting.id,diary_mode:'daily',diary_mode_since:yesterday});
+ ongoing.data.diaries={[pair]:{byDate:originals}};
+ now=Date.parse('2026-12-04T00:32:00-08:00');
+ engine.importData(JSON.stringify(ongoing));
+ await engine.request('/settings',{base_url:'https://example.invalid/v1',api_key:'mock-key',model:'fixture',auto_translate:false});
+ const firstOpened=await engine.request('/diary',{profileId:pid,characterId:cid});
+ assert.equal(firstOpened.selectedDate,yesterday,'old template is not the initial view when yesterday is missing');
+ assert.equal(firstOpened.latestDate,fallback);
+ assert.deepEqual(Array.from(firstOpened.availableDates),[fallback,older]);
+ assert.equal((await engine.request('/diary',{profileId:pid,characterId:cid,date:older})).diary.content,originals[older].content);
+ assert.equal((await engine.request('/diary',{profileId:pid,characterId:cid,date:fallback})).diary.content,originals[fallback].content);
+ assert.equal(firstOpened.manualDiary.available,true,'closed day can be written during the same ongoing meeting');
+ assert.equal(calls.length,7,'visiting archive dates must not spend tokens');
+ assert.equal((await regenerate('2026-12-04')).status,'blocked','never write the current day');
+ manualOutput=JSON.stringify({content:'桌子终于擦干净了。我们坐下来，谁都不想先起身。'});
+ assert.equal((await engine.request('/diary-tick',{profileId:pid,allow:true})).generated,true,'daily run does not depend on closing the ongoing scene');
+ const pastInput=JSON.stringify(calls.at(-1).messages);
+ assert.match(pastInput,/把餐桌擦干净/);
+ assert.match(pastInput,/旧公寓/);
+ assert.doesNotMatch(pastInput,/换了一间新房|次日才到的新房/);
+ const beforeRewrite=JSON.parse(engine.exportData()).data;
+ manualOutput=JSON.stringify({content:'我又把杯子挪开了一点。灯下那块干净的桌面让我安静下来。'});
+ assert.equal((await regenerate(yesterday)).status,'generated','can also manually rewrite a closed day without ending the scene');
+ const afterRewrite=JSON.parse(engine.exportData()).data;
+ assert.equal(afterRewrite.relations[pair].active_meeting_id,ongoingMeeting.id);
+ assert.deepEqual(afterRewrite.meetings,beforeRewrite.meetings);
+ assert.deepEqual(afterRewrite.messages,beforeRewrite.messages);
+ for(const date of [older,fallback])assert.deepEqual(afterRewrite.diaries[pair].byDate[date],originals[date]);
+ const voice=JSON.parse(JSON.stringify(pack));
+ voice.data.diaries={};
+ now=Date.parse('2026-11-22T23:56:00-08:00');
+ engine.importData(JSON.stringify(voice));
+ await engine.request('/settings',{base_url:'https://example.invalid/v1',api_key:'mock-key',model:'fixture',auto_translate:false});
+ const callArgs={profileId:pid,characterId:cid,callId:'diary-live-call'};
+ const active=await engine.request('/voice-call-start',callArgs);
+ assert.equal(active.call.status,'connected');
+ now=Date.parse('2026-11-23T00:17:00-08:00');
+ assert.equal((await engine.request('/diary',{profileId:pid,characterId:cid,date:day})).manualDiary.available,true);
+ assert.equal((await engine.request('/diary-tick',{profileId:pid,allow:true})).generated,true,'diary generation continues while a call is open');
+ manualOutput=JSON.stringify({content:'外面已经安静下来。我听着电话另一头的声音，终于不再盯着钟。'});
+ assert.equal((await regenerate(day)).status,'generated');
+ const stillCalling=JSON.parse(engine.exportData()).data.messages.find(m=>m.call_record?.id===callArgs.callId);
+ assert.equal(stillCalling.call_record.status,'connected','regeneration must not hang up or restart the call');
  console.log('M02 C-11 diary: fallback/AI actual-vs-predicted, raw meeting, no phantom completion, persistence, and no surprise paid overwrite passed.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

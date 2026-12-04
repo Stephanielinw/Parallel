@@ -1472,7 +1472,9 @@ async function loadThread(cid,render=true){
   state.queue=r.queue||{count:0,pendingIds:[],dueAt:0,status:'idle',blocked:false,paused:false,paceMode:state.hotChat?'hot':'daily',hotChat:state.hotChat};
   state.taskState=r.taskState||r.queue?.taskState||null;
   state.bgErrors=r.bgErrors||null;
-  if(!r.character?.frozen&&state.settings?.mode==='live'&&r.surveillance?.engine!=='live'){
+  // The browser engine initializes a day on first open of the monitor,
+  // not as a hidden paid request while the user is just reading chat.
+  if(!globalThis.ParallelOffline&&!r.character?.frozen&&state.settings?.mode==='live'&&r.surveillance?.engine!=='live'){
     const pid=state.activeId;
     api('/surveillance',{profileId:pid,characterId:cid}).then(surv=>{
       if(surv&&state.activeId===pid)state.surveillanceMap[typingPair(pid,cid)]=surv;
@@ -2247,12 +2249,14 @@ function renderPausedTaskBanner(){
   let bgHtml='';
   if(bgList.length&&!paused){
     const latestBg=bgList[bgList.length-1];
+    const retryMonitor=monitorErrorContext(latestBg,state.activeId,state.threadId);
     bgHtml=`<div class="bg-error-inline-bar" data-testid="bg-error-banner">
       <div class="bg-error-inline-text">
         <span class="bg-error-dot"></span>
         <span>后台任务（${esc(latestBg.task_label||latestBg.task_type)}）上次同步未成功（${esc(latestBg.error_code||'API_ERROR')}），已保留原有数据。</span>
       </div>
       <div class="bg-error-inline-actions">
+        ${retryMonitor&&latestBg.error_code!=='UPSTREAM_OAUTH_REQUIRED'?`<button type="button" class="btn soft tiny-btn" data-action="retry-bg-surveillance" data-date="${esc(retryMonitor.date)}" data-failure-key="${esc(retryMonitor.failureKey)}" ${manualSurveillanceBusy?'disabled':''}>一键重试</button>`:''}
         <button type="button" class="btn ghost tiny-btn" data-action="api-error-open-logs">查看日志</button>
         <button type="button" class="btn ghost tiny-btn" data-action="dismiss-bg-error">忽略</button>
       </div>
@@ -2753,7 +2757,15 @@ async function saveCharacterNickname(nickValue){
     toast(clean?`已将备注修改为「${clean}」`:`已恢复显示原名「${thread.character.name}」`);
   }catch(e){toast('修改备注失败：'+e.message)}
 }
-async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly=false,retryLife=false){
+function monitorErrorContext(error,pid,cid){
+  if(!globalThis.ParallelOffline||error?.task_type!=='surveillance'||!pid||!cid||
+    (error.profile_id&&error.profile_id!==pid)||(error.character_id&&error.character_id!==cid))return null;
+  const at=Date.parse(error.updated_at||'');
+  const date=error.retry_context?.date||(Number.isFinite(at)?localDateStr(at):'');
+  const failureKey=String(error.retry_context?.id||error.updated_at||'');
+  return date===localDateStr()&&failureKey?{type:'surveillance',profileId:pid,characterId:cid,date,failureKey}:null;
+}
+async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly=false,retryLife=false,retryFailureKey=''){
   const thread=state.threads.find(x=>x.character.id===state.threadId);
   if(!thread||!state.activeId)return;
   const c=thread.character;
@@ -2761,12 +2773,23 @@ async function openSurveillanceModal(forceRefresh=false,selectedDate='',readOnly
   const pid=state.activeId,scope=beginPairModalRequest(pid,c.id);
   try{
     const scrollTop=readOnly?document.querySelector('#modal-root .modal')?.scrollTop||0:0;
-    const data=await api('/surveillance',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh),readOnly:Boolean(readOnly),retryLife:Boolean(retryLife),continueLife:Boolean(retryLife)});
+    const data=await api('/surveillance',{profileId:pid,characterId:c.id,date:selectedDate||'',refresh:Boolean(forceRefresh),readOnly:Boolean(readOnly),retryLife:Boolean(retryLife),continueLife:Boolean(retryLife),retryFailureKey});
     if(!ownsPairModalRequest(scope))return;
-    if(data.isToday!==false)state.surveillanceMap[typingPair(pid,c.id)]=data;
-    if(forceRefresh&&data.apiError){
-      showApiErrorModal(data.apiError,null,{type:'surveillance',characterId:c.id,date:selectedDate||''});
-      return;
+    if(data.isToday!==false){
+      state.surveillanceMap[typingPair(pid,c.id)]=data;
+      if(!readOnly&&globalThis.ParallelOffline){
+        const other={...state.bgErrors};
+        if(data.bgError)other.surveillance=data.bgError;
+        else delete other.surveillance;
+        state.bgErrors=Object.keys(other).length?other:null;
+        if(state.tab==='messages')renderMessages();
+      }
+    }
+    if(data.retryBlocked)toast(data.retryBlocked);
+    if(!readOnly&&data.apiError){
+      const context=monitorErrorContext(data.apiError,pid,c.id);
+      if(context)return showApiErrorModal(data.apiError,null,context);
+      if(forceRefresh&&!globalThis.ParallelOffline)return showApiErrorModal(data.apiError,null,{type:'surveillance',profileId:pid,characterId:c.id,date:selectedDate||''});
     }
     const isToday=data.isToday!==false;
     const manualLife=data.manualLife||{available:state.settings?.mode==='live'&&state.chatMode!=='meeting',reason:state.chatMode==='meeting'?'请先结束当前见面。':'请先在终端连接模型。'};
@@ -2855,6 +2878,7 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
     // reason to hide a stored entry or to create a replacement.
     const legacyDiary=Boolean(globalThis.ParallelOffline&&data.diary&&
       ['demo','curated','fallback'].includes(diary.engine));
+    const legacyTemplate=legacyDiary&&/^今天没有完整、可核对的现场行踪记录/.test(diary.content||'');
     const diaryAttempt=data.attempt?.status;
     const writingFailed=['failed','uncertain'].includes(diaryAttempt);
     const diaryNoEntry=writingFailed?'日记生成失败。不会自动重试。':
@@ -2866,6 +2890,9 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
     const isLatest=(diary.date===data.latestDate);
     const curDiaryDate=data.selectedDate||diary.date||data.latestDate||localDateStr();
     const yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);const maxDiaryDate=localDateStr(yesterday);
+    const storedDates=new Set(Array.isArray(data.availableDates)?data.availableDates:[]);
+    const diaryHistoryDates=[...new Set([...storedDates,...(data.attemptDates||[]),maxDiaryDate])].sort().reverse();
+    const canPreviewLegacy=globalThis.ParallelOffline?.storageStatus?.().mode==='indexeddb';
     const footprints=Array.isArray(diary.footprints)?diary.footprints:[];
     const diaryActionLabel=data.diary?'重新生成日记':'生成日记';
     const diaryActionPending=diaryRewritePending.has(diaryRewriteKey(pid,c.id,curDiaryDate));
@@ -2883,11 +2910,19 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
             ${I('calendar')}
             <input type="date" id="diary-date-input" class="modal-date-input" value="${esc(curDiaryDate)}" max="${esc(maxDiaryDate)}" aria-label="选择日记日期">
           </div>
-          ${!isLatest&&data.latestDate?`<button type="button" class="btn soft tiny-btn" data-action="select-diary-date" data-date="${esc(data.latestDate)}">最新一篇</button>`:''}
-          ${globalThis.ParallelOffline?`<div class="modal-head-controls">${['daily','off'].map(mode=>`<button type="button" class="btn ${(data.diaryMode==='off'?'off':'daily')===mode?'primary':'soft'} tiny-btn" aria-pressed="${(data.diaryMode==='off'?'off':'daily')===mode}" data-action="diary-mode" data-mode="${mode}" data-date="${esc(curDiaryDate)}">${mode==='daily'?'写日记':'停止生成'}</button>`).join('')}</div>`:state.settings?.mode==='live'?`<button type="button" class="btn soft tiny-btn" data-action="refresh-diary" data-date="${esc(curDiaryDate)}">${I('refresh')} 重新执笔</button>`:''}
+          ${!globalThis.ParallelOffline&&!isLatest&&data.latestDate?`<button type="button" class="btn soft tiny-btn" data-action="select-diary-date" data-date="${esc(data.latestDate)}">最新一篇</button>`:''}
+          ${globalThis.ParallelOffline?`<div class="modal-head-controls">${['daily','off'].map(mode=>`<button type="button" class="btn ${(data.diaryMode==='off'?'off':'daily')===mode?'primary':'soft'} tiny-btn" aria-pressed="${(data.diaryMode==='off'?'off':'daily')===mode}" data-action="diary-mode" data-mode="${mode}" data-date="${esc(curDiaryDate)}">${mode==='daily'?'自动写日记':'停止自动写'}</button>`).join('')}</div>`:state.settings?.mode==='live'?`<button type="button" class="btn soft tiny-btn" data-action="refresh-diary" data-date="${esc(curDiaryDate)}">${I('refresh')} 重新执笔</button>`:''}
         </div>
       </div>
-      ${globalThis.ParallelOffline?`<div class="modal-head-controls"><button type="button" class="btn soft tiny-btn" data-action="ask-diary-regenerate" aria-controls="diary-regenerate-confirm" aria-expanded="false" ${data.manualDiary?.available&&!diaryActionPending?'':'disabled aria-describedby="diary-regenerate-reason"'}>${I('refresh')} ${diaryActionLabel}</button></div>
+      ${globalThis.ParallelOffline?`<div class="modal-head-controls">
+        <label class="caption" for="diary-history-select">已存日记（${storedDates.size} 篇）</label>
+        <select id="diary-history-select" class="form-input">
+          ${!diaryHistoryDates.includes(curDiaryDate)?'<option value="" selected>选择日期</option>':''}
+          ${diaryHistoryDates.map(date=>`<option value="${esc(date)}" ${date===curDiaryDate?'selected':''}>${date===maxDiaryDate?'昨天 · ':''}${esc(date)}${storedDates.has(date)?'':' · 未保存'}</option>`).join('')}
+        </select>
+        ${canPreviewLegacy?'<button type="button" class="btn ghost tiny-btn" data-action="open-legacy-diary">查看迁移前的日记副本</button>':''}
+      </div>
+      <div class="modal-head-controls"><button type="button" class="btn soft tiny-btn" data-action="ask-diary-regenerate" aria-controls="diary-regenerate-confirm" aria-expanded="false" ${data.manualDiary?.available&&!diaryActionPending?'':'disabled aria-describedby="diary-regenerate-reason"'}>${I('refresh')} ${diaryActionLabel}</button></div>
       ${!data.manualDiary?.available||diaryActionPending?`<p id="diary-regenerate-reason" class="caption">${esc(diaryActionReason)}</p>`:''}
       <div id="diary-regenerate-confirm" hidden>
         <div class="glass-info">
@@ -2903,13 +2938,13 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
       ${!data.diary?`<div class="glass-info" role="status">${esc(diaryNoEntry)}</div>`:`<article class="diary-sheet">
         <header class="diary-sheet-head">
           <div class="diary-meta-pills">
-            <span class="diary-date-pill">${I('calendar')}<span>${esc(curDiaryDate)}${isLatest?' · 最新一篇':' · 过往日记'}</span></span>
+            <span class="diary-date-pill">${I('calendar')}<span>${esc(curDiaryDate)}${isLatest?' · 最近保存':' · 过往日记'}</span></span>
             ${showDiaryWeather?`<span class="diary-meta-tag">天气：${esc(showDiaryWeather)}</span>`:''}
             ${showDiaryMood?`<span class="diary-meta-tag">心情：${esc(showDiaryMood)}</span>`:''}
           </div>
           <span class="diary-focus-badge ${diary.intimacy_stage==='deep_love'?'is-deeplove':''}" title="${esc(data.intimacy?.desc||'')}">${esc(diary.intimacy_label||data.intimacy?.label||'独立生活 · 自有天地')}</span>
         </header>
-        ${legacyDiary?'<p class="caption">旧版存档 · 以下是当时保存的原文</p>':''}
+        ${legacyTemplate?'<p class="caption">旧版模板 · 当时存下的原文，不是本次生成</p>':legacyDiary?'<p class="caption">旧版存档 · 以下是当时保存的原文</p>':''}
         <div class="diary-prose">${formatNovelParagraphs(diary.content||'')}</div>
         <footer class="diary-sheet-foot">
           <div class="diary-foot-top">
@@ -2923,6 +2958,23 @@ async function openDiaryModal(selectedDate='',forceRefresh=false){
     const mEl=document.querySelector('#modal-root .modal');
     if(mEl)mEl.classList.add('modal-wide');
   }catch(e){if(ownsPairModalRequest(scope))toast('读取角色日记失败：'+e.message)}
+}
+async function openLegacyDiaryModal(date=''){
+  const c=state.threads.find(t=>t.character.id===state.threadId)?.character,pid=state.activeId;
+  if(!c||!pid)return;
+  const scope=beginPairModalRequest(pid,c.id);
+  try{
+    const data=await api('/diary',{profileId:pid,characterId:c.id,date,previewLegacyDiary:true});
+    if(!ownsPairModalRequest(scope))return;
+    modal(`<h2>${esc(displayName(c))} · 迁移前的日记副本</h2>
+      <p class="caption">只读，打开不会生成新日记，也不会覆盖当前存档。</p>
+      ${data.dates.length?`<label class="caption" for="legacy-diary-date">副本日期（${data.dates.length} 篇）</label>
+        <select id="legacy-diary-date" class="form-input">
+          ${data.dates.map(d=>`<option value="${esc(d)}" ${d===data.date?'selected':''}>${esc(d)}</option>`).join('')}
+        </select><article class="diary-sheet"><div class="diary-prose">${formatNovelParagraphs(data.content)}</div></article>`
+        :'<div class="glass-info" role="status">这份副本里没有这个身份和角色的日记。</div>'}`,
+      '<button type="button" class="btn primary" data-action="open-diary">回当前日记本</button>');
+  }catch(e){if(ownsPairModalRequest(scope))toast('没有读到迁移前的日记副本：'+e.message);}
 }
 function toggleDiaryRegenerateConfirm(open){
   const confirm=$('diary-regenerate-confirm');
@@ -3683,6 +3735,8 @@ async function changeMode(){
     const rec=result?.meetingRecord;
     if(rec&&live&&rec.summary_source==='fallback'&&isCurrentPair(profileId,id)){
       showMeetingFinalizeFailure(rec.id,result.summaryError?.message||'AI 未返回有效小结');
+    }else if(monitorErrorContext(result?.surveillance?.apiError,profileId,id)&&state.tab==='messages'&&isCurrentPair(profileId,id)){
+      showApiErrorModal(result.surveillance.apiError,null,monitorErrorContext(result.surveillance.apiError,profileId,id));
     }else if(rec&&rec.summary_source==='ai')toast('见面小结已生成，原文与起止时间已保存');
     else if(rec)toast('已保存见面记录，本次未生成 AI 小结');
     else toast('已结束见面（没有需要归档的现场原文）');
@@ -4327,7 +4381,8 @@ function closeModal(){
 }
 function showApiErrorModal(apiError,taskState=null,retryContext=null){
   if(retryContext?.profileId&&retryContext?.characterId&&!isCurrentPair(retryContext.profileId,retryContext.characterId))return;
-  const ts=taskState||state.taskState||state.queue?.taskState||null;
+  const isMonitorError=retryContext?.type==='surveillance';
+  const ts=isMonitorError?null:taskState||state.taskState||state.queue?.taskState||null;
   const err=apiError||ts?.last_error||{
     error_code:'API_ERROR',
     http_status:0,
@@ -4380,7 +4435,7 @@ function showApiErrorModal(apiError,taskState=null,retryContext=null){
     </div>
     <div class="api-error-safe-banner" data-testid="api-error-saved-notice">
       ${I('shield','inline-doodle-ic')}
-      <span><b>你的消息已安全保存，未丢失。</b>异常响应已被拦截，不会写入角色气泡、聊天上下文或角色记忆档案。</span>
+      <span>${isMonitorError?'<b>已有行踪记录未改动。</b>重试只会重新请求这次失败的日程，不会重新发送消息。':'<b>你的消息已安全保存，未丢失。</b>异常响应已被拦截，不会写入角色气泡、聊天上下文或角色记忆档案。'}</span>
     </div>
     ${retryAfterSec>0?`<div class="api-error-hint-box is-rate-limit" data-testid="api-error-retry-after">
       ${I('clock','inline-doodle-ic')}
@@ -4400,11 +4455,14 @@ function showApiErrorModal(apiError,taskState=null,retryContext=null){
       ${needsTerminal?`<button type="button" class="btn soft tiny-btn" data-action="api-error-go-terminal" data-testid="api-error-terminal-btn">${I('terminal')} 前往终端检查 API 配置</button>`:''}
     </div>
   </div>`;
-  const buttons=`<button type="button" class="btn soft" data-action="api-error-pause" data-testid="api-error-pause-btn">暂停调用</button>${requiresUpstreamAuthFix?'':`<button type="button" class="btn primary" data-action="api-error-retry" data-testid="api-error-retry-btn" ${state.retryInflight?'disabled':''}>${I('refresh')} ${state.retryInflight?'正在重试…':'重试'}</button>`}`;
+  const dismissLabel=isMonitorError?'关闭':'暂停调用';
+  const retryLabel=isMonitorError?'一键重试':'重试';
+  const buttons=`<button type="button" class="btn soft" data-action="api-error-pause" data-testid="api-error-pause-btn">${dismissLabel}</button>${requiresUpstreamAuthFix?'':`<button type="button" class="btn primary" data-action="api-error-retry" data-testid="api-error-retry-btn" ${state.retryInflight?'disabled':''}>${I('refresh')} ${state.retryInflight?'正在重试…':retryLabel}</button>`}`;
   modal(html,buttons);
 }
 async function pauseFailedApiTask(toastMsg='已暂停当前对话的模型调用；点击聊天页「点击恢复」可随时继续'){
   const ctx=state.activeErrorContext;
+  if(ctx?.retryContext?.type==='surveillance'){closeModal();return;}
   const pid=ctx?.retryContext?.profileId||state.activeId;
   const cid=ctx?.retryContext?.characterId||state.threadId;
   const mode=ctx?.retryContext?.mode||state.chatMode||'chat';
@@ -4463,9 +4521,12 @@ async function retryFailedApiTask(){
       return;
     }
     if(rCtx.type==='surveillance'){
+      if(!isCurrentPair(pid,cid)||state.tab!=='messages'||(rCtx.failureKey&&rCtx.date!==localDateStr())){
+        closeModal();toast('当前角色或日期已变更，没有重试旧日程。');return;
+      }
       state.activeErrorContext=null;
       closeModal();
-      await openSurveillanceModal(true,rCtx.date||'');
+      await openSurveillanceModal(!rCtx.failureKey,rCtx.date||'',false,false,rCtx.failureKey||'');
       return;
     }
     if(rCtx.type==='diary'){
@@ -4506,6 +4567,10 @@ async function retryFailedApiTask(){
     if(state.tab==='messages')renderMessages();
   }finally{
     state.retryInflight=false;
+    if(state.activeErrorContext?.retryContext?.type==='surveillance'){
+      const nextBtn=document.querySelector('#modal-root [data-action="api-error-retry"]');
+      if(nextBtn){nextBtn.disabled=false;nextBtn.innerHTML=I('refresh')+' 一键重试';}
+    }
     if(state.tab==='messages')renderMessages();
   }
 }
@@ -4678,6 +4743,15 @@ if(a==='dismiss-bg-error'){
   }
   return;
 }
+if(a==='retry-bg-surveillance'){
+  const retry=monitorErrorContext(state.bgErrors?.surveillance,state.activeId,state.threadId);
+  if(!retry||retry.failureKey!==el.dataset.failureKey||retry.date!==el.dataset.date||manualSurveillanceBusy||state.retryInflight)return;
+  manualSurveillanceBusy=true;
+  try{
+    if(state.tab==='messages')renderMessages();
+    return await openSurveillanceModal(false,retry.date,false,false,retry.failureKey);
+  }finally{manualSurveillanceBusy=false;if(state.tab==='messages')renderMessages();}
+}
 if(a==='open-match'){const id=el.dataset.id;closeModal();state.threadId=id;return navigate('messages')}
 if(a==='retry-backlog')return recoverOnOpen(0,true);
 if(a==='select-thread')return loadThread(el.dataset.id);
@@ -4747,6 +4821,7 @@ if(a==='retry-surveillance-life'){
 }
 if(a==='select-surv-date')return openSurveillanceModal(false,el.dataset.date||'');
 if(a==='open-diary')return openDiaryModal('',false);
+if(a==='open-legacy-diary')return openLegacyDiaryModal();
 if(a==='refresh-diary'&&!globalThis.ParallelOffline)return openDiaryModal(el.dataset.date||'',true);
 if(a==='ask-diary-regenerate')return toggleDiaryRegenerateConfirm(true);
 if(a==='cancel-diary-regenerate')return toggleDiaryRegenerateConfirm(false);
@@ -4904,6 +4979,8 @@ addEventListener('change',async e=>{
   }
   if(e.target.id==='surv-date-input'&&e.target.value)openSurveillanceModal(false,e.target.value);
   if(e.target.id==='diary-date-input'&&e.target.value)openDiaryModal(e.target.value,false);
+  if(e.target.id==='diary-history-select'&&e.target.value)openDiaryModal(e.target.value,false);
+  if(e.target.id==='legacy-diary-date'&&e.target.value)openLegacyDiaryModal(e.target.value);
 });
 addEventListener('keydown',e=>{state.lastUserActiveAt=Date.now();if(e.target.id==='char-hub-nick-input'&&e.key==='Enter'){e.preventDefault();saveCharacterNickname(e.target.value);return}if(e.target.id==='pf-source-input'&&e.key==='Enter'){e.preventDefault();addSourceTag();return}if(e.target.id==='memory-search-input'&&e.key==='Enter'){e.preventDefault();openMemoriesModal(e.target.value.trim());return}if(e.target.id==='memory-add-input'&&e.key==='Enter'){e.preventDefault();document.querySelector('[data-action="add-memory"]')?.click();return}if(e.key==='Escape')closeModal();if(state.tab==='discover'&&e.target.tagName!=='INPUT'&&e.target.tagName!=='TEXTAREA'&&!$('modal-overlay')){if(e.key==='ArrowLeft')doSwipe('left');if(e.key==='ArrowRight')doSwipe('right')}});
 // Fit the visible viewport while the iOS keyboard is open without disabling pinch zoom.

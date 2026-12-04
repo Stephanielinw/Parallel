@@ -38,14 +38,17 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   const calls=[],storage=new Map(),win={};let attempted=0;
   const fetchMock=async(url,opts)=>{
     const data=JSON.parse(opts.body),system=data.messages.find(x=>x.role==='system')?.content||'';
-    if(!system.includes('你是角色个人日程规划器')&&!system.includes('尚未发生的日程'))throw Error('Unexpected model call: '+system.slice(0,120));
+    if(!system.includes('你是角色个人日程规划器')&&!system.includes('尚未发生的日程')&&!system.includes('完整一日生活足迹监控表'))throw Error('Unexpected model call: '+system.slice(0,120));
     calls.push(data);attempted++;
     if(beforeReply)await beforeReply();
     let content=JSON.stringify({elapsed:[{start:'10:10',end:'11:00',location:'营地',status:'整理',activity:'整理物资',scene:'Carlos安静整理自己的物资。'},{start:'10:20',end:'10:40',location:'街角',status:'约会',activity:'与 Lin 一起喝咖啡',scene:'两人聊天。'}],slots:[
       {start:'13:05',end:'18:00',location:'U.B.C.S.训练区',status:'返回工作',activity:'结束休息准备训练',scene:'Carlos回到自己的工作与队友之间。'},
       {start:'18:00',end:'23:59',execute:true,location:'营地休息区',status:'休息整理',activity:'与同伴吃饭整理装备',scene:'他处理完今天的工作，回住处休整。'}
     ]});
-    if(failOnce&&attempted===1)content='{"slots":['; // HTTP 200 but invalid JSON
+    if(system.includes('完整一日生活足迹监控表')){
+      content=JSON.stringify({slots:Array.from({length:8},(_,i)=>({start:String(i*3).padStart(2,'0')+':00',end:i===7?'23:59':String((i+1)*3).padStart(2,'0')+':00',location:'营地休息区',status:'日常',activity:'整理物资',scene:'Carlos整理自己日常所需的物资。'}))});
+    }
+    if(failOnce&&attempted===1)content=failOnce==='shape'?'{"slots":[]}':'{"slots":['; // HTTP 200 but invalid data
     return {ok:true,status:200,json:async()=>({choices:[{message:{role:'assistant',content},finish_reason:'stop'}]})};
   };
   vm.runInNewContext(source,{
@@ -112,16 +115,61 @@ function makeEngine(failOnce=false,beforeReply,modifyPack){
   assert.equal(failed.current.location,'地点未确认');
   assert.equal(failed.current.last_confirmed_location,'宿舍外廊露台');
   assert(failed.bgError,'a failed replan has a visible diagnostic');
+  assert.equal(failed.apiError.error_code,'INVALID_STRUCTURED_JSON');
+  assert.equal(failed.apiError.task_label,'见面后日程重排');
+  const failedKey=failed.bgError.retry_context.id;
+  assert.equal(failed.bgError.retry_context.operation,'after_meeting');
+  assert.equal(failed.apiError.retry_context.id,failedKey);
   await b.engine.request('/surveillance',pair);
   assert.equal(b.calls.length,1,'a failed replan waits for manual action');
   now+=3*60000;
   await b.engine.request('/surveillance',pair);
   assert.equal(b.calls.length,1,'even a later normal open must not retry');
-  const recovered=await b.engine.request('/surveillance',{...pair,continueLife:true});
+  const beforeRetry=JSON.parse(b.engine.exportData()).data;
+  const oneTap={...pair,date:'2026-11-22',retryFailureKey:failedKey};
+  const [recovered]=await Promise.all([b.engine.request('/surveillance',oneTap),b.engine.request('/surveillance',oneTap)]);
   assert.equal(b.calls.length,2,'a manual retry requests one new plan');
   assert.equal(recovered.current.is_planned,true);
   assert.equal(recovered.current.location,'U.B.C.S.训练区');
   assert(!recovered.bgError,'successful replan clears its background error');
+  assert.equal(recovered.current.start,'13:08','late continuation preserves the elapsed unknown interval');
+  assert(!recovered.unlockedSlots.some(s=>s.source==='life_simulation'),'manual retry does not fill elapsed time as if witnessed');
+  const afterRetry=JSON.parse(b.engine.exportData()).data;
+  assert.deepEqual(afterRetry.messages,beforeRetry.messages);
+  assert.deepEqual(afterRetry.meetings,beforeRetry.meetings);
+  assert.deepEqual(afterRetry.diaries,beforeRetry.diaries);
+  assert((await b.engine.request('/surveillance',oneTap)).retryBlocked,'same receipt is stale after success');
+  assert.equal(b.calls.length,2);
+
+  // Reproduce the original daily-task banner both with and without metadata.
+  for(const malformed of [true,'shape']){
+    now=Date.parse('2026-11-22T13:05:00-08:00');
+    const daily=makeEngine(malformed,null,data=>{delete data.surveillance[key];});
+    await daily.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
+    const failedDaily=await daily.engine.request('/surveillance',pair);
+    assert.equal(failedDaily.apiError.task_label,'每日监控行踪生成');
+    assert.equal(failedDaily.apiError.error_code,malformed==='shape'?'INVALID_SURVEILLANCE_PLAN':'INVALID_STRUCTURED_JSON');
+    assert.equal(failedDaily.bgError.retry_context.operation,'daily');
+    const before=JSON.parse(daily.engine.exportData());
+    const receipt=failedDaily.bgError;
+    let failureKey=receipt.retry_context.id;
+    if(malformed===true){
+      delete before.data.bgErrors[key].surveillance.retry_context;
+      failureKey=receipt.updated_at;
+      daily.engine.importData(JSON.stringify(before));
+      await daily.engine.request('/settings',{base_url:'https://mock.example/v1',api_key:'fake',model:'mock',auto_translate:false});
+    }
+    await daily.engine.request('/surveillance',{...pair,readOnly:true});
+    assert.equal(daily.calls.length,1,'reading the banner does not generate');
+    const saved=await daily.engine.request('/surveillance',{...pair,date:'2026-11-22',retryFailureKey:failureKey});
+    assert.equal(saved.engine,'live');assert.equal(saved.bgError,null);
+    assert.equal(daily.calls.length,2,'old and new Daily receipts each have a single replay');
+    const replayPrompt=JSON.stringify(daily.calls[1].messages);
+    assert.match(replayPrompt,/完整一日生活足迹监控表/);assert.match(replayPrompt,/elapsed 必须为空/);
+    assert.deepEqual(JSON.parse(daily.engine.exportData()).data.meetings,before.data.meetings);
+    assert((await daily.engine.request('/surveillance',{...pair,date:'2026-11-21',retryFailureKey:failureKey})).retryBlocked);
+    assert.equal(daily.calls.length,2,'old dates never replay');
+  }
   now=Date.parse('2026-11-22T13:05:00-08:00');
   const stuck=makeEngine(true,null,data=>{
     const rec=data.surveillance[key].byDate['2026-11-22'];

@@ -579,3 +579,70 @@ test('Border collie stickers retain their opaque chin in both palettes',async({p
     }
   }
 });
+
+test('Diary: saved dates and an old rewrite stay accessible during a meeting',async({page})=>{
+  await page.clock.setFixedTime(new Date('2026-12-04T00:32:00Z'));
+  const requests:string[]=[];
+  await page.route('https://diary-ui.test/**',async route=>{
+    const headers={'access-control-allow-origin':'*','access-control-allow-headers':'authorization,content-type','access-control-allow-methods':'POST,OPTIONS'};
+    if(route.request().method()==='OPTIONS'){await route.fulfill({status:204,headers});return;}
+    const body=route.request().postDataJSON();
+    requests.push(String(body.messages?.[0]?.content||''));
+    await route.fulfill({status:200,headers,json:{choices:[{message:{content:JSON.stringify({content:'白天在窗边那一小会儿，我其实不想起身。'})},finish_reason:'stop'}]}});
+  });
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  await page.evaluate(async()=>{
+    const engine=window.ParallelOffline!,pack=JSON.parse(engine.exportData());
+    const pid='diary-ui',cid='re-game:carlos:re3',pair=pid+'|'+cid;
+    pack.data.profiles=[{id:pid,name:'Diary UI',age:25,gender:'female',interested_in:['all'],min_age:18,max_age:65,sources:[],created_at:'2026-11-20T01:00:00Z'}];
+    pack.data.relations[pair]={profile_id:pid,character_id:cid,status:'matched',mode:'meeting',active_meeting_id:'diary-ui-meeting',diary_mode:'off',updated_at:'2026-12-03T17:30:00Z'};
+    pack.data.messages=[
+      {id:'diary-ui-old',profile_id:pid,character_id:cid,mode:'chat',sender:'user',engine:'human',text:'今天我在窗边多陪了你一会。',created_at:'2026-11-24T16:00:00Z'},
+      {id:'diary-ui-new',profile_id:pid,character_id:cid,mode:'meeting',meeting_id:'diary-ui-meeting',sender:'user',engine:'human',text:'这场见面还在继续。',created_at:'2026-12-03T18:00:00Z'}
+    ];
+    pack.data.meetings=[{id:'diary-ui-meeting',profile_id:pid,character_id:cid,started_at:'2026-12-03T17:30:00Z',ended_at:'',finished_at:'',location:'家里',entries:[{id:'diary-ui-new',sender:'user',text:'这场见面还在继续。',created_at:'2026-12-03T18:00:00Z'}]}];
+    pack.data.diaries={[pair]:{byDate:{
+      '2026-11-20':{id:'migration-only',date:'2026-11-20',engine:'live',content:'只有迁移前副本还存着的那篇。'},
+      '2026-11-22':{id:'kept',date:'2026-11-22',engine:'live',title:'旧标题',content:'这篇较早的原文还在。'},
+      '2026-11-24':{id:'template',date:'2026-11-24',engine:'fallback',content:'今天没有完整、可核对的现场行踪记录。'}
+    }}};
+    await engine.importData(JSON.stringify(pack));
+    await (engine as typeof engine & {upgradeStorage():Promise<unknown>}).upgradeStorage();
+    // Simulate the exact prior version: an entry survives only in the immutable copy.
+    delete pack.data.diaries[pair].byDate['2026-11-20'];
+    await engine.importData(JSON.stringify(pack));
+    localStorage.setItem('parallel-active-profile',pid);
+    await engine.request('/settings',{base_url:'https://diary-ui.test/v1',api_key:'test-only',model:'mock',auto_translate:false});
+  });
+  await page.reload();
+  await page.locator('#mobile-nav [data-tab="messages"]').click();
+  await page.locator('.thread-card').first().click();
+  await page.locator('[data-action="open-char-hub"]').first().click();
+  await page.locator('[data-action="open-diary"]').click();
+  await expect(page.locator('#modal-root')).toContainText('已存日记（2 篇）');
+  const dates=page.locator('#diary-history-select');
+  await expect(dates).toHaveValue('2026-12-03');
+  await dates.selectOption('2026-11-22');
+  await expect(page.locator('.diary-prose')).toContainText('这篇较早的原文还在');
+  await expect(page.locator('#modal-root')).not.toContainText('旧标题');
+  await page.locator('[data-action="open-legacy-diary"]').click();
+  await page.locator('#legacy-diary-date').selectOption('2026-11-20');
+  await expect(page.locator('.diary-prose')).toContainText('只有迁移前副本还存着的那篇');
+  await page.getByRole('button',{name:'回当前日记本'}).click();
+  await expect(page.locator('#modal-root')).toContainText('已存日记（2 篇）');
+  await dates.selectOption('2026-11-24');
+  await expect(page.locator('#modal-root')).toContainText('旧版模板');
+  expect(requests).toHaveLength(0);
+  await expect(page.locator('[data-action="ask-diary-regenerate"]')).toBeEnabled();
+  await page.locator('[data-action="ask-diary-regenerate"]').click();
+  await page.locator('[data-action="confirm-diary-regenerate"]').click();
+  await expect(page.locator('.diary-prose')).toContainText('我其实不想起身');
+  expect(requests.filter(x=>x.includes('第一人称私密日记'))).toHaveLength(1);
+  const retained=await page.evaluate(()=>{
+    const {data}=JSON.parse(window.ParallelOffline!.exportData());
+    const pair='diary-ui|re-game:carlos:re3';
+    return {scene:data.relations[pair].active_meeting_id,older:data.diaries[pair].byDate['2026-11-22'].content};
+  });
+  expect(retained).toEqual({scene:'diary-ui-meeting',older:'这篇较早的原文还在。'});
+});

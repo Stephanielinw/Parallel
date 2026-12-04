@@ -668,7 +668,10 @@
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
-        if(data.continueLife===true){
+        let retryBlocked='';
+        if(typeof data.retryFailureKey==='string'&&data.retryFailureKey){
+          retryBlocked=await retrySurveillanceFailure(p,c,reqDate,data.retryFailureKey);
+        }else if(data.continueLife===true){
           await continueTodayLife(p,c,reqDate||localDateStr());
         }else if(data.retryLife===true){
           const date=reqDate||localDateStr();
@@ -676,7 +679,7 @@
           if(recovery?.available)await ensureLiveSurveillance(p,c,true,date);
         }else if(data.readOnly!==true)await ensureLiveSurveillance(p,c,Boolean(data.refresh),reqDate);
         save();
-        return buildSurveillancePayload(p,c,reqDate);
+        return {...buildSurveillancePayload(p,c,reqDate),retryBlocked};
       }
       case '/diary-tick':{
         if(data.allow!==true||pub().mode!=='live')return {generated:false};
@@ -687,10 +690,13 @@
           if(!archiveStoredCurrent()||archiveChatBusy())return {generated:false};
           for(const p of [current,...db.profiles.filter(x=>x.id!==current.id)]){
             for(const r of Object.values(db.relations)){
-              if(r.profile_id!==p.id||r.status!=='matched'||r.mode!=='chat'||currentVoiceCall(p.id,r.character_id))continue;
+              // Closed-day diaries do not depend on whether a newer scene or
+              // call is still open. The lease and busy checks protect live turns.
+              if(r.profile_id!==p.id||r.status!=='matched')continue;
               const c=byId.get(r.character_id);if(!c)continue;
               if(r.diary_mode!=='daily'&&r.diary_mode!=='off'){r.diary_mode='daily';r.diary_mode_since=today;save();await mainFlush();}
-              const q=queueInfo(p.id,c.id);if(q.count||q.status==='inflight'||q.paused)continue;
+              const q=queueInfo(p.id,c.id);
+              if(q.status==='inflight'||(r.mode==='chat'&&!currentVoiceCall(p.id,c.id)&&q.count&&!q.paused))continue;
               for(let age=1;age<=7;age++){
                 const day=offsetDateStr(today,-age),store=db.diaries?.[pairKey(p.id,c.id)];
                 if(store?.byDate?.[day]||store?.attempts?.[day]||!diaryDateEligible(p,c,day))continue;
@@ -714,6 +720,15 @@
         const p=getP(params.get('profileId')||data.profileId),c=getC(params.get('characterId')||data.characterId);
         const reqDate=String(params.get('date')||data.date||'').trim();
         requireMatch(p.id,c.id);
+        if(data.previewLegacyDiary===true){
+          // Local, read-only: only return this exact identity/character's
+          // diaries from the immutable pre-migration snapshot.
+          const snapshot=JSON.parse(await mainLegacyBackup());
+          const byDate=snapshot.data.diaries?.[pairKey(p.id,c.id)]?.byDate||{};
+          const dates=Object.keys(byDate).filter(d=>validDiaryDate(d)&&typeof byDate[d]?.content==='string').sort().reverse();
+          const date=dates.includes(reqDate)?reqDate:dates[0]||'';
+          return {dates,date,content:byDate[date]?.content||''};
+        }
         if(data.regenerate===true)return regenerateDiary(p,c,reqDate);
         return buildDiaryPayload(p,c,reqDate);
       }
