@@ -1215,13 +1215,24 @@ body:has(#modal-overlay,.voice-call-screen) .world-anomaly-entry{visibility:hidd
 .world-anomaly-entry svg{width:24px;height:24px}
 .world-anomaly-entry.active{background:var(--blush);color:var(--ink);border-color:var(--pink)}
 .world-anomaly-entry[data-count]:not([data-count=""])::after{content:attr(data-count);position:absolute;right:-5px;top:-5px;min-width:15px;height:15px;border-radius:50%;background:var(--pink);color:var(--cream);font-size:10px;font-weight:800;display:grid;place-items:center}
-.world-toolkit-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}
-.world-toolkit-tabs .btn{flex:1 0 auto}
+.world-toolkit-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:0 42px 14px 0}
+.world-toolkit-tabs .btn{min-width:0;padding-inline:3px;white-space:nowrap}
+.impression-list-row{width:100%;text-align:left;color:var(--ink);cursor:pointer}
+.impression-list-row b{flex:1;min-width:0;overflow-wrap:anywhere}
+.impression-list-row small,.impression-list-row>span{color:var(--muted);flex:none}
+.impression-back{margin:0 42px 14px 0}
+.impression-dropdown{margin:14px 0;border:1px solid var(--line);background:var(--bg);border-radius:14px}
+.impression-dropdown summary{padding:10px 12px;color:var(--ink);cursor:pointer}
+.impression-dropdown .world-recipient-field{border:0;margin:0;padding-top:0}
+.impression-status:empty{display:none}
+@media(max-width:375px){.world-toolkit-tabs .btn{font-size:11px}}
 .world-recipient-field{display:grid;gap:7px;min-width:0;border:1px solid var(--line);border-radius:12px;padding:8px 12px;margin:12px 0}
 .world-recipient-field legend{font-size:13px;color:var(--ink)}
 .world-recipient{display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--ink)}
 .world-recipient input{margin:0;flex:none;accent-color:var(--accent)}
 .world-recipient small{font-size:11px;color:var(--muted)}
+.world-recipient.is-delivered{color:var(--muted);opacity:.72;cursor:default}
+.impression-receipt{margin-inline-start:auto;white-space:nowrap}
 .world-story-prose{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);line-height:1.8;border-top:1px solid var(--line);padding-block:14px}
 .world-rule-list{display:grid;gap:8px;margin:16px 0}
 .world-rule{display:flex;gap:12px;align-items:center;border:1px solid var(--line);border-radius:14px;background:var(--bg);padding:12px}

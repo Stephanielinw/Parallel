@@ -101,8 +101,11 @@
   function impressionList(p){
     const s=impressionState(p);
     return {revision:Number(s.revision)||0,characters:toolkitCharacters(p),
-      templates:s.templates.map(v=>({id:v.id,name:v.name,text:v.text,locked:s.deliveries.some(d=>d.template_id===v.id),
-        recipients:s.deliveries.filter(d=>d.template_id===v.id).map(d=>d.character_id)}))};
+      templates:s.templates.map(v=>{
+        const items=s.deliveries.filter(d=>d.template_id===v.id);
+        return {id:v.id,name:v.name,text:v.text,recipients:items.map(d=>d.character_id),
+          receiptStates:items.map(d=>({characterId:d.character_id,received:!!d.consumed_at}))};
+      })};
   }
   async function impressionMutate(p,data){
     if(!archiveStoredCurrent())bodyErr('存档已在另一页面更新，请刷新后再试');
@@ -117,11 +120,13 @@
         if(next.templates.length>=30)bodyErr('最多保存 30 条记忆注入');
         next.templates.push({id:'impression-'+uid(),name,text});
       }else{
-        if(!item||cur.deliveries.some(d=>d.template_id===item.id))bodyErr('已注入的记忆不能修改');
+        if(!item)bodyErr('这条记忆已不在列表中');
+        // Only change the reusable template; every delivery keeps its original snapshot and id.
         Object.assign(item,{name,text});
       }
     }else if(data.action==='delete'){
-      if(!item||cur.deliveries.some(d=>d.template_id===item.id))bodyErr('已注入的记忆不能删除');
+      if(!item)bodyErr('这条记忆已不在列表中');
+      // Deleting the template prevents future use, never retracts a delivery.
       next.templates=next.templates.filter(t=>t!==item);
     }else if(data.action==='inject'){
       const picked=Array.isArray(data.characterIds)?[...new Set(data.characterIds)]:[];

@@ -40,8 +40,13 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  await change('inject',{id:template,characterIds:[cid,cid]});
  await change('inject',{id:template,characterIds:[cid]});
  assert.equal(memory().deliveries.length,1,'same template and recipient is idempotent');
- await assert.rejects(change('edit',{id:template,name:'改写',text:'不能'}),/已注入/);
- await assert.rejects(change('delete',{id:template}),/已注入/);
+ const pendingState=(await list()).templates[0];
+ assert.equal(pendingState.receiptStates[0].received,false);
+ const nextEdition='新版：没发生的蓝色木桥画面。';
+ await change('edit',{id:template,name:'钟楼新版',text:nextEdition});
+ assert.equal(memory().deliveries[0].text,unique+'：从未发生的屋顶对话。','editing a reusable note must never rewrite existing deliveries');
+ await change('inject',{id:template,characterIds:[cid]});
+ assert.equal(memory().deliveries.length,1,'editing does not make a former recipient re-eligible');
  assert.equal((await list('other')).templates.length,0);
  assert.equal(calls.length,1,'explicit injection makes no API call');
  await say(otherCid,'hey');responses.push(chat(last));await flush(otherCid);
@@ -51,7 +56,7 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  responses.push({not:'a bubble',__impression_reactions:{[d.id]:'被拒绝的候选反应'}});
  let result=await flush(cid);
  assert(!result.replies.length);assert(!memory().deliveries[0].consumed_at,'invalid model output does not consume an impression');
- responses.push(chat('还好，刚喝了点水。',{__impression_reactions:{[d.id]:reaction,unknown:'必须丢弃'}}));
+ responses.push({__impression_reactions:{[d.id]:reaction,unknown:'必须丢弃'},...chat('还好，刚喝了点水。')});
  result=await e.request('/chat-flush',{...payload,force:true,retry:true});
  if(!result.replies?.length){
    throw Error('retry did not settle: '+JSON.stringify(result));
@@ -61,6 +66,7 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  assert.match(JSON.stringify(calls.at(-1).messages),new RegExp(unique));
  assert.doesNotMatch(JSON.stringify(calls.at(-1).messages),/独立附带任务 · 广场/,'do not give an unrelated public actor the same completion');
  assert.equal(memory().deliveries[0].reaction,reaction);
+ assert.equal((await list()).templates[0].receiptStates[0].received,true,'accepted normal reply marks the impression as received');
  assert(!JSON.stringify(main().messages).includes(reaction));
  assert(!JSON.stringify(main().episodicMemories).includes(reaction));
  await say(cid,'午饭选米饭还是意面？');responses.push(chat('米饭吧。'));await flush(cid);
@@ -71,6 +77,12 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  await change('inject',{id:template,characterIds:[otherCid]});
  assert.equal(memory().deliveries.length,2);
  assert(!memory().deliveries[1].consumed_at);
+ assert.equal(memory().deliveries[1].text,nextEdition,'only new recipients get the edited text');
+ const immutable=JSON.stringify(memory().deliveries);
+ await change('delete',{id:template});
+ assert.equal((await list()).templates.length,0);
+ assert.equal(JSON.stringify(memory().deliveries),immutable,'deleting list entry does not undo pending or received copies');
+ await assert.rejects(change('inject',{id:template,characterIds:[otherCid]}),/有效/);
  const w=await e.request('/world-anomaly',{profileId:pid,action:'create',name:'先开的全局规则',description:'现行规则不会自动写入平行世界。'});
  await e.request('/world-anomaly',{profileId:pid,action:'toggle',id:w.rules[0].id,active:true,expectedRevision:w.revision});
  const text='雨下了一夜。唱片在便利店里转起来。';
@@ -85,7 +97,12 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  assert(!JSON.stringify(after).includes(text));
  const backup=e.exportData();e=engine();e.importData(backup);
  assert.equal(memory().deliveries[0].reaction,reaction);
- assert.equal((await list()).templates[0].recipients.length,2);
+ assert.equal((await list()).templates.length,0);
+ assert.equal(JSON.stringify(memory().deliveries),immutable,'backup preserves delivered copies even without a template');
+ await e.request('/settings',{base_url:'https://example.com/v1',api_key:'fake-key',model:'mock',auto_translate:false});
+ await say(otherCid,'下班了吗？');responses.push(chat('下班了。'));await flush(otherCid);
+ assert.match(JSON.stringify(calls.at(-1).messages),new RegExp(nextEdition),'a pending delivery is still seen after deleting its list entry');
+ assert.doesNotMatch(JSON.stringify(calls.at(-1).messages),new RegExp(unique));
  assert(!JSON.stringify(main()).includes('必须丢弃'));
  console.log('World toolkit: no-call reusable drafts/deploy, pair and Profile isolation, failed reply stays pending, private reactions recalled by relevance, archive roundtrip, one-call standalone story with read-only scoped memory.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

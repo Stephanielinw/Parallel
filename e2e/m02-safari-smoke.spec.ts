@@ -677,9 +677,14 @@ test('World toolkit: save and inject without a request, then write an isolated s
   await page.locator('#impression-name').fill('钟楼');
   await page.locator('#impression-text').fill('一个未发生的钟楼梦境。');
   await page.getByRole('button',{name:'保存草稿'}).click();
-  await expect(page.locator('#impression-template')).not.toHaveValue('');
+  await expect(page.locator('[data-impression-open]')).toHaveText(/钟楼/);
+  await expect(page.locator('#impression-text')).toHaveValue('');
+  await page.locator('[data-impression-open]').click();
+  await expect(page.locator('#impression-text')).toHaveValue('一个未发生的钟楼梦境。');
+  await page.locator('#impression-summary').click();
   const picks=page.locator('[data-impression-recipient]');
   await expect(picks).toHaveCount(2);
+  await expect(page.locator('#impression-inject')).toBeDisabled();
   await page.locator('[data-impression-recipient][value="'+cid+'"]').check();
   await page.getByRole('button',{name:'注入',exact:true}).click();
   await expect(page.locator('#impression-status')).toContainText('不能撤回');
@@ -687,6 +692,17 @@ test('World toolkit: save and inject without a request, then write an isolated s
   await expect(page.locator('#impression-status')).toContainText('已注入');
   await expect(page.locator('[data-impression-recipient][value="'+cid+'"]')).toBeDisabled();
   await expect(page.locator('[data-impression-recipient][value="re-game:leon:re6"]')).toBeEnabled();
+  await expect(page.locator('.impression-receipt')).toHaveText('待下次回复');
+  await page.locator('#impression-text').fill('后来才写下的版本。');
+  await page.getByRole('button',{name:'保存修改'}).click();
+  await expect(page.locator('#impression-status')).toContainText('只用于以后的注入');
+  await expect(page.locator('[data-impression-recipient][value="'+cid+'"]')).toBeDisabled();
+  await page.getByRole('button',{name:'删除条目'}).click();
+  await expect(page.locator('#impression-status')).toContainText('不会消失');
+  await page.getByRole('button',{name:'删除条目'}).click();
+  await expect(page.locator('[data-impression-open]')).toHaveCount(0);
+  const overlap=await page.locator('.world-toolkit-tabs').evaluate(nav=>nav.getBoundingClientRect().right>document.querySelector('.modal-close')!.getBoundingClientRect().left);
+  expect(overlap).toBe(false);
   expect(requests).toHaveLength(0);
   const main=()=>page.evaluate(()=>{
     const d=JSON.parse(window.ParallelOffline!.exportData()).data;

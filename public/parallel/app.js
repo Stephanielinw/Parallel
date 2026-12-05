@@ -634,66 +634,86 @@ function renderWorldAnomalies(pid,data){
   $('modal-root').querySelectorAll('[data-world-id]').forEach(el=>el.onclick=()=>void mutate({action:'toggle',id:el.dataset.worldId,active:el.getAttribute('aria-checked')!=='true'}));
 }
 
-function renderMemoryImpressions(pid,data,selectedId=''){
+function renderMemoryImpressions(pid,data,selectedId='',notice='',previousPicks=[]){
   if(pid!==state.activeId)return;
   const current=data.templates.find(t=>t.id===selectedId)||null;
-  const locked=current?.locked===true;
-  const options=data.templates.map(t=>'<option value="'+esc(t.id)+'"'+(current===t?' selected':'')+'>'+esc(t.name)+'</option>').join('');
-  const picks=current?data.characters.map(c=>{
-    const done=current.recipients.includes(c.id);
-    return '<label class="world-recipient"><input type="checkbox" value="'+esc(c.id)+'" data-impression-recipient'+(done?' disabled':'')+'><span>'+esc(c.name)+' <small>'+esc(c.source)+'</small></span>'+(done?'<small>已注入</small>':'')+'</label>';
-  }).join(''):'';
-  modal(worldToolkitTabs('impression')+'<h2>记忆注入</h2><p class="caption">先保存，再选角色注入。已经注入的不能撤回，同一条还可以给其他角色。</p>'+
-    '<div class="field"><label for="impression-template">记忆</label><select id="impression-template"><option value="">新建记忆</option>'+options+'</select></div>'+
-    '<div class="field"><label for="impression-name">名称</label><input id="impression-name" maxlength="60" value="'+esc(current?.name||'')+'"'+(locked?' readonly':'')+'></div>'+
-    '<div class="field"><label for="impression-text">突然出现的念头或记忆</label><textarea id="impression-text" rows="4" maxlength="1600"'+(locked?' readonly':'')+'>'+esc(current?.text||'')+'</textarea></div>'+
-    (current?'<fieldset class="world-recipient-field"><legend>选择角色</legend>'+(picks||'<p class="caption">还没有匹配的角色。</p>')+'</fieldset>':'')+
-    '<p class="caption" id="impression-status" role="status"></p>',worldToolkitClose+
-    (current&&!locked?'<button type="button" class="btn ghost" id="impression-delete">删除草稿</button>':'')+
-    (!locked?'<button type="button" class="btn '+(current?'ghost':'primary')+'" id="impression-save">保存草稿</button>':'')+
-    (current?'<button type="button" class="btn primary" id="impression-inject"'+(!data.characters.some(c=>!current.recipients.includes(c.id))?' disabled':'')+'>注入</button>':''));
+  const fields=(v)=>'<div class="field"><label for="impression-name">名称</label><input id="impression-name" maxlength="60" value="'+esc(v?.name||'')+'" placeholder="例如：如果结婚"></div>'+
+    '<div class="field"><label for="impression-text">突然出现的念头或记忆</label><textarea id="impression-text" rows="4" maxlength="1600" placeholder="写下角色脑海里突然浮现的画面或念头">'+esc(v?.text||'')+'</textarea></div>';
+  const statusLine='<p class="caption impression-status" id="impression-status" role="status">'+esc(notice)+'</p>';
+  if(!current){
+    const list=data.templates.map(t=>'<button type="button" class="world-rule impression-list-row" data-impression-open="'+esc(t.id)+'"><b>'+esc(t.name)+'</b><small>'+ (t.recipients.length?'已注入 '+t.recipients.length+' 位':'草稿')+'</small><span aria-hidden="true">›</span></button>').join('');
+    modal(worldToolkitTabs('impression')+'<div class="kicker">MEMORY IMPRESSIONS</div><h2>记忆注入</h2><p class="caption">先保存一段记忆，再打开条目选角色。只会给你选中的人。</p>'+
+      (list?'<div class="world-rule-list" aria-label="已有记忆">'+list+'</div>':'')+
+      '<section class="'+(list?'world-create':'')+'"><h3>新建记忆</h3>'+fields(null)+'</section>'+statusLine,
+      worldToolkitClose+'<button type="button" class="btn primary" id="impression-save">保存草稿</button>');
+  }else{
+    const received=new Map((current.receiptStates||[]).map(row=>[row.characterId,row.received]));
+    const picked=new Set(previousPicks);
+    const picks=data.characters.map(c=>{
+      const done=current.recipients.includes(c.id);
+      return '<label class="world-recipient'+(done?' is-delivered':'')+'"><input type="checkbox" value="'+esc(c.id)+'" data-impression-recipient'+(done?' disabled':picked.has(c.id)?' checked':'')+'><span>'+esc(c.name)+' <small>'+esc(c.source)+'</small></span>'+(done?'<small class="impression-receipt">'+(received.get(c.id)?'已接收':'待下次回复')+'</small>':'')+'</label>';
+    }).join('');
+    modal('<button type="button" class="btn ghost impression-back" id="impression-back">‹ 返回记忆列表</button><div class="kicker">MEMORY IMPRESSIONS</div><h2>记忆详情</h2>'+
+      '<p class="caption">修改只影响以后注入的版本。已经给出去的不会改变。</p>'+fields(current)+
+      '<details class="impression-dropdown"'+(picked.size?' open':'')+'><summary id="impression-summary">选择注入角色</summary>'+
+      '<fieldset class="world-recipient-field"><legend class="sr-only">角色名单</legend>'+(picks||'<p class="caption">还没有匹配的角色。</p>')+'</fieldset></details>'+statusLine,
+      '<button type="button" class="btn ghost" id="impression-delete">删除条目</button><button type="button" class="btn ghost" id="impression-save">保存修改</button><button type="button" class="btn primary" id="impression-inject" disabled>注入</button>');
+  }
   bindWorldToolkitTabs(pid);
   const epoch=modalRequestSeq,isCurrent=()=>state.activeId===pid&&epoch===modalRequestSeq;
-  const status=$('impression-status');
+  const status=$('impression-status'),inject=$('impression-inject'),summary=$('impression-summary');
   let busy=false,confirmation='';
-  $('impression-template').onchange=e=>{if(!busy)renderMemoryImpressions(pid,data,e.target.value);};
+  const chosen=()=>[...$('modal-root').querySelectorAll('[data-impression-recipient]:checked:not([disabled])')].map(el=>el.value);
+  const refreshPick=()=>{if(!inject)return;const n=chosen().length;inject.disabled=busy||!n;summary.textContent=n?'选择注入角色（已选 '+n+' 位）':'选择注入角色';};
+  refreshPick();
+  const navigate=async(id)=>{
+    if(busy||!isCurrent())return;
+    busy=true;
+    try{const latest=await rawApi('/memory-impressions',{profileId:pid});if(isCurrent())renderMemoryImpressions(pid,latest,id);}
+    catch(e){if(isCurrent())status.textContent=e.message;}
+    finally{busy=false;}
+  };
+  $('modal-root').querySelectorAll('[data-impression-open]').forEach(el=>el.onclick=()=>void navigate(el.dataset.impressionOpen));
+  if($('impression-back'))$('impression-back').onclick=()=>void navigate('');
   $('modal-root').querySelectorAll('[data-impression-recipient],#impression-name,#impression-text').forEach(el=>el.addEventListener('input',()=>{
-    if(confirmation){confirmation='';status.textContent='';const b=$('impression-inject');if(b)b.textContent='注入';}
+    if(confirmation){confirmation='';status.textContent='';if(inject)inject.textContent='注入';}
+    refreshPick();
   }));
   const update=async(action,values={})=>{
     if(busy||!isCurrent())return;
-    busy=true;
-    const controls=[...$('modal-root').querySelectorAll('button:not([disabled]),select:not([disabled]),input:not([disabled]),textarea:not([disabled])')];
+    const selected=chosen();busy=true;
+    const root=$('modal-root'),controls=[...root.querySelectorAll('button:not([disabled]),input:not([disabled]),textarea:not([disabled])')];
     controls.forEach(el=>el.disabled=true);
     try{
-      const next=await rawApi('/memory-impression',{profileId:pid,expectedRevision:data.revision,action,id:current?.id,...values});
+      const next=await api('/memory-impression',{profileId:pid,expectedRevision:data.revision,action,id:current?.id,...values});
       if(!isCurrent())return;
-      renderMemoryImpressions(pid,next,action==='create'?next.templates.at(-1)?.id:action==='delete'?'':current?.id);
-      if(action==='inject')$('impression-status').textContent='已注入。角色会在下次正常回复时自己消化。';
+      const message={create:'草稿已保存。点上面的条目选角色注入。',edit:'已保存。修改只用于以后的注入。',delete:'条目已删除，之前的注入仍然保留。',inject:'已注入。角色会在下次正常回复时自己消化。'};
+      renderMemoryImpressions(pid,next,action==='create'||action==='delete'?'':current?.id,message[action],action==='edit'?selected:[]);
+      if(action==='inject')$('impression-summary')?.parentElement?.setAttribute('open','');
     }catch(e){if(isCurrent()){status.textContent=e.message;controls.forEach(el=>el.disabled=false);}}
-    finally{busy=false;}
+    finally{busy=false;if(isCurrent())refreshPick();}
   };
-  if($('impression-save'))$('impression-save').onclick=()=>{
+  $('impression-save').onclick=()=>{
     const name=$('impression-name').value.trim(),text=$('impression-text').value.trim();
     if(!name||!text){status.textContent='请填写名称和记忆内容。';return;}
     void update(current?'edit':'create',{name,text});
   };
   if($('impression-delete'))$('impression-delete').onclick=()=>{
-    if(confirmation!=='delete'){confirmation='delete';status.textContent='再次点「删除草稿」确认。';return;}
+    if(confirmation!=='delete'){confirmation='delete';if(inject)inject.textContent='注入';status.textContent='只从列表移除，已经注入的不会消失。再次点「删除条目」确认。';return;}
     void update('delete');
   };
-  if($('impression-inject'))$('impression-inject').onclick=()=>{
+  if(inject)inject.onclick=()=>{
     if(busy)return;
-    const characterIds=[...$('modal-root').querySelectorAll('[data-impression-recipient]:checked:not([disabled])')].map(el=>el.value);
-    if(!characterIds.length){status.textContent='请先选择角色。';return;}
+    const characterIds=chosen();
+    if(!characterIds.length)return;
     if($('impression-name').value.trim()!==current.name||$('impression-text').value.trim()!==current.text){
-      status.textContent='草稿有修改，请先保存，再选择注入。';return;
+      status.textContent='有未保存的修改，请先点「保存修改」。';return;
     }
     const key=JSON.stringify(characterIds);
     if(confirmation!==key){
       confirmation=key;
       status.textContent='将注入给 '+data.characters.filter(c=>characterIds.includes(c.id)).map(c=>c.name).join('、')+'。注入后不能撤回。';
-      $('impression-inject').textContent='确认注入';return;
+      inject.textContent='确认注入';return;
     }
     void update('inject',{characterIds});
   };
