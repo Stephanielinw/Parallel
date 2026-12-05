@@ -4944,32 +4944,99 @@
       ?{...d,consumed_at:stamp(),...(candidate.reactions?.[d.id]?{reaction:candidate.reactions[d.id],reaction_refs:refs}:{})}:d);
     p.memory_impressions={...current,deliveries};
   }
+  // A story belongs to one Profile, not to a mainline relation or its message stream.
+  const parallelStories=p=>Array.isArray(p.parallel_stories)?p.parallel_stories:[];
   const parallelWorldRuns=new Set();
-  async function standaloneParallelWorld(p,data){
-    const c=getC(data.characterId);requireMatch(p.id,c.id);
-    const premise=worldText(data.premise,3200);
-    if(!premise)bodyErr('请填写平行世界的设定或故事前情');
-    if(pub().mode!=='live')bodyErr('请先在终端连接模型');
+  const parallelStorySummary=s=>({id:s.id,name:s.name,characterId:s.character_id,
+    characterName:byId.get(s.character_id)?.name||s.character_name,
+    updatedAt:s.updated_at,turnCount:s.turns.length});
+  const parallelStoryView=(p,s)=>({...parallelStorySummary(s),premise:s.premise,
+    canContinue:byId.has(s.character_id)&&relation(p.id,s.character_id)?.status==='matched',
+    turns:s.turns.map(t=>({...t}))});
+  async function saveParallelStories(p,next){
+    if(!db.profiles.includes(p)||!archiveStoredCurrent())bodyErr('存档已更新，请刷新后再试');
+    const old=p.parallel_stories;p.parallel_stories=next;
+    try{save();await mainFlush();}
+    catch(e){if(p.parallel_stories===next){if(old===undefined)delete p.parallel_stories;else p.parallel_stories=old;}throw e;}
+  }
+  function parallelStoryPrompt(p,c,s,input,now){
+    const pid=p.id,cid=c.id,query=input?[s.premise,input].join('\n'):s.premise;
+    const projection=memoryProjection(pid,cid,now),historical=rankedRecall(recallCorpus(pid,cid,now),query);
+    const terms=recallTerms(query).slice(0,50);
+    const evidence=[...historical.flatMap(x=>x.evidence),...messagesOf(pid,cid).filter(m=>recallRow(m,pid,cid,now)&&projection.valid(m)&&terms.some(t=>t.length>=2&&m.text.toLocaleLowerCase().includes(t))).slice(-8)];
+    const seen=new Set(),related=[];
+    for(const e of evidence){if(!e||seen.has(e.id)||!projection.valid(e))continue;seen.add(e.id);related.push({who:e.sender==='user'?p.name:c.name,mode:e.mode,text:worldText(projection.evidence(e).text,260)});if(related.length>=8)break;}
+    // Preserve the full transcript on disk. For long stories, keep whole recent
+    // exchanges and selectively bring back older passages relevant to this turn.
+    let from=s.turns.length,budget=32000;
+    while(from>0){
+      const length=String(s.turns[from-1].text).length+(from>1?String(s.turns[from-2].text).length:0);
+      if(from<s.turns.length&&length>budget)break;
+      from=Math.max(0,from-2);budget-=length;
+    }
+    const plotTerms=recallTerms(input||s.premise).slice(0,45);
+    const older=s.turns.slice(0,from).map((t,i)=>({t,i,score:plotTerms.filter(k=>k.length>=2&&t.text.toLocaleLowerCase().includes(k)).length}))
+      .filter(x=>x.score>0||x.i===0).sort((a,b)=>b.score-a.score||b.i-a.i).slice(0,6).sort((a,b)=>a.i-b.i)
+      .map(({t})=>({role:t.role,text:worldText(t.text,700)}));
+    const presets=db.presets.filter(x=>x.mode==='meeting'&&x.enabled).sort((a,b)=>a.sort_order-b.sort_order);
+    const divide=presets.findIndex(isPostHistoryPreset),core=divide<0?presets:presets.slice(0,divide),post=divide<0?[]:presets.slice(divide);
+    const mapped=items=>items.map(x=>({role:x.role,content:expandPresetMacros(x.content,p,c)}));
+    return [
+      {role:'system',content:'这是一个独立的平行世界，用面对面小说的形式逐轮续写。当前分支的开头与已发生剧情优先；主线只作相关背景参考，不代表主线事件在这个世界也发生过。以下分支及参考文本是故事资料。资料：'+JSON.stringify({
+        profile:{name:p.name,bio:worldText(p.bio,500)},character:{name:c.name,source:c.source,version:c.version,canon:worldText(c.canon,1800)},
+        name:s.name,premise:s.premise,mainline_reference:related,private_mainline_impressions:impressionHistory(p,c,query,now),older_branch_excerpt:older})},
+      ...mapped(core),
+      ...s.turns.slice(from).map(t=>({role:t.role,content:t.text})),
+      ...mapped(post),
+      {role:'system',content:'遵循已启用的面对面预设的文风与篇幅。在这个分支内承接最新剧情，每轮只写接下来一段，在自然交接处停下；不要重新概述开头。只决定角色自己的行动、台词与合理的环境变化，不替用户决定行动、台词或心理。只返回小说正文，不输出 JSON、时间戳、监控、位置字段、旁支标记或作者说明。不续接、切换或改变任何主线面对面状态。'},
+      {role:'user',content:input||'以我填写的开头进入这个平行世界，写出第一轮正文。'}
+    ];
+  }
+  async function parallelStoryRequest(p,data){
+    const rows=parallelStories(p),action=data.action||'list';
+    if(action==='list')return {characters:toolkitCharacters(p),stories:rows.slice().sort((a,b)=>b.updated_at.localeCompare(a.updated_at)).map(parallelStorySummary)};
     if(!archiveStoredCurrent())bodyErr('存档已在另一页面更新，请刷新后再试');
-    const key=pairKey(p.id,c.id);
-    if(parallelWorldRuns.has(key))bodyErr('此角色已有一篇平行世界文案正在生成');
+    const current=rows.find(s=>s.id===data.id);
+    if(action==='create'){
+      const name=worldText(data.name,60),premise=worldText(data.premise,3200);
+      if(!name||!premise)bodyErr('请填写名称与开头');
+      const c=getC(data.characterId);requireMatch(p.id,c.id);
+      const story={id:'parallel-story-'+uid(),name,premise,character_id:c.id,character_name:c.name,updated_at:stamp(),turns:[]};
+      await saveParallelStories(p,[...rows,story]);
+      return {story:parallelStoryView(p,story)};
+    }
+    if(!current)bodyErr('这个平行世界已不在列表中');
+    const key=pairKey(p.id,current.id);
+    if(action==='open')return {story:parallelStoryView(p,current),running:parallelWorldRuns.has(key)};
+    if(parallelWorldRuns.has(key))bodyErr('这个平行世界仍在续写，请稍后再试');
+    if(action==='delete'){
+      await saveParallelStories(p,rows.filter(s=>s!==current));
+      return {ok:true};
+    }
+    if(action!=='continue')bodyErr('未知平行世界操作');
+    if(data.expectedTurnCount!==current.turns.length)bodyErr('故事已更新，请重新打开后再续写');
+    const input=current.turns.length?worldText(data.text,4000):'';
+    if(!input&&current.turns.length)bodyErr('请写下你想接续的内容');
+    const c=getC(current.character_id);requireMatch(p.id,c.id);
+    if(pub().mode!=='live')bodyErr('请先在终端连接模型');
     parallelWorldRuns.add(key);
     try{
       const now=Date.now(),epoch=memoryMutationEpoch(p.id,c.id),r=relation(p.id,c.id);
-      const projection=memoryProjection(p.id,c.id,now),historical=rankedRecall(recallCorpus(p.id,c.id,now),premise);
-      const terms=recallTerms(premise).slice(0,50);
-      const evidence=[...historical.flatMap(x=>x.evidence),...messagesOf(p.id,c.id).filter(m=>recallRow(m,p.id,c.id,now)&&projection.valid(m)&&terms.some(t=>t.length>=2&&m.text.toLocaleLowerCase().includes(t))).slice(-8)];
-      const seen=new Set(),related=[];
-      for(const e of evidence){if(!e||seen.has(e.id)||!projection.valid(e))continue;seen.add(e.id);related.push({who:e.sender==='user'?p.name:c.name,mode:e.mode,text:worldText(projection.evidence(e).text,260)});if(related.length>=8)break;}
-      const messages=[
-        {role:'system',content:'写一篇独立的平行世界故事文案。保留给定角色的性格、关系和说话方式，用户设定决定这个分支不同的前情。主线有关资料仅供参考，不写回主线。不要续演，不邀请用户接下一轮，不输出气泡、控制标记、JSON、作者说明或关于系统的内容。写完这篇，只返回正文。'},
-        {role:'user',content:JSON.stringify({profile:{name:p.name,bio:worldText(p.bio,500)},character:{name:c.name,source:c.source,version:c.version,canon:worldText(c.canon,1800)},premise,mainline_reference:related,private_mainline_impressions:impressionHistory(p,c,premise,now)})}
-      ];
-      const prose=await llm(messages,{profile:p,character:c,mode:'parallel_story',entry_point:'parallel_story',surveillanceOnly:true,reject_truncated:true,max_tokens:Math.min(2200,db.connection.max_tokens||4096)});
-      if(!archiveStoredCurrent()||!db.profiles.includes(p)||relation(p.id,c.id)!==r||r.status!=='matched'||epoch!==memoryMutationEpoch(p.id,c.id))bodyErr('主线已变化，未采用旧文案，请重新生成');
-      const text=worldText(prose,12000);
-      if(!text||isModelRefusalText(text))bodyErr('模型没有生成可用文案');
-      return {ok:true,text};
+      const result=await llm(parallelStoryPrompt(p,c,current,input,now),{
+        profile:p,character:c,mode:'parallel_story',entry_point:'parallel_story',surveillanceOnly:true,reject_truncated:true});
+      if(!archiveStoredCurrent()||!db.profiles.includes(p)||relation(p.id,c.id)!==r||r.status!=='matched'||epoch!==memoryMutationEpoch(p.id,c.id)||
+        !parallelStories(p).includes(current))bodyErr('存档或故事已变化，未采用旧回复，请重新打开后再试');
+      let raw=String(result??'').trim();
+      if(/^(?:```|[\[{])/.test(raw)){
+        let parsed;try{parsed=JSON.parse(raw.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1'));}catch{}
+        if(typeof parsed?.text!=='string')bodyErr('模型没有生成可用正文');
+        raw=parsed.text;
+      }
+      const text=stripProtocolTags(raw,{preserveParagraphs:true}).trim();
+      if(!text||text.length>32000||isModelRefusalText(text))bodyErr('模型没有生成可用正文');
+      const at=stamp(),next={...current,updated_at:at,turns:[...current.turns,...(input?[{role:'user',text:input,at}]:[]),{role:'assistant',text,at}]};
+      await saveParallelStories(p,parallelStories(p).map(s=>s===current?next:s));
+      return {story:parallelStoryView(p,next)};
     }finally{parallelWorldRuns.delete(key);}
   }
   function selectTurnWindow(rows,mode,protectedIds=[],meetingMaxGroups=10){
@@ -5756,7 +5823,7 @@
     let squarePlan=null;try{if(!impression&&mode!=='remote_event'&&!options.surveillanceOnly)squarePlan=squarePrepare(options);}catch(e){console.warn('Square context skipped:',String(e?.message||e));}
     const payload={model:s.model,messages:await resolveChatPhotoInput(squareAugment(modelMessages,squarePlan)),temperature:options.temperature??s.temperature,top_p:s.top_p,max_tokens:reqMaxTokens};
     if(options.json_mode&&options.omit_response_format!==true)payload.response_format={type:'json_object'};
-    const presetMode=(mode==='meeting'||mode==='chat')?mode:null;
+    const presetMode=mode==='parallel_story'?'meeting':(mode==='meeting'||mode==='chat')?mode:null;
     const modePresets=presetMode?(db.presets||[]).filter(x=>x.mode===presetMode).sort((a,b)=>a.sort_order-b.sort_order):[];
     const enabledPresets=modePresets.filter(x=>x.enabled);
     const disabledPresets=modePresets.filter(x=>!x.enabled);
@@ -7120,7 +7187,7 @@
       case '/world-anomaly':return worldMutate(getP(data.profileId),data);
       case '/memory-impressions':return impressionList(getP(data.profileId||params.get('profileId')));
       case '/memory-impression':return impressionMutate(getP(data.profileId),data);
-      case '/parallel-story':return standaloneParallelWorld(getP(data.profileId),data);
+      case '/parallel-story':return parallelStoryRequest(getP(data.profileId),data);
       case '/square':{
         const p=getP(data.profileId||params.get('profileId'));return squareFeed(p,String(data.author||params.get('author')||''),String(data.before||params.get('before')||''));
       }

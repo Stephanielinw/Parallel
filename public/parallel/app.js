@@ -609,10 +609,10 @@ async function openWorldAnomalies(tab='rules'){
   bindWorldToolkitTabs(pid);
   const epoch=modalRequestSeq;
   try{
-    const data=tab==='rules'?await api('/world-anomalies',{profileId:pid}):await rawApi('/memory-impressions',{profileId:pid});
+    const data=tab==='rules'?await api('/world-anomalies',{profileId:pid}):tab==='story'?await parallelStoryApi(pid,'list'):await rawApi('/memory-impressions',{profileId:pid});
     if(state.activeId!==pid||epoch!==modalRequestSeq)return;
     if(tab==='impression')renderMemoryImpressions(pid,data);
-    else if(tab==='story')renderParallelStory(pid,data.characters);
+    else if(tab==='story')renderParallelStoryList(pid,data);
     else renderWorldAnomalies(pid,data);
   }
   catch(e){if(epoch===modalRequestSeq){closeModal();toast(e.message);}}
@@ -719,28 +719,102 @@ function renderMemoryImpressions(pid,data,selectedId='',notice='',previousPicks=
   };
 }
 
-function renderParallelStory(pid,characters){
+const parallelStoryApi=(pid,action,data={})=>rawApi('/parallel-story',{profileId:pid,action,...data});
+function renderParallelStoryList(pid,data){
   if(pid!==state.activeId)return;
-  modal(worldToolkitTabs('story')+'<h2>平行世界</h2><p class="caption">借用主线里这个角色的记忆，生成一篇独立文案。故事不会进入主线。</p>'+
-    '<div class="field"><label for="parallel-story-character">角色</label><select id="parallel-story-character"><option value="">请选择角色</option>'+characters.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name+' · '+c.source)+'</option>').join('')+'</select></div>'+
-    '<div class="field"><label for="parallel-story-premise">设定或故事前情</label><textarea id="parallel-story-premise" maxlength="3200" rows="5" placeholder="这一次，如果故事从别处开始……"></textarea></div>'+
-    '<p class="caption" role="status" id="parallel-story-status"></p><div class="world-story-prose" id="parallel-story-prose" hidden></div>',
-    worldToolkitClose+'<button type="button" id="parallel-story-generate" class="btn primary"'+(characters.length?'':' disabled')+'>生成文案</button>');
+  modal(worldToolkitTabs('story')+'<h2>平行世界</h2><p class="caption">另一种可能，只留在这篇故事里。</p>'+
+    '<div class="world-rule-list parallel-story-list">'+(data.stories.length?data.stories.map(s=>
+      '<button type="button" class="world-rule parallel-story-link" data-parallel-story-open="'+esc(s.id)+'"><span class="world-rule-text"><b>'+esc(s.name)+'</b><small>'+esc(s.characterName)+(s.turnCount?'':' · 尚未开篇')+'</small></span>'+I('arrow')+'</button>'
+    ).join(''):'<div class="world-empty">还没有平行世界。写个开头，看看故事会走到哪里。</div>')+'</div>'+
+    '<p class="caption" role="status" id="parallel-story-status"></p>',
+    '<button type="button" class="btn primary" id="parallel-story-new">新建平行世界</button>');
   bindWorldToolkitTabs(pid);
+  const epoch=modalRequestSeq;
+  $('parallel-story-new').onclick=()=>renderParallelStoryCreate(pid,data);
+  $('modal-root').querySelectorAll('[data-parallel-story-open]').forEach(button=>button.onclick=async()=>{
+    if(button.disabled)return;
+    button.disabled=true;
+    try{
+      const result=await parallelStoryApi(pid,'open',{id:button.dataset.parallelStoryOpen});
+      if(pid===state.activeId&&epoch===modalRequestSeq)renderParallelStoryThread(pid,result.story,result.running);
+    }catch(e){if(pid===state.activeId&&epoch===modalRequestSeq)$('parallel-story-status').textContent=e.message;}
+    finally{button.disabled=false;}
+  });
+}
+function renderParallelStoryCreate(pid,data){
+  if(pid!==state.activeId)return;
+  modal('<h2>新建平行世界</h2><div class="field"><label for="parallel-story-name">名称</label><input id="parallel-story-name" maxlength="60" placeholder="例如：雨夜的便利店"></div>'+
+    '<div class="field"><label for="parallel-story-character">角色</label><select id="parallel-story-character"><option value="">请选择角色</option>'+data.characters.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name+' · '+c.source)+'</option>').join('')+'</select></div>'+
+    '<div class="field"><label for="parallel-story-premise">开头</label><textarea id="parallel-story-premise" maxlength="3200" rows="4" placeholder="这一次，故事从哪里开始？"></textarea></div>'+
+    '<p class="caption" role="status" id="parallel-story-status">'+(data.characters.length?'':'先在主线匹配一位角色，就可以为他开一个平行世界。')+'</p>',
+    '<button type="button" class="btn ghost" id="parallel-story-back">返回列表</button><button type="button" class="btn primary" id="parallel-story-save"'+(data.characters.length?'':' disabled')+'>保存开头</button>');
   const epoch=modalRequestSeq,isCurrent=()=>state.activeId===pid&&epoch===modalRequestSeq;
-  const go=$('parallel-story-generate'),status=$('parallel-story-status'),output=$('parallel-story-prose');
+  $('parallel-story-back').onclick=()=>void openWorldAnomalies('story');
+  const go=$('parallel-story-save'),status=$('parallel-story-status');
   go.onclick=async()=>{
     if(go.disabled||!isCurrent())return;
-    const character=$('parallel-story-character'),premise=$('parallel-story-premise');
-    const characterId=character.value,setting=premise.value.trim();
-    if(!characterId||!setting){status.textContent='请选角色并填写设定或故事前情。';return;}
-    go.disabled=character.disabled=premise.disabled=true;status.textContent='正在生成文案……';
-    try{
-      const data=await rawApi('/parallel-story',{profileId:pid,characterId,premise:setting});
+    const name=$('parallel-story-name').value.trim(),characterId=$('parallel-story-character').value,premise=$('parallel-story-premise').value.trim();
+    if(!name||!characterId||!premise){status.textContent='请填好名称、角色和开头。';return;}
+    go.disabled=true;
+    try{await parallelStoryApi(pid,'create',{name,characterId,premise});if(isCurrent())void openWorldAnomalies('story');}
+    catch(e){if(isCurrent())status.textContent=e.message;}
+    finally{if(isCurrent())go.disabled=false;}
+  };
+}
+function renderParallelStoryThread(pid,story,running=false){
+  if(pid!==state.activeId)return;
+  const bubble=(label,body,mine=false)=>'<div class="parallel-story-turn"><span class="parallel-story-speaker">'+esc(label)+'</span><div class="bubble-row'+(mine?' mine':'')+'"><div class="bubble">'+esc(body)+'</div></div></div>';
+  const first=!story.turns.length,mine=activeProfile()?.name||'你';
+  modal('<div class="parallel-story-head"><button type="button" class="btn ghost" id="parallel-story-back">'+I('back')+' 返回列表</button><h2>'+esc(story.name)+'</h2>'+
+    '<p class="caption">'+esc(story.characterName)+' · 平行世界</p></div>'+
+    '<div class="chat-view meeting-mode parallel-story-thread" id="parallel-story-thread" tabindex="0" aria-label="故事正文">'+
+    bubble('故事开头',story.premise)+story.turns.map(t=>bubble(t.role==='user'?mine:story.characterName,t.text,t.role==='user')).join('')+'</div>'+
+    '<p class="caption" role="status" id="parallel-story-status">'+(running?'正在续写……':!story.canContinue?'角色已不在匹配列表，这篇仍可阅读。':'')+'</p>'+
+    (story.canContinue&&!first?'<div class="field parallel-story-composer"><label class="parallel-story-sr" for="parallel-story-input">接着写</label><textarea id="parallel-story-input" rows="2" maxlength="4000" placeholder="接着写……"'+(running?' disabled':'')+'></textarea></div>':''),
+    '<button type="button" class="btn ghost" id="parallel-story-delete"'+(running?' disabled':'')+'>删除故事</button>'+
+    (story.canContinue?'<button type="button" class="btn primary" id="parallel-story-send"'+(running?' disabled':'')+'>'+(first?'开始故事':'发送续写')+'</button>':''));
+  const modalEl=$('modal-root').querySelector('.modal');
+  modalEl.classList.add('parallel-story-dialog');
+  modalEl.setAttribute('aria-label',story.name+' · 平行世界');
+  const epoch=modalRequestSeq,isCurrent=()=>state.activeId===pid&&epoch===modalRequestSeq;
+  const status=$('parallel-story-status'),thread=$('parallel-story-thread'),go=$('parallel-story-send'),input=$('parallel-story-input'),remove=$('parallel-story-delete');
+  thread.scrollTop=thread.scrollHeight;
+  $('parallel-story-back').onclick=()=>void openWorldAnomalies('story');
+  let busy=running,armed=false;
+  const toggle=value=>{if(go)go.disabled=value;if(input)input.disabled=value;remove.disabled=value;};
+  if(running){
+    const refresh=async()=>{
       if(!isCurrent())return;
-      output.textContent=data.text;output.hidden=false;status.textContent='';go.textContent='重新生成';
-    }catch(e){if(isCurrent()){status.textContent='生成失败：'+e.message;go.textContent='一键重试';}}
-    finally{if(isCurrent())go.disabled=character.disabled=premise.disabled=false;}
+      try{
+        const r=await parallelStoryApi(pid,'open',{id:story.id});
+        if(isCurrent()){if(r.running)setTimeout(refresh,1100);else renderParallelStoryThread(pid,r.story);}
+      }catch(e){if(isCurrent())status.textContent=e.message;}
+    };
+    setTimeout(refresh,1100);
+  }
+  if(input)input.oninput=()=>{
+    if(armed){armed=false;remove.textContent='删除故事';status.textContent='';}
+    if(go.textContent==='一键重试')go.textContent='发送续写';
+  };
+  if(go)go.onclick=async()=>{
+    if(busy||!isCurrent())return;
+    const text=input?.value.trim()||'';
+    if(!first&&!text){status.textContent='先写一点你想接续的内容。';return;}
+    armed=false;remove.textContent='删除故事';
+    busy=true;toggle(true);status.textContent=first?'正在写第一段……':'正在续写……';
+    try{
+      const next=await parallelStoryApi(pid,'continue',{id:story.id,text,expectedTurnCount:story.turnCount});
+      if(isCurrent())renderParallelStoryThread(pid,next.story);
+    }catch(e){if(isCurrent()){status.textContent='续写失败：'+e.message;go.textContent='一键重试';}}
+    finally{busy=false;if(isCurrent())toggle(false);}
+  };
+  remove.onclick=async()=>{
+    if(busy||!isCurrent())return;
+    if(!armed){armed=true;status.textContent='只会删除这篇故事，无法撤回。';remove.textContent='确认删除';return;}
+    busy=true;toggle(true);
+    try{await parallelStoryApi(pid,'delete',{id:story.id});if(isCurrent())void openWorldAnomalies('story');}
+    catch(e){if(isCurrent())status.textContent=e.message;}
+    finally{busy=false;if(isCurrent())toggle(false);}
   };
 }
 
@@ -4312,7 +4386,7 @@ function renderTokenUsagePanel(logs){
  const counted=rows.filter(x=>x.u.total!==null),ins=rows.filter(x=>x.u.input!==null),outs=rows.filter(x=>x.u.output!==null);
  const sum=(arr,k)=>arr.reduce((n,x)=>n+x.u[k],0),missing=rows.filter(x=>!x.u.hasUsage).length;
  const stat=(label,n,sub)=>`<div class="token-summary"><small>${label}</small><strong>${f(n)}</strong><span>${sub}</span></div>`;
- const modeName=m=>m==='meeting'?'面对面':m==='chat'?'手机聊天':m==='translation'?'翻译':m==='json'?'结构化任务':m||'其他请求';
+ const modeName=m=>m==='parallel_story'?'平行世界':m==='meeting'?'面对面':m==='chat'?'手机聊天':m==='translation'?'翻译':m==='json'?'结构化任务':m||'其他请求';
  const list=rows.map(({log,u,estimate,chars})=>{
    const dt=new Date(log.created_at||''),time=!Number.isNaN(dt.getTime())?dt.toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):String(log.created_at||'未知时间').slice(0,19);
    const note=u.source==='provider'?'接口 usage 已报告':u.source==='sum'?'输入和输出相加':u.source==='partial'?'部分统计':'未返回有效 usage（或返回全零占位），无法确认扣费';
@@ -4369,7 +4443,7 @@ function renderSystemLogs(){
       const smp=log.sampling||{};
       const actList=Array.isArray(log.active_presets)?log.active_presets:[];
       const disList=Array.isArray(log.disabled_presets)?log.disabled_presets:[];
-      const modeLabel=log.mode==='meeting'?'面对面小说':(log.mode==='chat'?'手机聊天':(log.mode==='translation'?'双语翻译':(log.mode||'系统')));
+      const modeLabel=log.mode==='parallel_story'?'平行世界':log.mode==='meeting'?'面对面小说':(log.mode==='chat'?'手机聊天':(log.mode==='translation'?'双语翻译':(log.mode||'系统')));
       return `<div class="syslog-card ${isErr?'is-error':(isTrunc?'is-warn':'')}" id="syslog-${esc(log.id)}">
         <div class="syslog-head">
           <div class="syslog-title">

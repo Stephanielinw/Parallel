@@ -1233,7 +1233,25 @@ body:has(#modal-overlay,.voice-call-screen) .world-anomaly-entry{visibility:hidd
 .world-recipient small{font-size:11px;color:var(--muted)}
 .world-recipient.is-delivered{color:var(--muted);opacity:.72;cursor:default}
 .impression-receipt{margin-inline-start:auto;white-space:nowrap}
-.world-story-prose{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);line-height:1.8;border-top:1px solid var(--line);padding-block:14px}
+.parallel-story-link{width:100%;text-align:left;color:var(--ink);font:inherit;cursor:pointer}
+.parallel-story-link:hover,.parallel-story-link:focus-visible{border-color:var(--ink)}
+.parallel-story-link svg,.parallel-story-head .btn svg{width:16px;height:16px;flex:none}
+.parallel-story-list .world-rule-text{gap:3px}
+.parallel-story-dialog{width:min(100%,570px);display:flex;flex-direction:column}
+.parallel-story-head{min-width:0;padding-inline-end:44px}
+.parallel-story-head .btn{padding:4px 0;display:inline-flex;align-items:center;gap:5px}
+.parallel-story-head h2{overflow-wrap:anywhere;margin:8px 0 2px}
+.parallel-story-head .caption{margin:0 0 12px}
+.parallel-story-thread.chat-view{display:block;min-height:110px;overflow:auto;max-height:52dvh;padding:9px 2px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);overscroll-behavior:contain}
+.parallel-story-turn{padding:3px 0 9px}
+.parallel-story-speaker{display:block;color:var(--muted);font-size:11px;margin:4px 5px}
+.parallel-story-turn:has(.mine) .parallel-story-speaker{text-align:right}
+.parallel-story-thread .bubble-row{margin:0}
+.parallel-story-thread .bubble{white-space:pre-wrap;overflow-wrap:anywhere;max-width:95%}
+.parallel-story-composer textarea{resize:vertical;min-height:52px;max-height:20dvh}
+.parallel-story-dialog #parallel-story-status:empty{display:none}
+.parallel-story-dialog .modal-actions{gap:8px;margin-top:10px}
+.parallel-story-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .world-rule-list{display:grid;gap:8px;margin:16px 0}
 .world-rule{display:flex;gap:12px;align-items:center;border:1px solid var(--line);border-radius:14px;background:var(--bg);padding:12px}
 .world-rule-text{display:grid;gap:5px;min-width:0;flex:1;overflow-wrap:anywhere}

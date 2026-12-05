@@ -647,14 +647,15 @@ test('Diary: saved dates and an old rewrite stay accessible during a meeting',as
   expect(retained).toEqual({scene:'diary-ui-meeting',older:'这篇较早的原文还在。'});
 });
 
-test('World toolkit: save and inject without a request, then write an isolated standalone story',async({page})=>{
+test('World toolkit: isolated story survives reload, retries, and deletion',async({page})=>{
   const requests:string[]=[];
   await page.route('https://world-toolkit.test/**',async route=>{
     const headers={'access-control-allow-origin':'*','access-control-allow-headers':'authorization,content-type','access-control-allow-methods':'POST,OPTIONS'};
     if(route.request().method()==='OPTIONS'){await route.fulfill({status:204,headers});return;}
     requests.push(JSON.stringify(route.request().postDataJSON().messages));
-    if(requests.length===1){await route.fulfill({status:503,headers,json:{error:{message:'试验服务暂时不可用'}}});return;}
-    await route.fulfill({status:200,headers,json:{choices:[{message:{content:'旧唱片在雨夜的便利店又转了起来。'},finish_reason:'stop'}]}});
+    if(requests.length===1||requests.length===3){await route.fulfill({status:503,headers,json:{error:{message:'试验服务暂时不可用'}}});return;}
+    const content=requests.length===2?'旧唱片在雨夜的便利店又转了起来。':'他借着便利店的灯认出了那把钥匙。';
+    await route.fulfill({status:200,headers,json:{choices:[{message:{content},finish_reason:'stop'}]}});
   });
   await page.goto('/Parallel/');
   await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
@@ -706,19 +707,43 @@ test('World toolkit: save and inject without a request, then write an isolated s
   expect(requests).toHaveLength(0);
   const main=()=>page.evaluate(()=>{
     const d=JSON.parse(window.ParallelOffline!.exportData()).data;
-    return {profiles:d.profiles,messages:d.messages,diaries:d.diaries,events:d.events,episodes:d.episodicMemories,monitor:d.surveillance,relations:d.relations};
+    return {profiles:d.profiles.map(({parallel_stories,...p}:Record<string,unknown>)=>p),messages:d.messages,diaries:d.diaries,events:d.events,episodes:d.episodicMemories,monitor:d.surveillance,relations:d.relations};
   });
   const before=await main();
   await page.getByRole('button',{name:'平行世界',exact:true}).click();
+  await page.getByRole('button',{name:'新建平行世界'}).click();
+  await page.locator('#parallel-story-name').fill('雨夜唱片');
   await page.locator('#parallel-story-character').selectOption(cid);
   await page.locator('#parallel-story-premise').fill('如果我们在雨夜的便利店听到那张旧唱片。');
-  await page.getByRole('button',{name:'生成文案'}).click();
-  await expect(page.locator('#parallel-story-status')).toContainText('生成失败');
-  await expect(page.locator('#parallel-story-premise')).toHaveValue('如果我们在雨夜的便利店听到那张旧唱片。');
+  await page.getByRole('button',{name:'保存开头'}).click();
+  await expect(page.locator('[data-parallel-story-open]')).toHaveText(/雨夜唱片/);
+  expect(requests).toHaveLength(0);
+  await page.locator('[data-parallel-story-open]').click();
+  await page.getByRole('button',{name:'开始故事'}).click();
+  await expect(page.locator('#parallel-story-status')).toContainText('续写失败');
+  await expect(page.locator('#parallel-story-thread')).toContainText('如果我们在雨夜的便利店听到那张旧唱片。');
   await page.getByRole('button',{name:'一键重试'}).click();
-  await expect(page.locator('#parallel-story-prose')).toHaveText('旧唱片在雨夜的便利店又转了起来。');
-  expect(requests).toHaveLength(2);
+  await expect(page.locator('#parallel-story-thread')).toContainText('旧唱片在雨夜的便利店又转了起来。');
+  await page.reload();
+  await page.locator('#world-anomaly-entry').click();
+  await page.getByRole('button',{name:'平行世界',exact:true}).click();
+  await page.locator('[data-parallel-story-open]').click();
+  await expect(page.locator('#parallel-story-thread')).toContainText('旧唱片在雨夜的便利店又转了起来。');
+  await page.locator('#parallel-story-input').fill('我拿出刚捡到的钥匙。');
+  await page.getByRole('button',{name:'发送续写'}).click();
+  await expect(page.locator('#parallel-story-status')).toContainText('续写失败');
+  await expect(page.locator('#parallel-story-input')).toHaveValue('我拿出刚捡到的钥匙。');
+  await page.getByRole('button',{name:'一键重试'}).click();
+  await expect(page.locator('#parallel-story-thread')).toContainText('他借着便利店的灯认出了那把钥匙。');
+  await expect(page.locator('#parallel-story-thread')).toContainText('我拿出刚捡到的钥匙。');
+  expect(requests).toHaveLength(4);
   expect(requests[1]).toContain('我们一起整理过那批旧唱片');
   expect(requests[1]).not.toContain('一个未发生的钟楼梦境');
+  expect(requests[3]).toContain('旧唱片在雨夜的便利店又转了起来。');
+  expect(await main()).toEqual(before);
+  await page.getByRole('button',{name:'删除故事'}).click();
+  await page.getByRole('button',{name:'确认删除'}).click();
+  await expect(page.locator('[data-parallel-story-open]')).toHaveCount(0);
+  expect(requests).toHaveLength(4);
   expect(await main()).toEqual(before);
 });

@@ -241,7 +241,7 @@
       case '/world-anomaly':return worldMutate(getP(data.profileId),data);
       case '/memory-impressions':return impressionList(getP(data.profileId||params.get('profileId')));
       case '/memory-impression':return impressionMutate(getP(data.profileId),data);
-      case '/parallel-story':return standaloneParallelWorld(getP(data.profileId),data);
+      case '/parallel-story':return parallelStoryRequest(getP(data.profileId),data);
       case '/square':{
         const p=getP(data.profileId||params.get('profileId'));return squareFeed(p,String(data.author||params.get('author')||''),String(data.before||params.get('before')||''));
       }
