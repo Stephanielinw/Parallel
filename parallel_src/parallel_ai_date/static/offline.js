@@ -5786,7 +5786,8 @@
   async function llm(messages,options={}){
     if(mainPending||mainFailure)await mainFlush();
     const pid=options.profile?.id,cid=options.character?.id;
-    if(!pid||!cid)return llmUnfrozen(messages,options);
+    // Alternate stories are not mainline interactions and must not join its freeze/abort group.
+    if(options.mode==='parallel_story'||!pid||!cid)return llmUnfrozen(messages,options);
     if(characterFrozen(pid,cid))bodyErr('角色休眠中，请先解除冻结');
     const epoch=freezeEpoch(pid,cid),remoteRevision=relation(pid,cid)?.remote?.revision,key=pairKey(pid,cid);
     const ctrl=typeof AbortController==='function'?new AbortController():null;
@@ -7079,7 +7080,7 @@
     const transitioned=applyScheduledFreezes(),remoteTransitions=applyScheduledRemotes();
     recoverVoiceCalls();
     const scopedPid=String(data.profileId||params.get('profileId')||''),scopedCid=String(data.characterId||params.get('characterId')||'');
-    const frozenAllowed=new Set(['/voice-call-end','/thread','/task-state','/memories','/memory-action','/nickname','/unmatch','/character-freeze','/character-remote','/proactive-check','/chat-flush','/chat-photo-read']);
+    const frozenAllowed=new Set(['/voice-call-end','/thread','/task-state','/memories','/memory-action','/nickname','/unmatch','/character-freeze','/character-remote','/proactive-check','/chat-flush','/chat-photo-read','/parallel-story']);
     if(scopedPid&&scopedCid&&characterFrozen(scopedPid,scopedCid)&&!frozenAllowed.has(route))bodyErr('角色休眠中，请先解除冻结');
     if(scopedPid&&scopedCid&&currentVoiceCall(scopedPid,scopedCid)&&['/mode','/message','/reply','/message-regenerate','/chat-photos','/message-edit','/message-delete'].includes(route))bodyErr('请先结束当前语音通话');
     switch(route){

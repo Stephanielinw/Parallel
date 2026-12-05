@@ -91,7 +91,10 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  await e.request('/preset',{mode:'meeting',role:'system',enabled:false,name:'禁用测试',content:'DISABLED_MEETING_STYLE'});
  await e.request('/preset',{mode:'chat',role:'system',enabled:true,name:'手机文风',content:'PRESET_PHONE_STYLE'});
  const withoutStories=({connection,...data})=>({...data,profiles:data.profiles.map(({parallel_stories,...p})=>p)});
+ await e.request('/character-freeze',{...payload,frozen:true});
  const before=withoutStories(main()),callsBefore=calls.length;
+ assert(before.relations[pair].frozen_at,'test role is frozen in the mainline');
+ await assert.rejects(say(cid,'主线仍应休眠'),/角色休眠中/);
  const first=(await pReq('create',{characterId:cid,name:'唱片店',premise})).story;
  const second=(await pReq('create',{characterId:cid,name:'月球',premise:'月球山脊的另一桩故事'})).story;
  assert.equal((await pReq('list')).stories.length,2);

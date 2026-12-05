@@ -647,7 +647,7 @@ test('Diary: saved dates and an old rewrite stay accessible during a meeting',as
   expect(retained).toEqual({scene:'diary-ui-meeting',older:'这篇较早的原文还在。'});
 });
 
-test('World toolkit: isolated story survives reload, retries, and deletion',async({page})=>{
+test('World toolkit: frozen mainline does not block isolated stories, reload, retries, or deletion',async({page})=>{
   const requests:string[]=[];
   await page.route('https://world-toolkit.test/**',async route=>{
     const headers={'access-control-allow-origin':'*','access-control-allow-headers':'authorization,content-type','access-control-allow-methods':'POST,OPTIONS'};
@@ -709,6 +709,12 @@ test('World toolkit: isolated story survives reload, retries, and deletion',asyn
     const d=JSON.parse(window.ParallelOffline!.exportData()).data;
     return {profiles:d.profiles.map(({parallel_stories,...p}:Record<string,unknown>)=>p),messages:d.messages,diaries:d.diaries,events:d.events,episodes:d.episodicMemories,monitor:d.surveillance,relations:d.relations};
   });
+  const frozenAt=await page.evaluate(async cid=>{
+    const e=window.ParallelOffline!,p={profileId:'toolkit-profile',characterId:cid};
+    await e.request('/character-freeze',{...p,frozen:true});
+    return JSON.parse(e.exportData()).data.relations[p.profileId+'|'+cid].frozen_at;
+  },cid);
+  expect(frozenAt).toBeTruthy();
   const before=await main();
   await page.getByRole('button',{name:'平行世界',exact:true}).click();
   await page.getByRole('button',{name:'新建平行世界'}).click();

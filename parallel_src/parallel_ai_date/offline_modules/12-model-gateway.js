@@ -167,7 +167,8 @@
   async function llm(messages,options={}){
     if(mainPending||mainFailure)await mainFlush();
     const pid=options.profile?.id,cid=options.character?.id;
-    if(!pid||!cid)return llmUnfrozen(messages,options);
+    // Alternate stories are not mainline interactions and must not join its freeze/abort group.
+    if(options.mode==='parallel_story'||!pid||!cid)return llmUnfrozen(messages,options);
     if(characterFrozen(pid,cid))bodyErr('角色休眠中，请先解除冻结');
     const epoch=freezeEpoch(pid,cid),remoteRevision=relation(pid,cid)?.remote?.revision,key=pairKey(pid,cid);
     const ctrl=typeof AbortController==='function'?new AbortController():null;
