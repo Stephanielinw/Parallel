@@ -741,10 +741,26 @@ function renderParallelStoryList(pid,data){
     finally{button.disabled=false;}
   });
 }
+function parallelStoryCharacterOptions(characters){
+  const groups=new Map(),nameKey=c=>String(c.name??'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+  for(const c of characters){
+    const key=nameKey(c);
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(c);
+  }
+  return characters.map(c=>{
+    const group=groups.get(nameKey(c)),version=String(c.version??'').trim();
+    const label=group.length===1?[c.name,c.source]:[
+      c.name,version||'版本未填写',
+      group.some(other=>other.source!==c.source)?c.source:''
+    ];
+    return '<option value="'+esc(c.id)+'">'+esc(label.filter(Boolean).join(' · '))+'</option>';
+  }).join('');
+}
 function renderParallelStoryCreate(pid,data){
   if(pid!==state.activeId)return;
   modal('<h2>新建平行世界</h2><div class="field"><label for="parallel-story-name">名称</label><input id="parallel-story-name" maxlength="60" placeholder="例如：雨夜的便利店"></div>'+
-    '<div class="field"><label for="parallel-story-character">角色</label><select id="parallel-story-character"><option value="">请选择角色</option>'+data.characters.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name+' · '+c.source)+'</option>').join('')+'</select></div>'+
+    '<div class="field"><label for="parallel-story-character">角色</label><select id="parallel-story-character"><option value="">请选择角色</option>'+parallelStoryCharacterOptions(data.characters)+'</select></div>'+
     '<div class="field"><label for="parallel-story-premise">开头</label><textarea id="parallel-story-premise" maxlength="3200" rows="4" placeholder="这一次，故事从哪里开始？"></textarea></div>'+
     '<p class="caption" role="status" id="parallel-story-status">'+(data.characters.length?'':'先在主线匹配一位角色，就可以为他开一个平行世界。')+'</p>',
     '<button type="button" class="btn ghost" id="parallel-story-back">返回列表</button><button type="button" class="btn primary" id="parallel-story-save"'+(data.characters.length?'':' disabled')+'>保存开头</button>');

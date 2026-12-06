@@ -60,3 +60,49 @@ for(const {width,height} of [{width:320,height:568},{width:390,height:844}]){
     await expect(page.locator('.parallel-story-dialog h2')).toHaveText(lastTitle);
   });
 }
+
+test('Parallel story picker shows the version of every matched character with a shared name',async({page})=>{
+  await page.goto('/Parallel/');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.ParallelOffline))).toBe(true);
+  await page.evaluate(async()=>{
+    const engine=window.ParallelOffline!,pack=JSON.parse(engine.exportData());
+    const pid='p-story-cast',date=new Date().toISOString();
+    const ids=['re-game:leon:re2','re-game:leon:re4','re-game:leon:re6',
+      're-game:ada:re2','re-game:ada:re4','re-game:carlos:re3'];
+    pack.data.profiles=[{id:pid,name:'Story Cast',age:25,gender:'female',
+      interested_in:['all'],min_age:18,max_age:65,sources:[],created_at:date}];
+    pack.data.relations=Object.fromEntries(ids.map(id=>[`${pid}|${id}`,{
+      profile_id:pid,character_id:id,status:'matched',mode:'chat',updated_at:date
+    }]));
+    await engine.importData(JSON.stringify(pack));
+    localStorage.setItem('parallel-active-profile',pid);
+    await engine.request('/settings',{demo_enabled:true});
+  });
+  await page.reload();
+  await page.locator('#modal-overlay [data-action="choose-api-mode"][data-demo="no"]').click();
+  await page.locator('#world-anomaly-entry').click();
+  await page.getByRole('button',{name:'平行世界',exact:true}).click();
+  await page.getByRole('button',{name:'新建平行世界',exact:true}).click();
+  const picker=page.getByLabel('角色',{exact:true});
+  for(const [role,name,versions] of [
+    ['leon','Leon S. Kennedy',[2,4,6]],['ada','Ada Wong',[2,4]]
+  ] as const){
+    for(const version of versions){
+      await expect(picker.locator(`option[value="re-game:${role}:re${version}"]`))
+        .toHaveText(new RegExp(`^${name} · Resident Evil ${version} · `));
+    }
+  }
+  await expect(picker.locator('option[value="re-game:carlos:re3"]')).toHaveText('Carlos Oliveira · 生化危机 · 游戏');
+  await picker.selectOption('re-game:leon:re4');
+  await expect(picker.locator('option:checked')).toHaveText(/Resident Evil 4/);
+  await page.getByLabel('名称',{exact:true}).fill('指定版本');
+  await page.getByLabel('开头',{exact:true}).fill('虚构测试。');
+  await page.getByRole('button',{name:'保存开头',exact:true}).click();
+  await expect(page.getByRole('region',{name:'已保存的平行世界'})).toContainText('指定版本');
+  await expect.poll(()=>page.evaluate(async()=>{
+    const engine=window.ParallelOffline!;
+    const list=await engine.request('/parallel-story',{profileId:'p-story-cast',action:'list'});
+    const state=await engine.request('/parallel-story',{profileId:'p-story-cast',action:'open',id:list.stories[0].id});
+    return state.story.characterId;
+  })).toBe('re-game:leon:re4');
+});

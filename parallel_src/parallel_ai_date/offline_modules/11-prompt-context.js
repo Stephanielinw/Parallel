@@ -94,9 +94,9 @@
     const x=p?.memory_impressions;
     return x&&Array.isArray(x.templates)&&Array.isArray(x.deliveries)?x:{revision:0,templates:[],deliveries:[]};
   };
-  function toolkitCharacters(p){
+  function toolkitCharacters(p,{includeVersion=false}={}){
     return Object.values(db.relations||{}).filter(r=>r?.profile_id===p.id&&r.status==='matched')
-      .map(r=>byId.get(r.character_id)).filter(Boolean).map(c=>({id:c.id,name:c.name,source:c.source}));
+      .map(r=>byId.get(r.character_id)).filter(Boolean).map(c=>({id:c.id,name:c.name,source:c.source,...(includeVersion?{version:c.version}: {})}));
   }
   function impressionList(p){
     const s=impressionState(p);
@@ -324,7 +324,7 @@
   }
   async function parallelStoryRequest(p,data){
     const rows=parallelStories(p),action=data.action||'list';
-    if(action==='list')return {characters:toolkitCharacters(p),stories:rows.slice().sort((a,b)=>b.updated_at.localeCompare(a.updated_at)).map(parallelStorySummary)};
+    if(action==='list')return {characters:toolkitCharacters(p,{includeVersion:true}),stories:rows.slice().sort((a,b)=>b.updated_at.localeCompare(a.updated_at)).map(parallelStorySummary)};
     if(!archiveStoredCurrent())bodyErr('存档已在另一页面更新，请刷新后再试');
     const current=rows.find(s=>s.id===data.id);
     if(action==='create'){
