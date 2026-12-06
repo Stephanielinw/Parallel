@@ -4959,6 +4959,11 @@
     try{save();await mainFlush();}
     catch(e){if(p.parallel_stories===next){if(old===undefined)delete p.parallel_stories;else p.parallel_stories=old;}throw e;}
   }
+  function novelNarrationDirection(p){
+    return '【小说正文 · 在场人物与心理描写】维持当前叙事视角。已出场且不由玩家扮演的配角，有需要时可以有自己的台词、动作和反应，也可以自然地彼此互动；不要略过对当前场景有意义的回应，不必让每句话都绕回主角，也不要为了凑人数硬加角色。默认面对面预设里的「只决定你自己」用于保护玩家的控制权，不是禁止写配角。即使采用单人视角，也可以写视角人物能看到或听到的配角行为。'+
+      '心理描写只在能让当下的反应、犹豫或选择更清楚时，简短地融进正文；不要求每轮必写，不另加「心声」小节或字段。只进入当前叙事视角允许触及的人物内心，不随意跳到每个人脑子里；外部视角则用可见动作或语气表达。'+
+      '所有由玩家扮演的人，包含 '+p.name+'，其新增台词、动作、感受、想法与决定都留给玩家。只承接玩家已明确写出的内容，不替玩家补写。';
+  }
   function parallelStoryPrompt(p,c,s,input,now){
     const pid=p.id,cid=c.id,query=input?[s.premise,input].join('\n'):s.premise;
     const projection=memoryProjection(pid,cid,now),historical=rankedRecall(recallCorpus(pid,cid,now),query);
@@ -4988,7 +4993,7 @@
       ...mapped(core),
       ...s.turns.slice(from).map(t=>({role:t.role,content:t.text})),
       ...mapped(post),
-      {role:'system',content:'遵循已启用的面对面预设的文风与篇幅。在这个分支内承接最新剧情，每轮只写接下来一段，在自然交接处停下；不要重新概述开头。只决定角色自己的行动、台词与合理的环境变化，不替用户决定行动、台词或心理。只返回小说正文，不输出 JSON、时间戳、监控、位置字段、旁支标记或作者说明。不续接、切换或改变任何主线面对面状态。'},
+      {role:'system',content:'遵循已启用的面对面预设的文风与篇幅。在这个分支内承接最新剧情，每轮只写接下来一段，在自然交接处停下；不要重新概述开头。'+novelNarrationDirection(p)+'只返回小说正文，不输出 JSON、时间戳、监控、位置字段、旁支标记或作者说明。不续接、切换或改变任何主线面对面状态。'},
       {role:'user',content:input||'以我填写的开头进入这个平行世界，写出第一轮正文。'}
     ];
   }
@@ -5576,7 +5581,8 @@
       const postSystemParts=postPresets.filter(x=>x.role==='system').map(x=>macros(x.content));
       postSystemParts.push(meetingClockContext(relation(p.id,c.id),workingHistory,options.clockNow??Date.now(),options.rerollAt||0,hasTrailingUser?workingHistory.at(-1)?.id:''));
       if(isMeetingOpening)postSystemParts.push(meetingOpeningDirection(p,c,meetingLoc));
-      postSystemParts.push(`【第四层 · 当前状态 (Current State)】角色最后经现场实际行动确认的地点：「${meetingLoc}」。此定位是过去确认的状态，不是不可更改的固定舞台；如果本轮角色确实移至新地点，应按真实移动过程继续，并使后续监控更新。不能因目的地被提及、打算过去、角色猜测而假定已经到达。必须优先承接最新现场行动，不得让旧日程或旧地名覆盖新的实际位置。请严格按照上方已启用的预设模块规则（含文风、视角、去油腻、连续性及正文篇幅要求）输出面对面小说正文；只决定 ${c.name} 自己与环境中合理的事，不要替 ${p.name} 说话、行动或决定心理，不要在正文开头添加任何时间或模式标签。`);
+      postSystemParts.push(`【第四层 · 当前状态 (Current State)】角色最后经现场实际行动确认的地点：「${meetingLoc}」。此定位是过去确认的状态，不是不可更改的固定舞台；如果本轮角色确实移至新地点，应按真实移动过程继续，并使后续监控更新。不能因目的地被提及、打算过去、角色猜测而假定已经到达。必须优先承接最新现场行动，不得让旧日程或旧地名覆盖新的实际位置。请严格按照上方已启用的预设模块规则（含文风、视角、去油腻、连续性及正文篇幅要求）输出面对面小说正文；不要在正文开头添加任何时间或模式标签。`);
+      postSystemParts.push(novelNarrationDirection(p));
       // Structured scene metadata travels out-of-band: only text becomes
       // visible prose. Each response must explicitly state where the character
       // really is, using actions in this scene rather than surveillance plans.

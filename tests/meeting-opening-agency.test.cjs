@@ -28,6 +28,17 @@ function boot(){
   const opening=await e.request('/mode',{...pair,mode:'meeting',location:'咖啡馆',triggerOpening:true});
   assert.equal(opening.mode,'meeting');assert(opening.openingReply);
   const ms=requests.at(-1).messages;
+  const assertNovelWriting=turns=>{
+    const text=turns.filter(turn=>turn.role==='system').map(turn=>turn.content).join('\n');
+    assert.match(text,/配角.{0,40}自己的台词、动作和反应/);
+    assert.match(text,/心理描写.{0,55}融进正文/);
+    assert.match(text,/不另加「心声」小节或字段/);
+    assert.match(text,/包含 Lin，其新增台词、动作、感受、想法与决定都留给玩家/);
+    assert.match(text,/只返回一个 JSON 对象/);
+    assert(!text.includes('只决定 Leon S. Kennedy 自己与环境中合理的事'));
+  };
+  assertNovelWriting(ms);
+
   assert(ms.some(x=>x.role==='system'&&x.content.includes('首次接触由玩家决定')));
   assert(ms.some(x=>x.role==='system'&&x.content.includes('不代表双方已经实际照面')));
   assert(ms.some(x=>x.role==='user'&&x.content.includes('候场镜头')));
@@ -38,12 +49,14 @@ function boot(){
   const rolled=await e.request('/message-regenerate',{...pair,messageId:first.id});
   assert(rolled.ok&&rolled.reply.id!==first.id);
   const rm=requests.at(-1).messages;
+  assertNovelWriting(rm);
   assert(rm.some(x=>x.role==='system'&&x.content.includes('首次接触由玩家决定')),'reroll of opening must stay observational');
   assert(!JSON.stringify(rm).includes('窗外的雨还没停'),'reroll must not see discarded original');
   generated='Leon抬起头，看见Lin已经来到桌边，神情里闪过笑意。';
   const msg=await e.request('/message',{...pair,text:'我走到桌边，轻声跟他打了个招呼'});
   assert(msg.reply);
   const later=requests.at(-1).messages;
+  assertNovelWriting(later);
   assert(!later.some(x=>x.role==='system'&&x.content.includes('首次接触由玩家决定')),'opening restriction must end after player action');
   const old=JSON.parse(e.exportData()).data;
   assert.equal(old.messages.filter(m=>m.mode==='meeting'&&m.sender==='user').length,1);

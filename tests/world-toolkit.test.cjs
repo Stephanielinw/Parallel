@@ -63,6 +63,7 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  }
  assert.equal(result.replies[0].text,'还好，刚喝了点水。');
  assert.match(JSON.stringify(calls.at(-1).messages),/从未在主线发生/);
+ assert.doesNotMatch(JSON.stringify(calls.at(-1).messages),/小说正文 · 在场人物与心理描写/);
  assert.match(JSON.stringify(calls.at(-1).messages),new RegExp(unique));
  assert.doesNotMatch(JSON.stringify(calls.at(-1).messages),/独立附带任务 · 广场/,'do not give an unrelated public actor the same completion');
  assert.equal(memory().deliveries[0].reaction,reaction);
@@ -117,6 +118,13 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  assert.deepEqual(Array.from(story.turns,m=>m.role),['assistant','user','assistant']);
  assert.match(JSON.stringify(calls.at(-1).messages),new RegExp(text));
  assert.equal(calls.at(-1).messages.at(-1).content,continuation);
+ const novel=calls.at(-1).messages.filter(m=>m.role==='system').map(m=>m.content).join('\n');
+ assert.match(novel,/配角.{0,40}自己的台词、动作和反应/);
+ assert.match(novel,/心理描写.{0,55}融进正文/);
+ assert.match(novel,/不另加「心声」小节或字段/);
+ assert.match(novel,/其新增台词、动作、感受、想法与决定都留给玩家/);
+ assert.match(novel,/只返回小说正文/);
+
  assert.equal(calls.length,callsBefore+3,'one call per explicit generation attempt');
  assert.deepEqual(withoutStories(main()),before,'story content never changes mainline collections, relation, or other Profile fields');
  const backup=e.exportData();e=engine();e.importData(backup);
