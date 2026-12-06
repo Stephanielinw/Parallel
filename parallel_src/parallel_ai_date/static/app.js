@@ -723,7 +723,7 @@ const parallelStoryApi=(pid,action,data={})=>rawApi('/parallel-story',{profileId
 function renderParallelStoryList(pid,data){
   if(pid!==state.activeId)return;
   modal(worldToolkitTabs('story')+'<h2>平行世界</h2><p class="caption">另一种可能，只留在这篇故事里。</p>'+
-    '<div class="world-rule-list parallel-story-list">'+(data.stories.length?data.stories.map(s=>
+    '<div class="world-rule-list parallel-story-list" role="region" aria-label="已保存的平行世界">'+(data.stories.length?data.stories.map(s=>
       '<button type="button" class="world-rule parallel-story-link" data-parallel-story-open="'+esc(s.id)+'"><span class="world-rule-text"><b>'+esc(s.name)+'</b><small>'+esc(s.characterName)+(s.turnCount?'':' · 尚未开篇')+'</small></span>'+I('arrow')+'</button>'
     ).join(''):'<div class="world-empty">还没有平行世界。写个开头，看看故事会走到哪里。</div>')+'</div>'+
     '<p class="caption" role="status" id="parallel-story-status"></p>',

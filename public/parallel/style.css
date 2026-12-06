@@ -1236,7 +1236,10 @@ body:has(#modal-overlay,.voice-call-screen) .world-anomaly-entry{visibility:hidd
 .parallel-story-link{width:100%;text-align:left;color:var(--ink);font:inherit;cursor:pointer}
 .parallel-story-link:hover,.parallel-story-link:focus-visible{border-color:var(--ink)}
 .parallel-story-link svg,.parallel-story-head .btn svg{width:16px;height:16px;flex:none}
+/* Keep the story chooser compact; only its saved rows scroll. */
+.parallel-story-list{max-block-size:17rem;max-block-size:min(17rem,48dvh);overflow-y:auto;overscroll-behavior-y:contain;align-content:start}
 .parallel-story-list .world-rule-text{gap:3px}
+.parallel-story-list + #parallel-story-status:empty{display:none}
 .parallel-story-dialog{width:min(100%,570px);display:flex;flex-direction:column}
 .parallel-story-head{min-width:0;padding-inline-end:44px}
 .parallel-story-head .btn{padding:4px 0;display:inline-flex;align-items:center;gap:5px}
