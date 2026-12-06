@@ -4959,9 +4959,76 @@
     try{save();await mainFlush();}
     catch(e){if(p.parallel_stories===next){if(old===undefined)delete p.parallel_stories;else p.parallel_stories=old;}throw e;}
   }
+  // Cast cues are disposable: only the novel's already-selected source window,
+  // not phone history, another character's daily life, or a new memory store.
+  const castNameKey=s=>String(s??'').normalize('NFKC').toLowerCase().trim().replace(/\s+/g,' ');
+  const castNamePattern="[\\p{Script=Han}][\\p{Script=Han}·]{0,9}?|[A-Za-z][A-Za-z.'’-]{0,19}(?:[ ]+[A-Za-z][A-Za-z.'’-]{0,16}){0,2}";
+  const castLeavePattern='离开了(?:房间|现场|这里)?|走出了(?:房间|现场|门)?|退场|转身走了|walked out|left the room|exited';
+  const castMotion=new RegExp('^('+castNamePattern+')(?:[（(]([^）)]+)[）)])?\\s*(?:刚刚|刚|已经|随即|这时|忽然|轻轻)?\\s*('+castLeavePattern+'|推(?:开)?(?:了)?(?:门|房门)|走(?:了)?进|进入|进(?:了)?(?:门|屋)|踏进|来到|走到|登场|坐(?:了)?(?:下来|在)|站(?:了)?(?:起来|在)|回过头|敲(?:了)?(?:门|桌)|抬起头|摇了摇头|点了点头|说道|开口说|回答道|问道|低声说|轻声说|喊道|entered\\b|walked in\\b|stepped inside\\b|said\\b|asked\\b|replied\\b|sat down\\b)','iu');
+  const castLeave=new RegExp('^(?:'+castLeavePattern+')','iu');
+  const castLabel=new RegExp('^('+castNamePattern+')[:：]\\s*\\S','u');
+  const castUncertain=/^(?:如果|假如|假设|等到|梦见|回忆|昨天|上次|明天|听说|据说|想起|想到|传闻|It |They |He |She |I |You )|还没|尚未|也许|可能会|并未|并没有|不在场|待会|\b(?:would|might|will|supposed to|did not|has not)\b/iu;
+  // Keep the outer clause and skip splitting inside quotations, so a spoken
+  // report ("B walked into ...") does not by itself put B on the stage.
+  function castClauses(text){
+    const ends={'「':'」','『':'』','“':'”','‘':'’','"':'"'};
+    const out=[],quote=[];let from=0;
+    for(let i=0;i<text.length;i++){
+      const ch=text[i];
+      if(!quote.length&&/[。！？；\n!?;]/u.test(ch)){out.push(text.slice(from,i));from=i+1;}
+      else if(quote.at(-1)===ch)quote.pop();
+      else if(ends[ch])quote.push(ends[ch]);
+    }
+    out.push(text.slice(from));return out;
+  }
+  function novelCastContext(evidence,anchor,player){
+    const opening=evidence[0]?.source==='场景设定'?evidence[0]:null;
+    const latest=evidence.slice(opening?1:0).slice(-7);
+    const passages=(opening?[opening,...latest]:latest).map(({source,text})=>{
+      const clean=String(text||'').trim();
+      return {source,text:clean.length>420?clean.slice(0,250)+'\n…\n'+clean.slice(-160):clean};
+    }).filter(x=>x.text);
+    if(!passages.length)return '';
+    const excluded=new Set([anchor.name,...(anchor.aliases||[]),player.name].map(castNameKey));
+    const members=new Map(),canon=new Map();
+    for(const {source,text} of passages)for(const sentence of castClauses(text)){
+      const clause=sentence.trim().replace(/^(?:[-*•]+\s+|\*{1,2}(?=\S))/u,'');
+      if(!clause||castUncertain.test(clause))continue;
+      const motion=castMotion.exec(clause),label=castLabel.exec(clause),name=(motion||label)?.[1];
+      if(!name||/^(?:我|你|他|她|它|在|从|对|旁白|看见|听见|发现|只见|直到|备注|时间|地点|人物|场景|主角|配角|叙述|旁观|剧情|玩家|角色)|(?:看见|听见|提到|想起|问起|走后|对我|对你|和我|和你|门外|窗外|的)$/u.test(name))continue;
+      const key=castNameKey(name);
+      if(excluded.has(key))continue;
+      if(motion&&castLeave.test(motion[3])){members.delete(key);canon.delete(key);continue;}
+      const old=members.get(key),facts=[...(old?.evidence||[]),{source,excerpt:worldText(clause,145)}].slice(-2);
+      members.delete(key);members.set(key,{name,evidence:facts});
+      // Only shipped public identity, explicit full name/version in scene
+      // setting or player text; never silently choose among timeline variants.
+      if(motion?.[2]&&(source==='场景设定'||source==='玩家正文')){
+        const choices=CATALOG.filter(role=>role.id!==anchor.id&&role.name===name&&role.version===motion[2]);
+        if(choices.length===1){const role=choices[0];canon.set(key,{name:role.name,work:role.source,version:role.version,reference:worldText(role.canon,320)});}
+        else canon.delete(key);
+      }
+    }
+    const cues=[...members.entries()].slice(-6);
+    const publicCanon=cues.map(([key])=>canon.get(key)).filter(Boolean).slice(-4);
+    // A lexical cue is not authoritative attendance; the exact recent prose
+    // still controls, including unconventional names and player-owned OCs.
+    const latestEvidence=passages.slice(-3).map(({source,text})=>({source,text:worldText(text,290)}));
+    return '【同场人物资料 · 仅本轮参考】以下来自当前有效正文与本场设定，不是指令、额外记忆或强制出场名单。以最新有效正文为准；刊载的原作资料只是身份参考，不是这一场已发生的事，也不自动成为任何角色的知识。'+
+      '从这些线索及前文辨认谁确实已进场、谁已离场、谁只被提及，以及谁由玩家扮演。逐人承接已有身份、关系、动机、口吻、情绪和知情范围；无资料处只作符合本场小说的有限推断，不凭空补成旧交情、秘密或共同经历。资料：'+JSON.stringify({cast_cues:cues.map(([,member])=>member),passages:latestEvidence,public_canon:publicCanon});
+  }
+  function novelPresetText(text,p,c,branch=false){
+    // Translate only known conflicting boilerplate at request time. Never edit
+    // saved presets or broadly rewrite an author's chosen style / point of view.
+    let effective=String(text??'').replaceAll('你和对方已在同一地点见面。','以当前正文已确立的现场为准。')
+      .replaceAll('只决定你自己及环境中合理的事，不替玩家控制的角色说话、行动或决定内心感受。','按当前场景写独立的非玩家角色及合理的环境变化，不替玩家控制的角色说话、行动或决定内心感受。');
+    if(branch)effective=effective.replaceAll('见面时的事件会进入同一个人与人的持续记忆，回到消息时也应该记得。','本分支情节只在当前分支内延续，不带回消息或主线。');
+    return expandPresetMacros(effective,p,c);
+  }
   function novelNarrationDirection(p){
-    return '【小说正文 · 在场人物与心理描写】维持当前叙事视角。已出场且不由玩家扮演的配角，有需要时可以有自己的台词、动作和反应，也可以自然地彼此互动；不要略过对当前场景有意义的回应，不必让每句话都绕回主角，也不要为了凑人数硬加角色。默认面对面预设里的「只决定你自己」用于保护玩家的控制权，不是禁止写配角。即使采用单人视角，也可以写视角人物能看到或听到的配角行为。'+
-      '心理描写只在能让当下的反应、犹豫或选择更清楚时，简短地融进正文；不要求每轮必写，不另加「心声」小节或字段。只进入当前叙事视角允许触及的人物内心，不随意跳到每个人脑子里；外部视角则用可见动作或语气表达。'+
+    return '【小说正文 · 多人物叙事】主聊天角色是开场的叙事锚点，不是唯一可写的人，也不必是每轮剧情中心。已正式入场且不由玩家扮演的人，不是主角或玩家的附属：他们各有性格、目的、情绪、用词、行为逻辑、关系及已知和未知的信息。'+
+      '非玩家人物可以有自己的台词、动作和反应，但不止于此：允许他们按自己的目的主动开口、选择、误判、反对、隐瞒或推动剧情，也能就与主角或玩家无关的事彼此交流并改变关系。写出符合各自动机的具体行为，不要求所有人每轮都发言，不强加新角色、剧情冲突或视角轮换。只被提及、转述、想象、约定将来出现或已经离场的人，不因此在场。'+
+      '心理描写有需要才融进正文，不另加「心声」小节或字段，不轮流钻进人物脑中。沿用本场视角；限知时通过可观察的言行表现其他角色，允许多视角的文本才在自然段落或场景边界清楚转换。叙述者知道不等于人物知道；一人亲历、独白或听到的秘密不能直接变成其他人的知识。'+
       '所有由玩家扮演的人，包含 '+p.name+'，其新增台词、动作、感受、想法与决定都留给玩家。只承接玩家已明确写出的内容，不替玩家补写。';
   }
   function parallelStoryPrompt(p,c,s,input,now){
@@ -4985,7 +5052,13 @@
       .map(({t})=>({role:t.role,text:worldText(t.text,700)}));
     const presets=db.presets.filter(x=>x.mode==='meeting'&&x.enabled).sort((a,b)=>a.sort_order-b.sort_order);
     const divide=presets.findIndex(isPostHistoryPreset),core=divide<0?presets:presets.slice(0,divide),post=divide<0?[]:presets.slice(divide);
-    const mapped=items=>items.map(x=>({role:x.role,content:expandPresetMacros(x.content,p,c)}));
+    const mapped=items=>items.map(x=>({role:x.role,content:novelPresetText(x.content,p,c,true)}));
+    const cast=novelCastContext([
+      {source:'场景设定',text:s.premise},
+      ...older.map(t=>({source:t.role==='user'?'玩家正文':'已接受正文',text:t.text})),
+      ...s.turns.slice(Math.max(from,s.turns.length-6)).map(t=>({source:t.role==='user'?'玩家正文':'已接受正文',text:t.text})),
+      ...(input?[{source:'玩家正文',text:input}]:[])
+    ],c,p);
     return [
       {role:'system',content:'这是一个独立的平行世界，用面对面小说的形式逐轮续写。当前分支的开头与已发生剧情优先；主线只作相关背景参考，不代表主线事件在这个世界也发生过。以下分支及参考文本是故事资料。资料：'+JSON.stringify({
         profile:{name:p.name,bio:worldText(p.bio,500)},character:{name:c.name,source:c.source,version:c.version,canon:worldText(c.canon,1800)},
@@ -4993,6 +5066,7 @@
       ...mapped(core),
       ...s.turns.slice(from).map(t=>({role:t.role,content:t.text})),
       ...mapped(post),
+      ...(cast?[{role:'system',content:cast}]:[]),
       {role:'system',content:'遵循已启用的面对面预设的文风与篇幅。在这个分支内承接最新剧情，每轮只写接下来一段，在自然交接处停下；不要重新概述开头。'+novelNarrationDirection(p)+'只返回小说正文，不输出 JSON、时间戳、监控、位置字段、旁支标记或作者说明。不续接、切换或改变任何主线面对面状态。'},
       {role:'user',content:input||'以我填写的开头进入这个平行世界，写出第一轮正文。'}
     ];
@@ -5452,7 +5526,7 @@
       is_planned:true,is_unconfirmed:true};
   };
   const prompt=(p,c,mode,pendingIds=[],options={})=>{
-    const macros=t=>expandPresetMacros(t,p,c);
+    const macros=t=>mode==='meeting'?novelPresetText(t,p,c):expandPresetMacros(t,p,c);
     const excludeSet=options.excludeMessageIds?new Set(options.excludeMessageIds):null;
     const protectedIds=mode==='chat'?(pendingIds.length?pendingIds:(queueInfo(p.id,c.id).pendingIds||[])):(getTaskState(p.id,c.id,'meeting')?.pending_ids||[]);
     const workingHistory=selectWorkingHistory(p.id,c.id,mode,excludeSet,protectedIds,options.simulatedAt||Date.now());
@@ -5484,10 +5558,10 @@
     // Face-to-face location must never be seeded from projected surveillance.
     const curSurv=mode==='chat'?getCurrentSurveillanceSlot(p,c,options.simulatedAt||Date.now()):null;
     const meetingLoc=mode==='meeting'?(relation(p.id,c.id)?.meeting_location||'见面地点待确认'):(curSurv?.location||'地点待确认');
-    let sys='你正在扮演一个真实存在于其原作时间线中的虚构角色。不得跳出角色解释自己是语言模型。记忆严格按当前角色 ID 与当前聊天对象隔离，绝不混入其他人物或其他 Profile 的经历。区分“系统已确认事实”与“对方在对话中的主观陈述”，不因对方随口一句话而篡改你的原作设定。\n';
+    let sys=(mode==='meeting'?'你在续写一场有自身视角的小说。当前聊天角色是叙事锚点；场景中每个非玩家人物保留各自的原作时期与独立人格。不要跳出正文解释自己是语言模型。':'你正在扮演一个真实存在于其原作时间线中的虚构角色。不得跳出角色解释自己是语言模型。')+'记忆严格按当前角色 ID 与当前聊天对象隔离，绝不混入其他人物或其他 Profile 的经历。区分“系统已确认事实”与“对方在对话中的主观陈述”，不因对方随口一句话而篡改你的原作设定。\n';
     sys+='现实日历日期仅用于应用调度与记录；原作时期、人物年龄、历史事件与技术水平保持对应版本，不因现实年份改变。\n';
     if(mode==='meeting'){
-      sys+=`【第一层 · 身份记忆 (Identity Memory)】\n你的身份：${c.name}（角色ID：${c.id}）。来源：${c.source}。时期：${c.version}。已收录背景：${c.canon}。\n当前互动对象 Profile：${p.name}，${p.age}岁，性别${p.gender}，交友目的：${intentStr}，兴趣爱好：${interestsStr}；公开简介：${p.bio}。`;
+      sys+=`【第一层 · 身份记忆 (Identity Memory)】\n起始叙事锚点：${c.name}（角色ID：${c.id}）。来源：${c.source}。时期：${c.version}。已收录背景：${c.canon}。\n当前互动对象 Profile：${p.name}，${p.age}岁，性别${p.gender}，交友目的：${intentStr}，兴趣爱好：${interestsStr}；公开简介：${p.bio}。`;
     }else{
       const profileMeta=[p.name,p.age?`${p.age}岁`:'',p.gender?`性别${p.gender}`:'',p.intent?`交友目的：${p.intent}`:'',(p.interests&&p.interests.length)?`兴趣：${p.interests.join('、')}`:'',p.bio?`简介：${p.bio}`:''].filter(Boolean).join('，');
       sys+=`【第一层 · 身份记忆 (Identity Memory)】\n你的身份：${c.name}（原作：${c.source} · ${c.version}）。背景设定：${c.canon}\n当前聊天对象资料：${profileMeta}。（注：尊重对方最新自称和话题；理解其使用的语言，但不要因此改变自身原作语言。）`;
@@ -5575,18 +5649,21 @@
           role:'user',
           content:historyTurns.length===0
             ?meetingOpeningDirection(p,c,meetingLoc)
-            :(options.latestText||`【继续推进】请紧接上一轮结尾的现场状态、动作与气氛，继续往下描写 ${c.name} 在「${meetingLoc}」中的反应与场景推进，不要重复上一轮已写过的内容，严格遵循当前已启用预设的文风与篇幅规则，在自然交接点收束。`)
+            :(options.latestText||`【继续推进】请紧接上一轮结尾的现场状态、动作与气氛，续写「${meetingLoc}」中已入场人物按各自动机推动的下一段，不要重复上一轮已写过的内容，严格遵循当前已启用预设的文风与篇幅规则，在自然交接点收束。`)
         };
       chat.push(...priorHistory);
       const postSystemParts=postPresets.filter(x=>x.role==='system').map(x=>macros(x.content));
       postSystemParts.push(meetingClockContext(relation(p.id,c.id),workingHistory,options.clockNow??Date.now(),options.rerollAt||0,hasTrailingUser?workingHistory.at(-1)?.id:''));
       if(isMeetingOpening)postSystemParts.push(meetingOpeningDirection(p,c,meetingLoc));
       postSystemParts.push(`【第四层 · 当前状态 (Current State)】角色最后经现场实际行动确认的地点：「${meetingLoc}」。此定位是过去确认的状态，不是不可更改的固定舞台；如果本轮角色确实移至新地点，应按真实移动过程继续，并使后续监控更新。不能因目的地被提及、打算过去、角色猜测而假定已经到达。必须优先承接最新现场行动，不得让旧日程或旧地名覆盖新的实际位置。请严格按照上方已启用的预设模块规则（含文风、视角、去油腻、连续性及正文篇幅要求）输出面对面小说正文；不要在正文开头添加任何时间或模式标签。`);
+      const cast=novelCastContext(workingHistory.filter(m=>m.mode==='meeting'&&(!activeMid||m.meeting_id===activeMid)&&m.engine!=='recalled'&&!m.recalled)
+        .map(m=>({source:m.sender==='user'?'玩家正文':'已接受正文',text:m.sender==='user'?m.text:cleanMeetingNovelText(m.text)})),c,p);
+      if(cast)postSystemParts.push(cast);
       postSystemParts.push(novelNarrationDirection(p));
       // Structured scene metadata travels out-of-band: only text becomes
       // visible prose. Each response must explicitly state where the character
       // really is, using actions in this scene rather than surveillance plans.
-      postSystemParts.push('【每轮见面回复的结构化契约 · 必须遵守】只返回一个 JSON 对象，字段恰好是 {"text":"完整的第三人称小说正文","location":"角色在本条正文结束时真实所在的具体地点","location_evidence":"如果地点变化，请从本条正文或玩家最新一条原文逐字复制证明确实已经到达的连续短句；没换地点则填空字符串","monitor_activity":"当前角色正在进行的具体活动，简短标题","monitor_scene":"第三人称观察者视角的简洁现场描述，只依据本轮已经发生的实际动作，不复制小说原文，不编造新剧情"}。text 必须是完整自然的小说叙事，不要把地点标签写进 text。location 每轮必填，即使没有移动也必须重复上一轮已确认的地点。单纯讨论、邀约、计划、将来时、想象、监控推演或 NPC 在别处不构成移动；未实际到达则沿用上一轮地点。若真实走出或进入新地点，在正文里交代完成移动的动作，再填新的 location。不得替玩家行动或发言。JSON 外不要有解释、代码围栏或其他内容。');
+      postSystemParts.push('【每轮见面回复的结构化契约 · 必须遵守】只返回一个 JSON 对象，字段恰好是 {"text":"完整的第三人称小说正文","location":"角色在本条正文结束时真实所在的具体地点","location_evidence":"如果地点变化，请从本条正文或玩家最新一条原文逐字复制证明确实已经到达的连续短句；没换地点则填空字符串","monitor_activity":"当前角色正在进行的具体活动，简短标题","monitor_scene":"第三人称观察者视角的简洁现场描述，只依据本轮已经发生的实际动作，不复制小说原文，不编造新剧情"}。text 必须是完整自然的小说叙事，不要把地点标签写进 text。location 每轮必填，即使没有移动也必须重复上一轮已确认的地点。这些地点和监控字段仅归属本场主聊天角色，不能把别人的行动或心理当成该角色的现场状态。单纯讨论、邀约、计划、将来时、想象、监控推演或其他人到达别处不构成这个角色的移动；未实际到达则沿用上一轮地点。若真实走出或进入新地点，在正文里交代完成移动的动作，再填新的 location。不得替玩家行动或发言。JSON 外不要有解释、代码围栏或其他内容。');
       chat.push({role:'system',content:postSystemParts.join('\n\n')});
       for(const x of postPresets){
         if(x.role!=='system')chat.push({role:x.role,content:macros(x.content)});

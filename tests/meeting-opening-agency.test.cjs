@@ -22,7 +22,7 @@ function boot(){
   let matched=false;
   for(let i=0;i<15;i++)if((await e.request('/swipe',{...pair,direction:'right'})).matched){matched=true;break;}
   assert(matched,'fixture must be matched');
-  const prior=await e.request('/message',{...pair,text:'在咖啡馆碰面吧，我快到了'});
+  const prior=await e.request('/message',{...pair,text:'在咖啡馆碰面吧，我快到了。Ada Wong（Resident Evil 4 · 2004）推门进了之前那家店。'});
   assert.equal(prior.mode,'chat');
   await e.request('/settings',{base_url:'https://example.com/v1',api_key:'fake-key',model:'mock-model'});
   const opening=await e.request('/mode',{...pair,mode:'meeting',location:'咖啡馆',triggerOpening:true});
@@ -30,12 +30,15 @@ function boot(){
   const ms=requests.at(-1).messages;
   const assertNovelWriting=turns=>{
     const text=turns.filter(turn=>turn.role==='system').map(turn=>turn.content).join('\n');
-    assert.match(text,/配角.{0,40}自己的台词、动作和反应/);
-    assert.match(text,/心理描写.{0,55}融进正文/);
+    assert.match(text,/主聊天角色是开场的叙事锚点/);
+    assert.match(text,/心理描写有需要才融进正文/);
     assert.match(text,/不另加「心声」小节或字段/);
     assert.match(text,/包含 Lin，其新增台词、动作、感受、想法与决定都留给玩家/);
     assert.match(text,/只返回一个 JSON 对象/);
-    assert(!text.includes('只决定 Leon S. Kennedy 自己与环境中合理的事'));
+    assert.match(text,/主动开口、选择、误判、反对、隐瞒或推动剧情/);
+    assert.match(text,/叙述者知道不等于人物知道/);
+    assert(!text.includes('只决定你自己及环境中合理的事'));
+    assert.match(text,/仅归属本场主聊天角色/);
   };
   assertNovelWriting(ms);
 
@@ -53,10 +56,26 @@ function boot(){
   assert(rm.some(x=>x.role==='system'&&x.content.includes('首次接触由玩家决定')),'reroll of opening must stay observational');
   assert(!JSON.stringify(rm).includes('窗外的雨还没停'),'reroll must not see discarded original');
   generated='Leon抬起头，看见Lin已经来到桌边，神情里闪过笑意。';
-  const msg=await e.request('/message',{...pair,text:'我走到桌边，轻声跟他打了个招呼'});
+  const msg=await e.request('/message',{...pair,text:'我走到桌边。Carlos Oliveira（Resident Evil 3 · 1998）推门进来，想拿回钥匙。老板娘低声说：“钥匙先放这儿。”她怕他错过夜班。Carlos只知道钥匙在柜台，不知道老板娘藏了备用钥匙。我们在谈Claire Redfield（Resident Evil 2 · 1998），她没有来。老板娘说道：“Ada Wong（Resident Evil 4 · 2004）推门进来。那是昨天的事。”'});
   assert(msg.reply);
   const later=requests.at(-1).messages;
   assertNovelWriting(later);
+  const castOf=messages=>JSON.parse(messages.filter(m=>m.role==='system').map(m=>m.content).join('\n').match(/【同场人物资料[^\n]*资料：(\{[^\n]*\})/)[1]);
+  const cast=castOf(later);
+  assert.deepEqual(cast.public_canon.map(c=>c.name),['Carlos Oliveira']);
+  assert.deepEqual(cast.cast_cues.map(c=>c.name),['Carlos Oliveira','老板娘']);
+  assert.match(JSON.stringify(cast),/老板娘.*夜班/);
+  assert.match(JSON.stringify(cast),/Carlos只知道钥匙在柜台/);
+  assert.doesNotMatch(JSON.stringify(cast),/之前那家店/,'previous SMS is not evidence of the active cast');
+  const presets=await e.request('/presets',{});
+  assert.match(presets.entries.find(p=>p.mode==='meeting'&&p.name==='面对面 · 小说模式').content,/只决定你自己/,'saved presets are unmodified');
+  generated='Carlos把伞放下。老板娘把钥匙往里推了推。仅存在于重抽前的废弃人选。';
+  const continued=await e.request('/reply',pair);
+  assert(continued.reply);
+  assert.match(requests.at(-1).messages.at(-1).content,/已入场人物按各自动机/);
+  generated='老板娘没有交出钥匙。';
+  await e.request('/message-regenerate',{...pair,messageId:continued.reply.id});
+  assert.doesNotMatch(JSON.stringify(castOf(requests.at(-1).messages)),/废弃人选/);
   assert(!later.some(x=>x.role==='system'&&x.content.includes('首次接触由玩家决定')),'opening restriction must end after player action');
   const old=JSON.parse(e.exportData()).data;
   assert.equal(old.messages.filter(m=>m.mode==='meeting'&&m.sender==='user').length,1);

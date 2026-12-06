@@ -86,7 +86,7 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  await assert.rejects(change('inject',{id:template,characterIds:[otherCid]}),/有效/);
  const w=await e.request('/world-anomaly',{profileId:pid,action:'create',name:'先开的全局规则',description:'现行规则不会自动写入平行世界。'});
  await e.request('/world-anomaly',{profileId:pid,action:'toggle',id:w.rules[0].id,active:true,expectedRevision:w.revision});
- const text='雨下了一夜。唱片在便利店里转起来。',premise='在雨夜的便利店，又听见那张唱片',continuation='我把深蓝色的钥匙放在桌上。';
+ const text='雨下了一夜。唱片在便利店里转起来。',premise='在雨夜的便利店，又听见那张唱片。Carlos Oliveira（Resident Evil 3 · 1998）走进店里要取回钥匙。守店人开口说：“我得留下钥匙锁库房。”Carlos不知店主有备用钥匙。',continuation='我把深蓝色的钥匙放在桌上。';
  const pReq=(action,v={},who=pid)=>e.request('/parallel-story',{profileId:who,action,...v});
  await e.request('/preset',{mode:'meeting',role:'system',enabled:true,name:'面对面文风',content:'PRESET_MEETING_STYLE {{char}} 与 {{user}}'});
  await e.request('/preset',{mode:'meeting',role:'system',enabled:false,name:'禁用测试',content:'DISABLED_MEETING_STYLE'});
@@ -119,11 +119,17 @@ const pid='p-sticker',cid='re-game:leon:re6',payload={profileId:pid,characterId:
  assert.match(JSON.stringify(calls.at(-1).messages),new RegExp(text));
  assert.equal(calls.at(-1).messages.at(-1).content,continuation);
  const novel=calls.at(-1).messages.filter(m=>m.role==='system').map(m=>m.content).join('\n');
- assert.match(novel,/配角.{0,40}自己的台词、动作和反应/);
- assert.match(novel,/心理描写.{0,55}融进正文/);
+ assert.match(novel,/主聊天角色是开场的叙事锚点/);
+ assert.match(novel,/心理描写有需要才融进正文/);
  assert.match(novel,/不另加「心声」小节或字段/);
  assert.match(novel,/其新增台词、动作、感受、想法与决定都留给玩家/);
  assert.match(novel,/只返回小说正文/);
+ const cast=JSON.parse(novel.match(/【同场人物资料[^\n]*资料：(\{[^\n]*\})/)[1]);
+ assert.deepEqual(cast.public_canon.map(x=>x.name),['Carlos Oliveira']);
+ assert.deepEqual(cast.cast_cues.map(x=>x.name),['Carlos Oliveira','守店人']);
+ assert.match(JSON.stringify(cast),/我得留下钥匙锁库房/);
+ assert.doesNotMatch(JSON.stringify(cast),/OTHER_PROFILE_SECRET|shared-proof|上回一起整理纸箱|月球山脊/);
+ assert.doesNotMatch(novel,/见面时的事件会进入同一个人与人的持续记忆/);
 
  assert.equal(calls.length,callsBefore+3,'one call per explicit generation attempt');
  assert.deepEqual(withoutStories(main()),before,'story content never changes mainline collections, relation, or other Profile fields');
