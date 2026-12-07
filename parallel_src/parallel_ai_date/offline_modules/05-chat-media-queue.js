@@ -763,7 +763,7 @@
         if(memoryMutationEpoch(p.id,c.id)===memoryEpoch)txt=await verifyGeneratedMeetingDetail(p,c,msgs,txt,{
           profile:p,character:c,simulatedAt,
           task_id:taskId,retry_of_task_id:retryOfTaskId,attempt,
-          background:Boolean(retryOpts.background),signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
+          impressionReply:true,onImpressionReply:value=>{impressionCandidate=value;},background:Boolean(retryOpts.background),signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
         });
         worldAssertCurrent(turnWorld);
         engine='live';

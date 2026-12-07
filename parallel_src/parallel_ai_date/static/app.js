@@ -620,7 +620,7 @@ async function openWorldAnomalies(tab='rules'){
 function renderWorldAnomalies(pid,data){
   const p=state.profiles.find(x=>x.id===pid);if(!p||state.activeId!==pid)return;
   p.world_anomalies={...(p.world_anomalies||{}),rules:data.rules,revision:data.revision};renderWorldEntry();
-  modal(worldToolkitTabs('rules')+'<div class="kicker">WORLD ANOMALIES</div><h2>世界扰动</h2><p class="caption">改变 '+esc(p.name)+' 所处世界的规则。开关影响所有角色与互动模式；角色会在下一次自然生成时感知变化。</p><div class="world-rule-list">'+(data.rules.length?data.rules.map(r=>'<div class="world-rule"><div class="world-rule-text"><b>'+esc(r.name)+'</b><small>'+esc(r.description)+'</small><span class="world-rule-status">'+(r.active?'正在影响世界':'未激活')+'</span></div><button type="button" role="switch" aria-checked="'+String(r.active)+'" class="world-switch" data-world-id="'+esc(r.id)+'" aria-label="'+esc(r.name)+'"><span></span></button></div>').join(''):'<div class="world-empty">目前没有世界扰动。创建一个设定，等你想玩的时候再开启。</div>')+'</div><div class="world-create"><h3>新建世界扰动</h3><div class="field"><label for="world-name">名称</label><input id="world-name" maxlength="60" placeholder="例如：兽化"></div><div class="field"><label for="world-description">世界观设定</label><textarea id="world-description" rows="4" maxlength="1600" placeholder="例如：所有角色长出符合自己气质的兽耳和兽尾。"></textarea></div><p class="caption">新设定默认关闭，不需要填写开启或关闭时的反应。</p></div>','<button type="button" class="btn ghost" data-action="close-modal">关闭</button><button type="button" class="btn primary" id="world-create-btn">创建</button>');
+  modal(worldToolkitTabs('rules')+'<div class="kicker">WORLD ANOMALIES</div><h2>世界扰动</h2><p class="caption">改变 '+esc(p.name)+' 所处世界的规则。开关影响所有角色与互动模式；开启和关闭都会在角色下一次自然生成时感知；已有监控会逐个刷新，保留过去记录。</p><div class="world-rule-list">'+(data.rules.length?data.rules.map(r=>'<div class="world-rule"><div class="world-rule-text"><b>'+esc(r.name)+'</b><small>'+esc(r.description)+'</small><span class="world-rule-status">'+(r.active?'正在影响世界':'未激活')+'</span></div><button type="button" role="switch" aria-checked="'+String(r.active)+'" class="world-switch" data-world-id="'+esc(r.id)+'" aria-label="'+esc(r.name)+'"><span></span></button></div>').join(''):'<div class="world-empty">目前没有世界扰动。创建一个设定，等你想玩的时候再开启。</div>')+'</div><div class="world-create"><h3>新建世界扰动</h3><div class="field"><label for="world-name">名称</label><input id="world-name" maxlength="60" placeholder="例如：兽化"></div><div class="field"><label for="world-description">世界观设定</label><textarea id="world-description" rows="4" maxlength="1600" placeholder="例如：所有角色长出符合自己气质的兽耳和兽尾。"></textarea></div><p class="caption">新设定默认关闭，不需要填写开启或关闭时的反应。</p></div>','<button type="button" class="btn ghost" data-action="close-modal">关闭</button><button type="button" class="btn primary" id="world-create-btn">创建</button>');
   bindWorldToolkitTabs(pid);
   const epoch=modalRequestSeq;let busy=false;
   const mutate=async(action)=>{
@@ -651,7 +651,7 @@ function renderMemoryImpressions(pid,data,selectedId='',notice='',previousPicks=
     const picked=new Set(previousPicks);
     const picks=data.characters.map(c=>{
       const done=current.recipients.includes(c.id);
-      return '<label class="world-recipient'+(done?' is-delivered':'')+'"><input type="checkbox" value="'+esc(c.id)+'" data-impression-recipient'+(done?' disabled':picked.has(c.id)?' checked':'')+'><span>'+esc(c.name)+' <small>'+esc(c.source)+'</small></span>'+(done?'<small class="impression-receipt">'+(received.get(c.id)?'已接收':'待下次回复')+'</small>':'')+'</label>';
+      return '<label class="world-recipient'+(done?' is-delivered':'')+'"><input type="checkbox" value="'+esc(c.id)+'" data-impression-recipient'+(done?' disabled':picked.has(c.id)?' checked':'')+'><span>'+esc(c.name)+' <small>'+esc(c.source)+'</small></span>'+(done?'<small class="impression-receipt">'+(received.get(c.id)?'已消化':'待消化')+'</small>':'')+'</label>';
     }).join('');
     modal('<button type="button" class="btn ghost impression-back" id="impression-back">‹ 返回记忆列表</button><div class="kicker">MEMORY IMPRESSIONS</div><h2>记忆详情</h2>'+
       '<p class="caption">修改只影响以后注入的版本。已经给出去的不会改变。</p>'+fields(current)+
@@ -687,7 +687,7 @@ function renderMemoryImpressions(pid,data,selectedId='',notice='',previousPicks=
     try{
       const next=await api('/memory-impression',{profileId:pid,expectedRevision:data.revision,action,id:current?.id,...values});
       if(!isCurrent())return;
-      const message={create:'草稿已保存。点上面的条目选角色注入。',edit:'已保存。修改只用于以后的注入。',delete:'条目已删除，之前的注入仍然保留。',inject:'已注入。角色会在下次正常回复时自己消化。'};
+      const message={create:'草稿已保存。点上面的条目选角色注入。',edit:'已保存。修改只用于以后的注入。',delete:'条目已删除，之前的注入仍然保留。',inject:'已注入。角色会在后续正常互动中自行消化，未处理前保持待消化。'};
       renderMemoryImpressions(pid,next,action==='create'||action==='delete'?'':current?.id,message[action],action==='edit'?selected:[]);
       if(action==='inject')$('impression-summary')?.parentElement?.setAttribute('open','');
     }catch(e){if(isCurrent()){status.textContent=e.message;controls.forEach(el=>el.disabled=false);}}

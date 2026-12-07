@@ -268,9 +268,9 @@
     session.busy=true;
     session.controller=typeof AbortController!=='undefined'?new AbortController():null;
     try{
-      let response,worldRaw='';const turnWorld=worldPlan(p,c.id);
+      let response,worldRaw='',impressionCandidate=null;const turnWorld=worldPlan(p,c.id);
       if(pub().mode==='demo')response={action:opening?'accept':'speak',original:opening?'Hey, what’s up?':'I’m listening.',zh:opening?'嘿，怎么了？':'我在听。',audio:opening?'他的语气很轻松。':'他稍稍停顿。',location:'',activity:'语音通话',scene:''};
-      else response=parseVoiceCallResult(worldRaw=await llm(voiceCallPrompt(p,c,card,opening),{profile:p,character:c,mode:'call',entry_point:card.call_record.kind==='video'?(opening?'video_call_open':'video_call_turn'):(opening?'voice_call_open':'voice_call_turn'),json_mode:true,omit_response_format:true,signal:session.controller?.signal}),card.call_record.kind||'voice');
+      else response=parseVoiceCallResult(worldRaw=await llm(voiceCallPrompt(p,c,card,opening),{profile:p,character:c,mode:'call',impressionReply:true,onImpressionReply:value=>{impressionCandidate=value;},entry_point:card.call_record.kind==='video'?(opening?'video_call_open':'video_call_turn'):(opening?'voice_call_open':'voice_call_turn'),json_mode:true,omit_response_format:true,signal:session.controller?.signal}),card.call_record.kind||'voice');
       if(pub().mode==='demo'&&card.call_record.kind==='video'){response.visual=opening?'镜头接通，对方看向屏幕，轻轻笑了笑，语气轻松。':'对方微微偏头，专注地看着屏幕，稍稍停顿。';response.audio='';response.activity='视频通话';}
       if(opening){const remaining=2500-(Date.now()-Date.parse(card.call_record.started_at));if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));}
       if(!callActive(session)||callCard(p.id,c.id,session.id)!==card)return {discarded:true};
@@ -283,7 +283,7 @@
       rec.activity=response.activity;rec.scene=response.scene;
       // A connected call is actual phone activity, but never a face-to-face visit.
       reconcilePhoneActivity(p.id,c.id,Date.now());
-      if(response.original||response.visual||response.audio)addVoiceCallEntry(p,c,card,'ai',response.original,response.zh,response.visual,response.audio);
+      if(response.original||response.visual||response.audio){const entry=addVoiceCallEntry(p,c,card,'ai',response.original,response.zh,response.visual,response.audio);impressionAccept(p,c,impressionCandidate,worldRaw,[],{id:card.id,index:rec.entries.length-1,at:entry.at,text:callEntryBody(entry)});}
       if(worldRaw)worldAccept(p,c,worldRaw,[response.visual,response.audio,response.original].filter(Boolean).join(' '));
       card.text=callText(card,p,c);save();
       if(response.action==='hangup')return {call:finishVoiceCall(session,'ended','对方已挂断')};
@@ -384,7 +384,7 @@
         txt=await llm(compiled,replyOptions);
         if(mode==='chat'&&memoryMutationEpoch(p.id,c.id)===memoryEpoch)txt=await verifyGeneratedMeetingDetail(p,c,compiled,txt,{
           profile:p,character:c,task_id:taskId,
-          retry_of_task_id:retryOfTaskId,attempt,signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
+          retry_of_task_id:retryOfTaskId,attempt,impressionReply:true,onImpressionReply:value=>{impressionCandidate=value;},signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
         });
         if(mode==='meeting'){
           const known=activeMeetingLocationHistory(p,c).at(-1)?.location||
@@ -584,13 +584,13 @@
     const previousLast=messagesOf(p.id,c.id).at(-1)?.id||'',memoryEpoch=memoryMutationEpoch(p.id,c.id),memoryInputs=new Set();
     if(unresolvedMem&&!memoryItemSourceValid(unresolvedMem,memoryProjection(p.id,c.id)))unresolvedMem=null;
     if(unresolvedMem)for(const id of unresolvedMem.raw_msg_ids||[])memoryInputs.add(id);
-    let engine='demo',txt='';
+    let engine='demo',txt='',impressionCandidate=null;const turnWorld=worldPlan(p,c.id);
     if(curMode==='live'){
       try{
         const ms=prompt(p,c,'chat',[],{entry_point:'chat_proactive',onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))});
         const memHint=farewellPlan?'你刚刚突然收到一条符合原作身份的消息、电话或通知，因此即将在 '+chatClockLabel(Date.parse(farewellPlan.at))+' 起因自身事务暂时无法联系。用自然的1至2条消息提前说明原因、简单道别，仍给对方回应空间。不许编造共同经历、提及系统、分手、索取承诺或要求见面。':reconnecting?'你最近有自己的事务，未能联系对方。先自然交代自身原因，再简单问候。':unresolvedMem?`你翻看手机时，想起你们之前未聊完的话题或约定：「${unresolvedMem.summary}」。`:'你在自己的世界里想自然联系对方：可以是自身生活、偶然联想、确实参与过且值得分享的广场互动或任何符合当下的理由；不必提广场，不必重复之前聊过的话题，不编造刚做完的事情。';
         ms.push({role:'user',content:`【系统事件：角色主动发消息（${reason==='promise'?'记得约定与未完话题':'日常主动破冰'}）】当前手机本地时刻是 ${chatClockLabel(Date.now())}。距离你们上次联系已经过了一段时间，${p.name} 还没有发来新消息。${memHint}必须遵守当前钟点：凌晨绝不是上午或中午；不要推断对方已经醒来、已起床或睡到了中午。不要把旧约定当成已经发生的共同经历。请以完全符合 ${c.name} 原作性格与当前关系状态的方式，主动给 ${p.name} 发 1～2 条自然的手机消息（按系统规定的 JSON 气泡格式返回，不要写旁白，不要像客服问候）。`});
-        txt=await llm(ms,{profile:p,character:c,mode:'chat',entry_point:'chat_proactive',background:isBackground});
+        txt=await llm(ms,{profile:p,character:c,mode:'chat',entry_point:'chat_proactive',impressionReply:true,onImpressionReply:value=>{impressionCandidate=value;},background:isBackground});
         engine='live';
         clearBgError(p.id,c.id,'chat_proactive');
       }catch(e){
@@ -615,7 +615,7 @@
     // M10: the asynchronous model call can outlive a user reply, a switch
     // to meeting mode, or the start of quiet hours. Revalidate *before* write.
     const latestRows=messagesOf(p.id,c.id);
-    if(currentVoiceCall(p.id,c.id)||(latestRows.at(-1)?.id||'')!==previousLast||memoryMutationEpoch(p.id,c.id)!==memoryEpoch)
+    if(!worldCurrent(turnWorld)||currentVoiceCall(p.id,c.id)||(latestRows.at(-1)?.id||'')!==previousLast||memoryMutationEpoch(p.id,c.id)!==memoryEpoch)
       return {replies:[],skipped:'conversation-changed'};
     const currentRel=relation(p.id,c.id);
     if(!currentRel||characterFrozen(p.id,c.id)||epoch!==freezeEpoch(p.id,c.id)||currentRel.status!=='matched'||currentRel.mode!=='chat'||(farewellPlan&&currentRel.freeze_schedule?.id!==farewellPlan.id))
@@ -636,7 +636,7 @@
     const replies=writeChatReplyRows(p,c,rows,engine);
     bindReplyMemorySources(p,c,replies,memoryInputs);
     if(replies.length)recordRemoteAdvance(currentRel,remotePlanId,notice);
-    if(replies.length&&engine==='live')worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));
+    if(replies.length&&engine==='live'){worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));impressionAccept(p,c,impressionCandidate,txt,replies);}
     const lastReply=replies[replies.length-1]||null;
     if(lastReply){
       const combinedTxt=replies.map(m=>m.text).join(' / ');

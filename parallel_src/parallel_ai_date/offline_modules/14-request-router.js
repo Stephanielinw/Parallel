@@ -664,7 +664,9 @@
         const eligible=Object.values(db.relations).filter(r=>r.profile_id===p.id&&r.status==='matched'&&r.mode==='chat'&&!characterFrozen(p.id,r.character_id)&&!currentVoiceCall(p.id,r.character_id));
         for(const r of eligible){const c=byId.get(r.character_id),rec=c&&db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[localDateStr(now)];if(rec&&advanceSurveillanceLife(p,c,rec,now))changed=true;}
         if(changed)save();
-        // Advance already saved events without asking the model for new plans.
+        // Replan one existing stale monitor per tick; never fan out paid calls.
+        const refresh=eligible.find(r=>{const c=byId.get(r.character_id),rec=c&&db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[localDateStr(now)];return worldMonitorStale(p,rec)&&!(Number(rec.daily_surveillance_retry_at||0)>now)&&!pendingDailyLife.has(pairKey(p.id,c.id)+'|'+localDateStr(now))&&!pendingPostMeetingPlans.has(pairKey(p.id,c.id));});
+        if(refresh){const c=byId.get(refresh.character_id);await ensureLiveSurveillance(p,c,false,localDateStr(now),true,false);changed=true;}
         return {changed};
       }
       case '/surveillance':{

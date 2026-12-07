@@ -200,7 +200,7 @@
     }
     // Older saved builds may still contain the 09:51–23:59 placeholder.
     // Display it as unknown whereabouts, never as a verified 13:00 scene.
-    const display=markProvisionalLocation(active);
+    const display=worldMonitorStale(p,rec)&&!['meeting','chat_update','life_simulation'].includes(active?.source)?{...active,location:'地点待核实',status:'世界变化待同步',activity:'等待更新生活安排',scene:'',is_unconfirmed:true,source:'unverified'}:markProvisionalLocation(active);
     const observed={...witnessedSurveillanceSlot(p,c,display),isCurrent:true,isMeetingLive:false};
     const live=currentVoiceCall(p.id,c.id),recCall=live&&callCard(p.id,c.id,live.id)?.call_record;
     if(recCall?.status==='connected'&&at>=Date.parse(recCall.connected_at))return {...observed,location:recCall.location||observed.location,activity:'与 '+p.name+' '+callKindLabel(recCall)+(recCall.activity?' · '+recCall.activity:''),scene:recCall.scene||c.name+' 正在与 '+p.name+' 通话。',status:callKindLabel(recCall)+'中',isCallLive:true,source:recCall.location?'call_update':observed.source};
@@ -304,7 +304,7 @@
   }
   // Only explicitly accepted future plans can execute; a mere forecast cannot.
   function advanceSurveillanceLife(p,c,rec,at=Date.now()){
-    if(rec.date!==localDateStr(at)||characterFrozen(p.id,c.id)||relation(p.id,c.id)?.mode==='meeting'||currentVoiceCall(p.id,c.id))return false;
+    if(rec.date!==localDateStr(at)||worldMonitorStale(p,rec)||characterFrozen(p.id,c.id)||relation(p.id,c.id)?.mode==='meeting'||currentVoiceCall(p.id,c.id))return false;
     const minute=hhmmToMin(fmtHHMM(at)),floor=simulationFloor(p,c,at),accepted=[];
     let changed=false;
     rec.slots=rec.slots.map(slot=>{
@@ -350,7 +350,7 @@
       if(rec.post_meeting_id!==meetingRecord.id||!rec.post_meeting_anchor){
         rec=anchorRemainingDayAfterMeeting(p,c,meetingRecord,originalFinish)||rec;
       }
-      const meetingId=rec.post_meeting_id,meetingAnchor=rec.post_meeting_anchor,epoch=freezeEpoch(p.id,c.id),remoteRevision=relation(p.id,c.id)?.remote?.revision||0;
+      const meetingId=rec.post_meeting_id,meetingAnchor=rec.post_meeting_anchor,epoch=freezeEpoch(p.id,c.id),remoteRevision=relation(p.id,c.id)?.remote?.revision||0,requestedWorld=worldRevision(p);
       const minute=hhmmToMin(fmtHHMM(anchor)),last=1439;
       if(minute>=last)return rec;
       const isDelayed=manualFutureOnly||anchor-originalFinish>=10*60000;
@@ -398,7 +398,7 @@
         if(!rows.length)throw Error('见面后日程生成未提供有效时间段');
         // Ignore obsolete replies if a new meeting began while the model was busy.
         const fresh=getOrInitSurveillance(p,c,localDateStr(anchor));
-        if(fresh!==rec||characterFrozen(p.id,c.id)||currentVoiceCall(p.id,c.id)||freezeEpoch(p.id,c.id)!==epoch||(relation(p.id,c.id)?.remote?.revision||0)!==remoteRevision||relation(p.id,c.id)?.mode==='meeting'||localDateStr(anchor)!==localDateStr()||
+        if(fresh!==rec||requestedWorld!==worldRevision(p)||characterFrozen(p.id,c.id)||currentVoiceCall(p.id,c.id)||freezeEpoch(p.id,c.id)!==epoch||(relation(p.id,c.id)?.remote?.revision||0)!==remoteRevision||relation(p.id,c.id)?.mode==='meeting'||localDateStr(anchor)!==localDateStr()||
           rec.post_meeting_id!==meetingId||rec.post_meeting_anchor!==meetingAnchor)return rec;
         let cursor=manualFutureOnly?Math.max(minute,hhmmToMin(fmtHHMM(Date.now()))):minute;
         const actualStart=cursor;
@@ -432,7 +432,7 @@
         const elapsed=canCatchUp?acceptSimulatedElapsed(p,c,rec,result.elapsed,elapsedFrom,minute,'meeting_'+meetingId):[];
         rec.slots=overlayActualSlots(overlayActualSlots(rec.slots,[...elapsed,...planned]),confirmed);
         if(canCatchUp)rec.post_meeting_simulated_at=stamp();
-        rec.engine='live';
+        rec.engine='live';rec.world_revision=requestedWorld;
         rec.post_meeting_planned_at=stamp();
         rec.post_meeting_evidence_at=latestChatAt;
         rec.post_meeting_retry_at=0;
@@ -443,7 +443,7 @@
       }catch(e){
         // Do not silently freeze at "just ended meeting" for the entire day.
         const stillCurrent=getOrInitSurveillance(p,c,localDateStr(anchor));
-        if(stillCurrent===rec&&!characterFrozen(p.id,c.id)&&!currentVoiceCall(p.id,c.id)&&freezeEpoch(p.id,c.id)===epoch&&(relation(p.id,c.id)?.remote?.revision||0)===remoteRevision&&relation(p.id,c.id)?.mode!=='meeting'&&localDateStr(anchor)===localDateStr()&&rec.post_meeting_id===meetingId&&rec.post_meeting_anchor===meetingAnchor){
+        if(stillCurrent===rec&&requestedWorld===worldRevision(p)&&!characterFrozen(p.id,c.id)&&!currentVoiceCall(p.id,c.id)&&freezeEpoch(p.id,c.id)===epoch&&(relation(p.id,c.id)?.remote?.revision||0)===remoteRevision&&relation(p.id,c.id)?.mode!=='meeting'&&localDateStr(anchor)===localDateStr()&&rec.post_meeting_id===meetingId&&rec.post_meeting_anchor===meetingAnchor){
           const attempts=Math.min(8,Number(rec.post_meeting_attempts||0)+1);
           rec.post_meeting_attempts=attempts;
           rec.post_meeting_retry_at=Date.now()+Math.min(20*60000,(2**Math.min(attempts-1,4))*2*60000);
@@ -712,13 +712,14 @@
     const rec=getOrInitSurveillance(p,c,dStr);
     delete rec._lastApiError;
     if(pub().mode!=='live'||dStr!==today)return rec;
+    const worldStale=worldMonitorStale(p,rec);if(worldStale){if(!forceRefresh&&Number(rec.daily_surveillance_retry_at||0)>Date.now())return rec;manualFutureOnly=true;forceRefresh=true;}
     if(!manualFutureOnly&&advanceSurveillanceLife(p,c,rec))save();
     // Live meeting truth wins; re-generating a fake day while together is counterproductive.
     if(dStr===today&&(relation(p.id,c.id)?.mode==='meeting'||currentVoiceCall(p.id,c.id)))return rec;
     const errorAt=Date.parse(db.bgErrors?.[pairKey(p.id,c.id)]?.surveillance?.updated_at||'');
     const anchorAt=Date.parse(rec.post_meeting_anchor||'');
     const failedCurrentPlan=Number.isFinite(errorAt)&&localDateStr(errorAt)===today&&(!Number.isFinite(anchorAt)||errorAt>=anchorAt);
-    if(dStr===today&&rec.post_meeting_anchor&&rec.post_meeting_id){
+    if(!worldStale&&dStr===today&&rec.post_meeting_anchor&&rec.post_meeting_id){
       // Earlier versions saved a full-day "just ended meeting" placeholder even
       // when the replan model failed. Upgrade those saves without touching scenes.
       const oldPlan=rec.slots.some(x=>String(x.id||'').startsWith('slot_replanned_'+rec.post_meeting_id+'_'));
@@ -745,8 +746,8 @@
     if(!forceRefresh&&(failedCurrentPlan||rec.daily_surveillance_retry_at))return rec;
     await mainFlush();
     // Capture the current scene/ledger authority before a potentially slow model request.
-    const authority=()=>JSON.stringify([freezeEpoch(p.id,c.id),currentVoiceCall(p.id,c.id)?.id||'',rec.live_override||null,rec.post_meeting_id||'',rec.post_meeting_anchor||'',relation(p.id,c.id)?.mode||'',relation(p.id,c.id)?.active_meeting_id||'',remoteContext(relation(p.id,c.id),Date.now())||'']);
-    const requestedAuthority=authority(),requestedAt=Date.now(),wasLive=rec.engine==='live';
+    const authority=()=>JSON.stringify([worldRevision(p),freezeEpoch(p.id,c.id),currentVoiceCall(p.id,c.id)?.id||'',rec.live_override||null,rec.post_meeting_id||'',rec.post_meeting_anchor||'',relation(p.id,c.id)?.mode||'',relation(p.id,c.id)?.active_meeting_id||'',remoteContext(relation(p.id,c.id),Date.now())||'']);
+    const requestedAuthority=authority(),requestedWorld=worldRevision(p),requestedAt=Date.now(),wasLive=rec.engine==='live';
     const catchUp=allowPastSimulation&&!manualFutureOnly&&dStr===today&&!rec.life_simulated_at,catchFrom=simulationFloor(p,c,requestedAt),catchTo=hhmmToMin(fmtHHMM(requestedAt));
     try{
       const appointmentEvidence=appointmentPlanningEvidence(p,c,dStr);
@@ -762,9 +763,9 @@
       const simulationRule=catchUp?'\n可另返回 elapsed 数组，字段同 slots，独立低影响虚拟日常补演范围仅 '+minToHHMM(catchFrom)+' 至 '+minToHHMM(catchTo)+'，允许留白。只写角色个人行为，不得编造玩家参与、共同经历、重大事件或承诺；不得与实际记录冲突。':'\nelapsed 必须为空。';
       const start=fmtHHMM(requestedAt);
       const provisional=rec.slots[activeSlotIndex(rec.slots,hhmmToMin(start))];
-      const lastKnown=provisionalMeetingSlot(provisional)?String(provisional.location||'').slice(0,40):'';
+      const lastKnown=provisionalMeetingSlot(provisional)||worldStale&&['meeting','chat_update','life_simulation'].includes(provisional?.source)?String(provisional?.location||'').slice(0,40):'';
       const continuation='你是 '+c.name+'（'+c.source+' · '+c.version+'；'+c.canon+'）的日程规划器。只规划今天 '+start+' 到 23:59 尚未发生的日程。过去未记录的行动保持未知，不补写，不能把计划描述成已经发生。'+
-        (lastKnown?'上次记录的地点是「'+lastKnown+'」，不是当前地点；不要假定角色还在这里。':'')+
+        (lastKnown?'上次记录的地点是「'+lastKnown+'」，不是当前地点；不要假定角色还在这里。':'')+(worldStale?'世界规则刚发生变化；首段体现角色注意到身体或环境的真实变化，当前及后续不再沿用已解除的异常；不重写过去，不凭空移动。':'')+
         '按角色自身的生活和原作身份合理安排工作、交通与休息。用 JSON 格式 {"slots":[{"start":"HH:MM","end":"HH:MM","location":"地点","status":"状态","activity":"具体活动","scene":"第三人称描写"}],"elapsed":[]}。返回 1 至 5 个连续时段，首段从 '+start+' 开始，末段覆盖 23:59。';
       const out=await llm([{role:'system',content:(manualFutureOnly?continuation:sys)+appointmentRules+simulationRule+executeRule},{role:'user',content:`目标日期 ${dStr}；可供核对的邀约上下文（不一定已经确认）：\n${appointmentEvidence||'无可核对的约会证据'}\n请生成 ${c.name} 的${manualFutureOnly?'今日剩余日程':'全天足迹'} JSON。`}],{json_mode:true,profile:p,character:c,mode:'surveillance',entry_point:'surveillance',worldDate:dStr,surveillanceOnly:manualFutureOnly||!allowPastSimulation,background:!forceRefresh});
       const parsed=JSON.parse(out);
@@ -791,7 +792,7 @@
         // Chat-confirmed position is retained as evidence, but its old
         // slot's provisional end does not mask the new forward schedule.
         rec.slots=[...past,...future];
-        rec.engine='live';rec.updated_at=stamp();
+        rec.engine='live';rec.world_revision=requestedWorld;rec.updated_at=stamp();
         delete rec.daily_surveillance_retry_at;delete rec.post_meeting_attempts;
         if(rec.post_meeting_id){rec.post_meeting_planned_at=rec.updated_at;rec.post_meeting_evidence_at=rec.updated_at;}
         clearBgError(p.id,c.id,'surveillance');save();
@@ -814,7 +815,7 @@
         const simulation=catchUp?acceptSimulatedElapsed(p,c,rec,parsed.elapsed,catchFrom,catchTo,'day_'+dStr):[];
         rec.slots=overlayActualSlots(overlayActualSlots(overlayActualSlots(aiSlots.map(slot=>verifiedSlotForDisplay(c,slot)),elapsed),simulation),preserved);
         if(catchUp)rec.life_simulated_at=stamp();
-        rec.engine='live';
+        rec.engine='live';rec.world_revision=requestedWorld;
         delete rec.daily_surveillance_retry_at;
         rec.updated_at=stamp();
         clearBgError(p.id,c.id,'surveillance');
@@ -854,7 +855,7 @@
     const unlocked=[];
     let lockedCount=0;
     for(const rawSlot of visibleSlots){
-      const s=witnessedSurveillanceSlot(p,c,markProvisionalLocation(rawSlot));
+      const staleCurrent=isToday&&worldMonitorStale(p,rec)&&hhmmToMin(rawSlot.start)<=nowMin&&hhmmToMin(rawSlot.end)>=nowMin&&!['meeting','chat_update','life_simulation'].includes(rawSlot.source);const s=witnessedSurveillanceSlot(p,c,staleCurrent?{...rawSlot,location:'地点待核实',status:'世界变化待同步',activity:'等待更新生活安排',scene:'',is_unconfirmed:true,source:'unverified'}:markProvisionalLocation(rawSlot));
       if(!isToday||hhmmToMin(s.start)<=nowMin){
         unlocked.push({
           ...s,

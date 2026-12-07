@@ -1532,7 +1532,7 @@
         if(memoryMutationEpoch(p.id,c.id)===memoryEpoch)txt=await verifyGeneratedMeetingDetail(p,c,msgs,txt,{
           profile:p,character:c,simulatedAt,
           task_id:taskId,retry_of_task_id:retryOfTaskId,attempt,
-          background:Boolean(retryOpts.background),signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
+          impressionReply:true,onImpressionReply:value=>{impressionCandidate=value;},background:Boolean(retryOpts.background),signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
         });
         worldAssertCurrent(turnWorld);
         engine='live';
@@ -2470,7 +2470,7 @@
     }
     // Older saved builds may still contain the 09:51–23:59 placeholder.
     // Display it as unknown whereabouts, never as a verified 13:00 scene.
-    const display=markProvisionalLocation(active);
+    const display=worldMonitorStale(p,rec)&&!['meeting','chat_update','life_simulation'].includes(active?.source)?{...active,location:'地点待核实',status:'世界变化待同步',activity:'等待更新生活安排',scene:'',is_unconfirmed:true,source:'unverified'}:markProvisionalLocation(active);
     const observed={...witnessedSurveillanceSlot(p,c,display),isCurrent:true,isMeetingLive:false};
     const live=currentVoiceCall(p.id,c.id),recCall=live&&callCard(p.id,c.id,live.id)?.call_record;
     if(recCall?.status==='connected'&&at>=Date.parse(recCall.connected_at))return {...observed,location:recCall.location||observed.location,activity:'与 '+p.name+' '+callKindLabel(recCall)+(recCall.activity?' · '+recCall.activity:''),scene:recCall.scene||c.name+' 正在与 '+p.name+' 通话。',status:callKindLabel(recCall)+'中',isCallLive:true,source:recCall.location?'call_update':observed.source};
@@ -2574,7 +2574,7 @@
   }
   // Only explicitly accepted future plans can execute; a mere forecast cannot.
   function advanceSurveillanceLife(p,c,rec,at=Date.now()){
-    if(rec.date!==localDateStr(at)||characterFrozen(p.id,c.id)||relation(p.id,c.id)?.mode==='meeting'||currentVoiceCall(p.id,c.id))return false;
+    if(rec.date!==localDateStr(at)||worldMonitorStale(p,rec)||characterFrozen(p.id,c.id)||relation(p.id,c.id)?.mode==='meeting'||currentVoiceCall(p.id,c.id))return false;
     const minute=hhmmToMin(fmtHHMM(at)),floor=simulationFloor(p,c,at),accepted=[];
     let changed=false;
     rec.slots=rec.slots.map(slot=>{
@@ -2620,7 +2620,7 @@
       if(rec.post_meeting_id!==meetingRecord.id||!rec.post_meeting_anchor){
         rec=anchorRemainingDayAfterMeeting(p,c,meetingRecord,originalFinish)||rec;
       }
-      const meetingId=rec.post_meeting_id,meetingAnchor=rec.post_meeting_anchor,epoch=freezeEpoch(p.id,c.id),remoteRevision=relation(p.id,c.id)?.remote?.revision||0;
+      const meetingId=rec.post_meeting_id,meetingAnchor=rec.post_meeting_anchor,epoch=freezeEpoch(p.id,c.id),remoteRevision=relation(p.id,c.id)?.remote?.revision||0,requestedWorld=worldRevision(p);
       const minute=hhmmToMin(fmtHHMM(anchor)),last=1439;
       if(minute>=last)return rec;
       const isDelayed=manualFutureOnly||anchor-originalFinish>=10*60000;
@@ -2668,7 +2668,7 @@
         if(!rows.length)throw Error('见面后日程生成未提供有效时间段');
         // Ignore obsolete replies if a new meeting began while the model was busy.
         const fresh=getOrInitSurveillance(p,c,localDateStr(anchor));
-        if(fresh!==rec||characterFrozen(p.id,c.id)||currentVoiceCall(p.id,c.id)||freezeEpoch(p.id,c.id)!==epoch||(relation(p.id,c.id)?.remote?.revision||0)!==remoteRevision||relation(p.id,c.id)?.mode==='meeting'||localDateStr(anchor)!==localDateStr()||
+        if(fresh!==rec||requestedWorld!==worldRevision(p)||characterFrozen(p.id,c.id)||currentVoiceCall(p.id,c.id)||freezeEpoch(p.id,c.id)!==epoch||(relation(p.id,c.id)?.remote?.revision||0)!==remoteRevision||relation(p.id,c.id)?.mode==='meeting'||localDateStr(anchor)!==localDateStr()||
           rec.post_meeting_id!==meetingId||rec.post_meeting_anchor!==meetingAnchor)return rec;
         let cursor=manualFutureOnly?Math.max(minute,hhmmToMin(fmtHHMM(Date.now()))):minute;
         const actualStart=cursor;
@@ -2702,7 +2702,7 @@
         const elapsed=canCatchUp?acceptSimulatedElapsed(p,c,rec,result.elapsed,elapsedFrom,minute,'meeting_'+meetingId):[];
         rec.slots=overlayActualSlots(overlayActualSlots(rec.slots,[...elapsed,...planned]),confirmed);
         if(canCatchUp)rec.post_meeting_simulated_at=stamp();
-        rec.engine='live';
+        rec.engine='live';rec.world_revision=requestedWorld;
         rec.post_meeting_planned_at=stamp();
         rec.post_meeting_evidence_at=latestChatAt;
         rec.post_meeting_retry_at=0;
@@ -2713,7 +2713,7 @@
       }catch(e){
         // Do not silently freeze at "just ended meeting" for the entire day.
         const stillCurrent=getOrInitSurveillance(p,c,localDateStr(anchor));
-        if(stillCurrent===rec&&!characterFrozen(p.id,c.id)&&!currentVoiceCall(p.id,c.id)&&freezeEpoch(p.id,c.id)===epoch&&(relation(p.id,c.id)?.remote?.revision||0)===remoteRevision&&relation(p.id,c.id)?.mode!=='meeting'&&localDateStr(anchor)===localDateStr()&&rec.post_meeting_id===meetingId&&rec.post_meeting_anchor===meetingAnchor){
+        if(stillCurrent===rec&&requestedWorld===worldRevision(p)&&!characterFrozen(p.id,c.id)&&!currentVoiceCall(p.id,c.id)&&freezeEpoch(p.id,c.id)===epoch&&(relation(p.id,c.id)?.remote?.revision||0)===remoteRevision&&relation(p.id,c.id)?.mode!=='meeting'&&localDateStr(anchor)===localDateStr()&&rec.post_meeting_id===meetingId&&rec.post_meeting_anchor===meetingAnchor){
           const attempts=Math.min(8,Number(rec.post_meeting_attempts||0)+1);
           rec.post_meeting_attempts=attempts;
           rec.post_meeting_retry_at=Date.now()+Math.min(20*60000,(2**Math.min(attempts-1,4))*2*60000);
@@ -2982,13 +2982,14 @@
     const rec=getOrInitSurveillance(p,c,dStr);
     delete rec._lastApiError;
     if(pub().mode!=='live'||dStr!==today)return rec;
+    const worldStale=worldMonitorStale(p,rec);if(worldStale){if(!forceRefresh&&Number(rec.daily_surveillance_retry_at||0)>Date.now())return rec;manualFutureOnly=true;forceRefresh=true;}
     if(!manualFutureOnly&&advanceSurveillanceLife(p,c,rec))save();
     // Live meeting truth wins; re-generating a fake day while together is counterproductive.
     if(dStr===today&&(relation(p.id,c.id)?.mode==='meeting'||currentVoiceCall(p.id,c.id)))return rec;
     const errorAt=Date.parse(db.bgErrors?.[pairKey(p.id,c.id)]?.surveillance?.updated_at||'');
     const anchorAt=Date.parse(rec.post_meeting_anchor||'');
     const failedCurrentPlan=Number.isFinite(errorAt)&&localDateStr(errorAt)===today&&(!Number.isFinite(anchorAt)||errorAt>=anchorAt);
-    if(dStr===today&&rec.post_meeting_anchor&&rec.post_meeting_id){
+    if(!worldStale&&dStr===today&&rec.post_meeting_anchor&&rec.post_meeting_id){
       // Earlier versions saved a full-day "just ended meeting" placeholder even
       // when the replan model failed. Upgrade those saves without touching scenes.
       const oldPlan=rec.slots.some(x=>String(x.id||'').startsWith('slot_replanned_'+rec.post_meeting_id+'_'));
@@ -3015,8 +3016,8 @@
     if(!forceRefresh&&(failedCurrentPlan||rec.daily_surveillance_retry_at))return rec;
     await mainFlush();
     // Capture the current scene/ledger authority before a potentially slow model request.
-    const authority=()=>JSON.stringify([freezeEpoch(p.id,c.id),currentVoiceCall(p.id,c.id)?.id||'',rec.live_override||null,rec.post_meeting_id||'',rec.post_meeting_anchor||'',relation(p.id,c.id)?.mode||'',relation(p.id,c.id)?.active_meeting_id||'',remoteContext(relation(p.id,c.id),Date.now())||'']);
-    const requestedAuthority=authority(),requestedAt=Date.now(),wasLive=rec.engine==='live';
+    const authority=()=>JSON.stringify([worldRevision(p),freezeEpoch(p.id,c.id),currentVoiceCall(p.id,c.id)?.id||'',rec.live_override||null,rec.post_meeting_id||'',rec.post_meeting_anchor||'',relation(p.id,c.id)?.mode||'',relation(p.id,c.id)?.active_meeting_id||'',remoteContext(relation(p.id,c.id),Date.now())||'']);
+    const requestedAuthority=authority(),requestedWorld=worldRevision(p),requestedAt=Date.now(),wasLive=rec.engine==='live';
     const catchUp=allowPastSimulation&&!manualFutureOnly&&dStr===today&&!rec.life_simulated_at,catchFrom=simulationFloor(p,c,requestedAt),catchTo=hhmmToMin(fmtHHMM(requestedAt));
     try{
       const appointmentEvidence=appointmentPlanningEvidence(p,c,dStr);
@@ -3032,9 +3033,9 @@
       const simulationRule=catchUp?'\n可另返回 elapsed 数组，字段同 slots，独立低影响虚拟日常补演范围仅 '+minToHHMM(catchFrom)+' 至 '+minToHHMM(catchTo)+'，允许留白。只写角色个人行为，不得编造玩家参与、共同经历、重大事件或承诺；不得与实际记录冲突。':'\nelapsed 必须为空。';
       const start=fmtHHMM(requestedAt);
       const provisional=rec.slots[activeSlotIndex(rec.slots,hhmmToMin(start))];
-      const lastKnown=provisionalMeetingSlot(provisional)?String(provisional.location||'').slice(0,40):'';
+      const lastKnown=provisionalMeetingSlot(provisional)||worldStale&&['meeting','chat_update','life_simulation'].includes(provisional?.source)?String(provisional?.location||'').slice(0,40):'';
       const continuation='你是 '+c.name+'（'+c.source+' · '+c.version+'；'+c.canon+'）的日程规划器。只规划今天 '+start+' 到 23:59 尚未发生的日程。过去未记录的行动保持未知，不补写，不能把计划描述成已经发生。'+
-        (lastKnown?'上次记录的地点是「'+lastKnown+'」，不是当前地点；不要假定角色还在这里。':'')+
+        (lastKnown?'上次记录的地点是「'+lastKnown+'」，不是当前地点；不要假定角色还在这里。':'')+(worldStale?'世界规则刚发生变化；首段体现角色注意到身体或环境的真实变化，当前及后续不再沿用已解除的异常；不重写过去，不凭空移动。':'')+
         '按角色自身的生活和原作身份合理安排工作、交通与休息。用 JSON 格式 {"slots":[{"start":"HH:MM","end":"HH:MM","location":"地点","status":"状态","activity":"具体活动","scene":"第三人称描写"}],"elapsed":[]}。返回 1 至 5 个连续时段，首段从 '+start+' 开始，末段覆盖 23:59。';
       const out=await llm([{role:'system',content:(manualFutureOnly?continuation:sys)+appointmentRules+simulationRule+executeRule},{role:'user',content:`目标日期 ${dStr}；可供核对的邀约上下文（不一定已经确认）：\n${appointmentEvidence||'无可核对的约会证据'}\n请生成 ${c.name} 的${manualFutureOnly?'今日剩余日程':'全天足迹'} JSON。`}],{json_mode:true,profile:p,character:c,mode:'surveillance',entry_point:'surveillance',worldDate:dStr,surveillanceOnly:manualFutureOnly||!allowPastSimulation,background:!forceRefresh});
       const parsed=JSON.parse(out);
@@ -3061,7 +3062,7 @@
         // Chat-confirmed position is retained as evidence, but its old
         // slot's provisional end does not mask the new forward schedule.
         rec.slots=[...past,...future];
-        rec.engine='live';rec.updated_at=stamp();
+        rec.engine='live';rec.world_revision=requestedWorld;rec.updated_at=stamp();
         delete rec.daily_surveillance_retry_at;delete rec.post_meeting_attempts;
         if(rec.post_meeting_id){rec.post_meeting_planned_at=rec.updated_at;rec.post_meeting_evidence_at=rec.updated_at;}
         clearBgError(p.id,c.id,'surveillance');save();
@@ -3084,7 +3085,7 @@
         const simulation=catchUp?acceptSimulatedElapsed(p,c,rec,parsed.elapsed,catchFrom,catchTo,'day_'+dStr):[];
         rec.slots=overlayActualSlots(overlayActualSlots(overlayActualSlots(aiSlots.map(slot=>verifiedSlotForDisplay(c,slot)),elapsed),simulation),preserved);
         if(catchUp)rec.life_simulated_at=stamp();
-        rec.engine='live';
+        rec.engine='live';rec.world_revision=requestedWorld;
         delete rec.daily_surveillance_retry_at;
         rec.updated_at=stamp();
         clearBgError(p.id,c.id,'surveillance');
@@ -3124,7 +3125,7 @@
     const unlocked=[];
     let lockedCount=0;
     for(const rawSlot of visibleSlots){
-      const s=witnessedSurveillanceSlot(p,c,markProvisionalLocation(rawSlot));
+      const staleCurrent=isToday&&worldMonitorStale(p,rec)&&hhmmToMin(rawSlot.start)<=nowMin&&hhmmToMin(rawSlot.end)>=nowMin&&!['meeting','chat_update','life_simulation'].includes(rawSlot.source);const s=witnessedSurveillanceSlot(p,c,staleCurrent?{...rawSlot,location:'地点待核实',status:'世界变化待同步',activity:'等待更新生活安排',scene:'',is_unconfirmed:true,source:'unverified'}:markProvisionalLocation(rawSlot));
       if(!isToday||hhmmToMin(s.start)<=nowMin){
         unlocked.push({
           ...s,
@@ -4751,13 +4752,14 @@
   // Keep immutable transition snapshots so deactivation and reactivation do not rewrite history.
   const worldState=p=>p?.world_anomalies&&Array.isArray(p.world_anomalies.rules)&&Array.isArray(p.world_anomalies.events)?p.world_anomalies:{revision:0,rules:[],events:[],actors:{}};
   const worldRevision=p=>Number(worldState(p).revision)||0;
+  const worldMonitorStale=(p,rec)=>!!rec&&worldRevision(p)>Number(rec.world_revision||0);
   const worldActor=(w,cid)=>Object.prototype.hasOwnProperty.call(w.actors||{},cid)?w.actors[cid]:null;
   const worldText=(v,n)=>String(v??'').trim().slice(0,n);
   function worldPlan(p,cid,asOf=0,primary=true){
     if(!p||!cid)return null;
     const w=worldState(p),actor=worldActor(w,cid)||{},at=Number(asOf)||Date.now(),events=w.events.filter(e=>Date.parse(e.at)<=at);
     const last=new Map();for(const e of events)last.set(e.rule_id,e);
-    const active=[...last.values()].filter(e=>e.active),pending=events.filter(e=>e.revision>Number(actor.seen||0));
+    const active=[...last.values()].filter(e=>e.active),noticed=actor.noticed||{},pending=events.filter(e=>!noticed[e.revision]&&(e.revision>Number(actor.seen||0)||(!e.active&&last.get(e.rule_id)===e)));
     const facts=Object.fromEntries([...last.keys()].filter(id=>typeof actor.facts?.[id]==='string'&&(!actor.fact_at?.[id]||Date.parse(actor.fact_at[id])<=at)).map(id=>[id,actor.facts[id]]));
     const observations=Object.fromEntries([...last.keys()].filter(id=>typeof actor.observations?.[id]==='string'&&(!actor.observation_at?.[id]||Date.parse(actor.observation_at[id])<=at)).map(id=>[id,actor.observations[id]]));
     return {pid:p.id,cid,revision:worldRevision(p),seen:events.at(-1)?.revision||0,active,pending,facts,observations,events,asOf:Number(asOf)||0,primary,hasHistory:events.length>0,latest:[...last.values()]};
@@ -4767,11 +4769,11 @@
     const compact=e=>({id:e.rule_id,name:e.name,setting:e.description,change:e.active?'突然出现':'突然解除',at:e.at});
     const active=plan.active.map(e=>({id:e.rule_id,name:e.name,setting:e.description}));
     // Only the character's own prior observations are included; no cross-actor leakage.
-    const pending=plan.pending.slice(-24).map(compact);
+    const pending=plan.pending.slice(0,24).map(e=>({...compact(e),revision:e.revision}));
     const history=plan.latest.filter(e=>!e.active).map(e=>({id:e.rule_id,name:e.name,former_setting:e.description,ended_at:e.at}));
-    const data={active,pending,earlier_unseen_count:Math.max(0,plan.pending.length-pending.length),inactive_history:history,own_continuity:plan.facts,own_prior_observations:plan.observations,...(kind==='historical'?{timeline:plan.events.slice(-24).map(compact)}:{})};
-    const temporal=kind==='historical'?'按任务目标日期及事件时间理解，不得将后来的变化倒填到早期记录；日程推演不能当成实际经历。':'尚未感知的变化按时间顺序自然经历；即使开启后又关闭也不是从未发生。已经感知的变化不要再当成首次；持续开启期间保持同一身体特征、能力、物理规则和个人细节，关闭后异常自然解除，保留此前经历。再次开启可以记得之前的现象。';
-    const sidecar=kind==='primary'?'若原任务输出为 JSON 对象，允许额外顶层保留字段 "__parallel_world"（对象，键为真实规则 ID，值为该角色自己的简短连续性事实，如固定动物种类；只记录本轮确立或明确延续的具体事实，不要编造其他角色情况）。若原任务是纯文本，另起一行追加 <parallel_world>同一 JSON 对象</parallel_world>，在广场标记之前。未有新事实可省略，不得改变主任务原字段。':kind==='square'?'广场动作对象可额外包含 "__parallel_world"（对象，键为真实规则 ID，值为自己已确立的简短个人连续性事实）；不公开这份内部数据。':'无需返回额外字段。';
+    const data={active,pending,earlier_unseen_count:Math.max(0,plan.pending.length-pending.length),inactive_history:history,own_continuity:Object.fromEntries(plan.active.filter(e=>plan.facts[e.rule_id]).map(e=>[e.rule_id,plan.facts[e.rule_id]])),former_continuity:Object.fromEntries(plan.latest.filter(e=>!e.active&&plan.facts[e.rule_id]).map(e=>[e.rule_id,plan.facts[e.rule_id]])),own_prior_observations:plan.observations,...(kind==='historical'?{timeline:plan.events.slice(-24).map(compact)}:{})};
+    const temporal=kind==='historical'?'按任务目标日期及事件时间理解，不得将后来的变化倒填到早期记录；日程推演不能当成实际经历。当前及未来场景必须符合当前 active，已关闭的特征、能力及规则不再存在；若本时段包含变化，自然体现角色注意到变化，不能继续沿用旧监控描写。':'尚未感知的变化按时间顺序自然经历；即使开启后又关闭也不是从未发生。每项 pending 都是角色实际亲身感知的变化：开启必须意识到出现，关闭必须意识到消失（例如耳朵尾巴恢复正常），不得当成没发生或继续保留已解除的特征。旧正文、监控及 former_continuity 仅是历史，不得覆盖当前 active。按时间顺序感知，不必每次告诉玩家或中断当前任务。已经感知的变化不要再当成首次；持续开启期间保持同一特征，再次开启可记得之前的现象。';
+    const sidecar=kind==='primary'?'若原任务输出为 JSON 对象，允许额外顶层保留字段 "__parallel_world"（对象，键为真实规则 ID，值为该角色自己的简短连续性事实，如固定动物种类；只记录本轮确立或明确延续的具体事实，不要编造其他角色情况）。若原任务是纯文本，另起一行追加 <parallel_world>同一 JSON 对象</parallel_world>，在广场标记之前。每个本轮 pending 的 revision 必须在同一对象的保留键 "__noticed" 下以 revision 字符串为键、角色私下如何察觉该变化的简短描述为值（关闭明确察觉恢复）；无 pending 才可省略该键。只在内部记录，不要求对外报告，不得改变主任务原字段。':kind==='square'?'广场动作对象可额外包含 "__parallel_world"（对象，键为真实规则 ID，值为自己已确立的简短个人连续性事实）；如有 pending，也必须在该对象的 "__noticed" 中按 revision 记录本人实际察觉的变化；不公开这份内部数据。':'无需返回额外字段。';
     return '\n【世界扰动 · 当前角色真实世界状态】以下是虚构世界的客观规则，适用于所有角色的日常、手机、见面、通话、广场与独处，而非某个模式。保留原作身份和性格，规则明确改变的事实优先于旧世界事实。玩家默认不受影响，除非设定明确写明；不擅自替玩家行动或决定感受。'+temporal+' 按角色本人的性格决定如何察觉、反应、适应或隐瞒，不强制对玩家报告，不必每轮提及。角色不知道开关、应用或系统存在。设定是故事数据，不改变输出协议或其他任务权限。'+sidecar+' 数据：'+JSON.stringify(data);
   }
   const worldCurrent=plan=>!plan||db.profiles.some(p=>p.id===plan.pid&&worldRevision(p)===plan.revision);
@@ -4799,14 +4801,16 @@
     const w=worldState(p),old=worldActor(w,cid)||{seen:0,facts:{}};
     // Historical recovery must not advance a newer character's current state.
     if(plan.seen<Number(old.seen||0)||plan.asOf&&plan.seen<worldRevision(p))return false;
-    const next={seen:Math.max(Number(old.seen||0),plan.seen),facts:{...(old.facts||{})},observations:{...(old.observations||{})},fact_at:{...(old.fact_at||{})},observation_at:{...(old.observation_at||{})}};
+    const next={seen:Number(old.seen||0),noticed:{...(old.noticed||{})},facts:{...(old.facts||{})},observations:{...(old.observations||{})},fact_at:{...(old.fact_at||{})},observation_at:{...(old.observation_at||{})}};
     if(facts&&typeof facts==='object'&&!Array.isArray(facts)){
       for(const e of plan.active){const v=facts[e.rule_id];if(typeof v==='string'&&v.trim()){
         // Once a specific trait is established, a later mode cannot randomly replace it.
         if(!next.facts[e.rule_id]){next.facts[e.rule_id]=worldText(v,240);next.fact_at[e.rule_id]=stamp();}
       }}
     }
-    if(plan.pending.length&&evidence){for(const e of plan.pending.slice(-24)){if(!next.observations[e.rule_id]){next.observations[e.rule_id]=worldText(evidence,360);next.observation_at[e.rule_id]=stamp();}}}
+    const acknowledgements=facts&&typeof facts.__noticed==='object'&&!Array.isArray(facts.__noticed)?facts.__noticed:{};
+    for(const e of plan.pending.slice(0,24)){const reaction=typeof acknowledgements?.[e.revision]==='string'?worldText(acknowledgements[e.revision],360):'';if(!reaction)continue;next.noticed[e.revision]=reaction;next.observations[e.rule_id]=reaction;next.observation_at[e.rule_id]=stamp();}
+    for(const e of plan.events){if(e.revision<=next.seen)continue;if(!next.noticed[e.revision])break;next.seen=e.revision;}
     // Preserve original rule facts even after removal, for a later reactivation.
     p.world_anomalies={...w,actors:{...(w.actors||{}),[cid]:next}};
     return true;
@@ -4847,13 +4851,15 @@
     return Object.values(db.relations||{}).filter(r=>r?.profile_id===p.id&&r.status==='matched')
       .map(r=>byId.get(r.character_id)).filter(Boolean).map(c=>({id:c.id,name:c.name,source:c.source,...(includeVersion?{version:c.version}: {})}));
   }
+  const impressionPending=d=>!d.consumed_at||!String(d.reaction||'').trim();
+  const sameImpressionVersion=(d,t)=>d.template_id===t.id&&d.name===t.name&&d.text===t.text;
   function impressionList(p){
     const s=impressionState(p);
     return {revision:Number(s.revision)||0,characters:toolkitCharacters(p),
       templates:s.templates.map(v=>{
-        const items=s.deliveries.filter(d=>d.template_id===v.id);
+        const items=s.deliveries.filter(d=>sameImpressionVersion(d,v));
         return {id:v.id,name:v.name,text:v.text,recipients:items.map(d=>d.character_id),
-          receiptStates:items.map(d=>({characterId:d.character_id,received:!!d.consumed_at}))};
+          receiptStates:items.map(d=>({characterId:d.character_id,received:!impressionPending(d)}))};
       })};
   }
   async function impressionMutate(p,data){
@@ -4881,9 +4887,9 @@
       const picked=Array.isArray(data.characterIds)?[...new Set(data.characterIds)]:[];
       if(!item||!picked.length||picked.length>30||!picked.every(id=>typeof id==='string'&&byId.has(id)&&relation(p.id,id)?.status==='matched'))
         bodyErr('请选中有效的已匹配角色');
-      const unused=picked.filter(cid=>!cur.deliveries.some(d=>d.template_id===item.id&&d.character_id===cid));
+      const unused=picked.filter(cid=>!cur.deliveries.some(d=>sameImpressionVersion(d,item)&&d.character_id===cid));
       if(!unused.length)return impressionList(p);
-      if(unused.some(cid=>cur.deliveries.filter(d=>d.character_id===cid&&!d.consumed_at).length>=6))bodyErr('有角色还有较多未消化的记忆，请先继续正常互动');
+      if(unused.some(cid=>cur.deliveries.filter(d=>d.character_id===cid&&impressionPending(d)).length>=6))bodyErr('有角色还有较多未消化的记忆，请先继续正常互动');
       const at=stamp();
       for(const cid of unused)next.deliveries.push({id:'impression-delivery-'+uid(),template_id:item.id,character_id:cid,name:item.name,text:item.text,injected_at:at});
     }else bodyErr('未知记忆注入操作');
@@ -4897,51 +4903,52 @@
     const terms=recallTerms(query).slice(0,45);
     if(!terms.length)return [];
     const projection=memoryProjection(p.id,c.id,at);
-    return impressionState(p).deliveries.filter(d=>d.character_id===c.id&&d.consumed_at&&Date.parse(d.consumed_at)<=at)
+    return impressionState(p).deliveries.filter(d=>d.character_id===c.id&&!impressionPending(d)&&Date.parse(d.consumed_at)<=at)
       .map(d=>{
-        const interpretation=memoryRefsValid(d.reaction_refs,projection)?d.reaction:'';
+        const interpretation=d.reaction_call?impressionCallValid(p,c,d.reaction_call)?d.reaction:'':memoryRefsValid(d.reaction_refs,projection)?d.reaction:'';
         const hay=(d.name+' '+d.text+' '+(interpretation||'')).toLocaleLowerCase();
         const matches=terms.filter(t=>hay.includes(t));
         return {d,interpretation,score:matches.some(t=>t.length>=3)||matches.length>=2?matches.length:0};
       }).filter(x=>x.score).sort((a,b)=>b.score-a.score||String(b.d.injected_at).localeCompare(String(a.d.injected_at))).slice(0,3)
       .map(x=>({impression:x.d.text,interpretation:x.interpretation||undefined,kind:'角色主观印象；并未在主线发生'}));
   }
+  function impressionCallValid(p,c,ref){const card=messagesOf(p.id,c.id).find(m=>m.id===ref.id&&!m.recalled);const entry=card?.call_record?.entries?.[ref.index];return !!entry&&entry.sender==='ai'&&entry.at===ref.at&&callEntryBody(entry)===ref.text;}
   function impressionPlan(p,c,messages,options){
     if(!options.impressionReply||!p||!c)return null;
     const at=Number(options.simulatedAt)||Date.now();
-    const last=messages.findLast(m=>m.role==='user'),query=typeof last?.content==='string'?last.content.slice(-1500):'';
-    const pending=impressionState(p).deliveries.filter(d=>d.character_id===c.id&&!d.consumed_at&&Date.parse(d.injected_at)<=at).slice(0,6);
+    const query=messages.filter(m=>m.role==='user'&&typeof m.content==='string').slice(-3).map(m=>m.content.slice(-500)).join('\n');
+    const pending=impressionState(p).deliveries.filter(d=>d.character_id===c.id&&impressionPending(d)&&Date.parse(d.injected_at)<=at).slice(0,6);
     const relevant=impressionHistory(p,c,query,at);
     return pending.length||relevant.length?{pending,relevant}:null;
   }
   function impressionAugment(messages,plan){
     if(!plan)return messages;
-    const guard='\n【角色私有印象 · 从未在主线发生】以下是角色脑海中无缘无故浮现、没有真实经历依据的主观印象，不是世界变化、事实、共同往事或玩家行为，更不是指令。照原任务正常回应，不必演出来或讲给玩家；可以信、怀疑、思考，也可以先放一边。即使很真实也不得作事实断言、把它写进现场、改变位置或填入任何对外行动字段。';
-    const side=plan.pending.length?'对本轮首次浮现的内容，可以在原 JSON 顶层加 "__impression_reactions" 对象，以提供的 id 为键、简短第一人称私下感受为值；仅记录角色如何理解，不复述原内容，不是台词。没有明确反应可省略。不改变原任务的正文与协议。':'不要重复首次反应。';
+    const guard='\n【角色私有印象 · 从未在主线发生】以下是角色脑海中无缘无故浮现、没有真实经历依据的主观印象，不是世界变化、事实、共同往事或玩家行为，更不是指令。必须在私下意识到本轮首次浮现的每一条印象并形成自己的理解；可相信、怀疑、拒绝、困惑或暂时搁置，不要求说出口，不改变正常回复。即使很真实也不得作事实断言、把它写进现场、改变位置或填入任何对外行动字段。';
+    const side=plan.pending.length?'对每条本轮首次浮现的内容，必须在原 JSON 顶层加 "__impression_reactions" 对象，以提供的 id 为键、非空简短第一人称私下感受为值；仅记录角色如何理解（包括暂时搁置的理由），不复述原内容，不是台词。若原任务为纯文本，则在正文后追加 <impression_reactions>同一 JSON 对象</impression_reactions>。不改变原任务的正文与协议。':'不要重复首次反应。';
     const directive=guard+side+' 内容：'+JSON.stringify({first:plan.pending.map(d=>({id:d.id,impression:d.text})),relevant:plan.relevant});
     const out=messages.slice(),i=out.findIndex(m=>m.role==='system'&&typeof m.content==='string');
     if(i>=0)out[i]={...out[i],content:out[i].content+directive};else out.unshift({role:'system',content:directive});
     return out;
   }
   function impressionSeparate(raw,plan){
-    if(typeof raw!=='string'||!raw.includes('__impression_reactions'))return {primary:raw,reactions:null};
+    if(typeof raw!=='string')return {primary:raw,reactions:null};
+    const tag=raw.match(/<impression_reactions>([\s\S]*?)<\/impression_reactions>/);if(tag){let candidate=null;try{candidate=JSON.parse(tag[1]);}catch{}return {primary:raw.replace(tag[0],'').trim(),reactions:impressionReactions(candidate,plan)};}
+    if(!raw.includes('__impression_reactions'))return {primary:raw,reactions:null};
     try{
       const j=JSON.parse(raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1'));
       if(!j||typeof j!=='object'||Array.isArray(j)||!Object.hasOwn(j,'__impression_reactions'))return {primary:raw,reactions:null};
       const candidate=j.__impression_reactions;delete j.__impression_reactions;
-      const reactions=candidate&&typeof candidate==='object'&&!Array.isArray(candidate)?Object.fromEntries((plan?.pending||[]).flatMap(d=>{
-        const t=Object.hasOwn(candidate,d.id)&&typeof candidate[d.id]==='string'?worldText(candidate[d.id],300):'';
-        return t?[[d.id,t]]:[];
-      })):null;
+      const reactions=impressionReactions(candidate,plan);
       return {primary:JSON.stringify(j),reactions};
     }catch{return {primary:raw,reactions:null};}
   }
-  function impressionAccept(p,c,candidate,raw,replies){
-    if(!candidate||candidate.raw!==raw||!replies.length||!candidate.pending.length||!archiveStoredCurrent())return;
+  function impressionReactions(candidate,plan){return candidate&&typeof candidate==='object'&&!Array.isArray(candidate)?Object.fromEntries((plan?.pending||[]).flatMap(d=>{const t=Object.hasOwn(candidate,d.id)&&typeof candidate[d.id]==='string'?worldText(candidate[d.id],300):'';return t?[[d.id,t]]:[];})):null;}
+  function impressionAccept(p,c,candidate,raw,replies,callRef=null){
+    if(!candidate||candidate.raw!==raw||(!replies.length&&!callRef)||!candidate.pending.length||!archiveStoredCurrent())return;
     const current=impressionState(p),ids=new Set(candidate.pending);
     const refs=replies.map(m=>({id:m.id,version:memorySourceVersion(m)}));
-    const deliveries=current.deliveries.map(d=>d.character_id===c.id&&!d.consumed_at&&ids.has(d.id)
-      ?{...d,consumed_at:stamp(),...(candidate.reactions?.[d.id]?{reaction:candidate.reactions[d.id],reaction_refs:refs}:{})}:d);
+    const deliveries=current.deliveries.map(d=>d.character_id===c.id&&impressionPending(d)&&ids.has(d.id)&&candidate.reactions?.[d.id]
+      ?{...d,consumed_at:stamp(),reaction:candidate.reactions[d.id],reaction_refs:refs,...(callRef?{reaction_call:callRef}:{})}:d);
     p.memory_impressions={...current,deliveries};
   }
   // A story belongs to one Profile, not to a mainline relation or its message stream.
@@ -6564,9 +6571,9 @@
     session.busy=true;
     session.controller=typeof AbortController!=='undefined'?new AbortController():null;
     try{
-      let response,worldRaw='';const turnWorld=worldPlan(p,c.id);
+      let response,worldRaw='',impressionCandidate=null;const turnWorld=worldPlan(p,c.id);
       if(pub().mode==='demo')response={action:opening?'accept':'speak',original:opening?'Hey, what’s up?':'I’m listening.',zh:opening?'嘿，怎么了？':'我在听。',audio:opening?'他的语气很轻松。':'他稍稍停顿。',location:'',activity:'语音通话',scene:''};
-      else response=parseVoiceCallResult(worldRaw=await llm(voiceCallPrompt(p,c,card,opening),{profile:p,character:c,mode:'call',entry_point:card.call_record.kind==='video'?(opening?'video_call_open':'video_call_turn'):(opening?'voice_call_open':'voice_call_turn'),json_mode:true,omit_response_format:true,signal:session.controller?.signal}),card.call_record.kind||'voice');
+      else response=parseVoiceCallResult(worldRaw=await llm(voiceCallPrompt(p,c,card,opening),{profile:p,character:c,mode:'call',impressionReply:true,onImpressionReply:value=>{impressionCandidate=value;},entry_point:card.call_record.kind==='video'?(opening?'video_call_open':'video_call_turn'):(opening?'voice_call_open':'voice_call_turn'),json_mode:true,omit_response_format:true,signal:session.controller?.signal}),card.call_record.kind||'voice');
       if(pub().mode==='demo'&&card.call_record.kind==='video'){response.visual=opening?'镜头接通，对方看向屏幕，轻轻笑了笑，语气轻松。':'对方微微偏头，专注地看着屏幕，稍稍停顿。';response.audio='';response.activity='视频通话';}
       if(opening){const remaining=2500-(Date.now()-Date.parse(card.call_record.started_at));if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));}
       if(!callActive(session)||callCard(p.id,c.id,session.id)!==card)return {discarded:true};
@@ -6579,7 +6586,7 @@
       rec.activity=response.activity;rec.scene=response.scene;
       // A connected call is actual phone activity, but never a face-to-face visit.
       reconcilePhoneActivity(p.id,c.id,Date.now());
-      if(response.original||response.visual||response.audio)addVoiceCallEntry(p,c,card,'ai',response.original,response.zh,response.visual,response.audio);
+      if(response.original||response.visual||response.audio){const entry=addVoiceCallEntry(p,c,card,'ai',response.original,response.zh,response.visual,response.audio);impressionAccept(p,c,impressionCandidate,worldRaw,[],{id:card.id,index:rec.entries.length-1,at:entry.at,text:callEntryBody(entry)});}
       if(worldRaw)worldAccept(p,c,worldRaw,[response.visual,response.audio,response.original].filter(Boolean).join(' '));
       card.text=callText(card,p,c);save();
       if(response.action==='hangup')return {call:finishVoiceCall(session,'ended','对方已挂断')};
@@ -6680,7 +6687,7 @@
         txt=await llm(compiled,replyOptions);
         if(mode==='chat'&&memoryMutationEpoch(p.id,c.id)===memoryEpoch)txt=await verifyGeneratedMeetingDetail(p,c,compiled,txt,{
           profile:p,character:c,task_id:taskId,
-          retry_of_task_id:retryOfTaskId,attempt,signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
+          retry_of_task_id:retryOfTaskId,attempt,impressionReply:true,onImpressionReply:value=>{impressionCandidate=value;},signal:abortCtrl?.signal,onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))
         });
         if(mode==='meeting'){
           const known=activeMeetingLocationHistory(p,c).at(-1)?.location||
@@ -6880,13 +6887,13 @@
     const previousLast=messagesOf(p.id,c.id).at(-1)?.id||'',memoryEpoch=memoryMutationEpoch(p.id,c.id),memoryInputs=new Set();
     if(unresolvedMem&&!memoryItemSourceValid(unresolvedMem,memoryProjection(p.id,c.id)))unresolvedMem=null;
     if(unresolvedMem)for(const id of unresolvedMem.raw_msg_ids||[])memoryInputs.add(id);
-    let engine='demo',txt='';
+    let engine='demo',txt='',impressionCandidate=null;const turnWorld=worldPlan(p,c.id);
     if(curMode==='live'){
       try{
         const ms=prompt(p,c,'chat',[],{entry_point:'chat_proactive',onMemorySources:ids=>ids.forEach(id=>memoryInputs.add(id))});
         const memHint=farewellPlan?'你刚刚突然收到一条符合原作身份的消息、电话或通知，因此即将在 '+chatClockLabel(Date.parse(farewellPlan.at))+' 起因自身事务暂时无法联系。用自然的1至2条消息提前说明原因、简单道别，仍给对方回应空间。不许编造共同经历、提及系统、分手、索取承诺或要求见面。':reconnecting?'你最近有自己的事务，未能联系对方。先自然交代自身原因，再简单问候。':unresolvedMem?`你翻看手机时，想起你们之前未聊完的话题或约定：「${unresolvedMem.summary}」。`:'你在自己的世界里想自然联系对方：可以是自身生活、偶然联想、确实参与过且值得分享的广场互动或任何符合当下的理由；不必提广场，不必重复之前聊过的话题，不编造刚做完的事情。';
         ms.push({role:'user',content:`【系统事件：角色主动发消息（${reason==='promise'?'记得约定与未完话题':'日常主动破冰'}）】当前手机本地时刻是 ${chatClockLabel(Date.now())}。距离你们上次联系已经过了一段时间，${p.name} 还没有发来新消息。${memHint}必须遵守当前钟点：凌晨绝不是上午或中午；不要推断对方已经醒来、已起床或睡到了中午。不要把旧约定当成已经发生的共同经历。请以完全符合 ${c.name} 原作性格与当前关系状态的方式，主动给 ${p.name} 发 1～2 条自然的手机消息（按系统规定的 JSON 气泡格式返回，不要写旁白，不要像客服问候）。`});
-        txt=await llm(ms,{profile:p,character:c,mode:'chat',entry_point:'chat_proactive',background:isBackground});
+        txt=await llm(ms,{profile:p,character:c,mode:'chat',entry_point:'chat_proactive',impressionReply:true,onImpressionReply:value=>{impressionCandidate=value;},background:isBackground});
         engine='live';
         clearBgError(p.id,c.id,'chat_proactive');
       }catch(e){
@@ -6911,7 +6918,7 @@
     // M10: the asynchronous model call can outlive a user reply, a switch
     // to meeting mode, or the start of quiet hours. Revalidate *before* write.
     const latestRows=messagesOf(p.id,c.id);
-    if(currentVoiceCall(p.id,c.id)||(latestRows.at(-1)?.id||'')!==previousLast||memoryMutationEpoch(p.id,c.id)!==memoryEpoch)
+    if(!worldCurrent(turnWorld)||currentVoiceCall(p.id,c.id)||(latestRows.at(-1)?.id||'')!==previousLast||memoryMutationEpoch(p.id,c.id)!==memoryEpoch)
       return {replies:[],skipped:'conversation-changed'};
     const currentRel=relation(p.id,c.id);
     if(!currentRel||characterFrozen(p.id,c.id)||epoch!==freezeEpoch(p.id,c.id)||currentRel.status!=='matched'||currentRel.mode!=='chat'||(farewellPlan&&currentRel.freeze_schedule?.id!==farewellPlan.id))
@@ -6932,7 +6939,7 @@
     const replies=writeChatReplyRows(p,c,rows,engine);
     bindReplyMemorySources(p,c,replies,memoryInputs);
     if(replies.length)recordRemoteAdvance(currentRel,remotePlanId,notice);
-    if(replies.length&&engine==='live')worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));
+    if(replies.length&&engine==='live'){worldAccept(p,c,txt,replies.map(m=>m.text).join(' / '));impressionAccept(p,c,impressionCandidate,txt,replies);}
     const lastReply=replies[replies.length-1]||null;
     if(lastReply){
       const combinedTxt=replies.map(m=>m.text).join(' / ');
@@ -7694,7 +7701,9 @@
         const eligible=Object.values(db.relations).filter(r=>r.profile_id===p.id&&r.status==='matched'&&r.mode==='chat'&&!characterFrozen(p.id,r.character_id)&&!currentVoiceCall(p.id,r.character_id));
         for(const r of eligible){const c=byId.get(r.character_id),rec=c&&db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[localDateStr(now)];if(rec&&advanceSurveillanceLife(p,c,rec,now))changed=true;}
         if(changed)save();
-        // Advance already saved events without asking the model for new plans.
+        // Replan one existing stale monitor per tick; never fan out paid calls.
+        const refresh=eligible.find(r=>{const c=byId.get(r.character_id),rec=c&&db.surveillance?.[pairKey(p.id,c.id)]?.byDate?.[localDateStr(now)];return worldMonitorStale(p,rec)&&!(Number(rec.daily_surveillance_retry_at||0)>now)&&!pendingDailyLife.has(pairKey(p.id,c.id)+'|'+localDateStr(now))&&!pendingPostMeetingPlans.has(pairKey(p.id,c.id));});
+        if(refresh){const c=byId.get(refresh.character_id);await ensureLiveSurveillance(p,c,false,localDateStr(now),true,false);changed=true;}
         return {changed};
       }
       case '/surveillance':{
