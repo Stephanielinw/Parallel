@@ -693,11 +693,20 @@ test('World toolkit: frozen mainline does not block isolated stories, reload, re
   await expect(page.locator('#impression-status')).toContainText('已注入');
   await expect(page.locator('[data-impression-recipient][value="'+cid+'"]')).toBeDisabled();
   await expect(page.locator('[data-impression-recipient][value="re-game:leon:re6"]')).toBeEnabled();
-  await expect(page.locator('.impression-receipt')).toHaveText('待下次回复');
+  await expect(page.locator('.impression-receipt')).toHaveText('待消化');
+  const deliveries=()=>page.evaluate(()=>{
+    const {profiles}=JSON.parse(window.ParallelOffline!.exportData()).data;
+    return profiles.find((p:{id:string})=>p.id==='toolkit-profile').memory_impressions.deliveries;
+  });
+  const originalDeliveries=await deliveries();
+  expect(originalDeliveries).toHaveLength(1);
+  expect(originalDeliveries[0]).toMatchObject({character_id:cid,text:'一个未发生的钟楼梦境。'});
   await page.locator('#impression-text').fill('后来才写下的版本。');
   await page.getByRole('button',{name:'保存修改'}).click();
   await expect(page.locator('#impression-status')).toContainText('只用于以后的注入');
-  await expect(page.locator('[data-impression-recipient][value="'+cid+'"]')).toBeDisabled();
+  await expect(page.locator('[data-impression-recipient][value="'+cid+'"]')).toBeEnabled();
+  await expect(page.locator('#impression-inject')).toBeDisabled();
+  expect(await deliveries()).toEqual(originalDeliveries);
   await page.getByRole('button',{name:'删除条目'}).click();
   await expect(page.locator('#impression-status')).toContainText('不会消失');
   await page.getByRole('button',{name:'删除条目'}).click();
