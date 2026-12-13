@@ -85,10 +85,6 @@
       target.connection.task_max_tokens=taskTokenOverrides(target.connection.task_max_tokens);
     }
     if(Array.isArray(target.presets)){
-      const cm=target.presets.find(x=>x.id==='chat-main');
-      if(cm&&cm.content&&cm.content.includes('用自然、个性化、符合角色的简短聊天气泡')&&!cm.content.includes('|||')){
-        cm.content=DEFAULT_PRESETS[0].content;
-      }
       for(const p of target.presets){
         if(p&&typeof p==='object'&&!p.group){
           const g=inferPresetGroup(p);

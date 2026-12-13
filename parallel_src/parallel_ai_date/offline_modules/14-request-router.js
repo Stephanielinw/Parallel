@@ -1523,6 +1523,13 @@
         db.presets=next;save();return {ok:true,imported:entries.length,modes,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}};
       }
       case '/preset':{
+        if(data.action==='restore_dogtopia'){
+          if(!['chat','meeting'].includes(data.mode)||data.confirmed!==true)bodyErr('请再次确认要恢复的预设模式');
+          const rows=DEFAULT_PRESETS.filter(x=>x.mode===data.mode).map(x=>({...x}));
+          if(!rows.length)bodyErr('缺少内置预设，未修改当前条目');
+          db.presets=db.presets.filter(x=>x.mode!==data.mode).concat(rows);
+          save();return {ok:true,restored:rows.length};
+        }
         if(data.action==='delete'){db.presets=db.presets.filter(x=>x.id!==data.id);save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}}}
         if(data.action==='order'){(data.ids||[]).forEach((id,i)=>{const x=db.presets.find(p=>p.id===id);if(x)x.sort_order=i});save();return {ok:true,diagnostics:{chat:diagnosePresets('chat'),meeting:diagnosePresets('meeting'),call:diagnosePresets('call')}}}
         if(data.action==='disable_defaults'){

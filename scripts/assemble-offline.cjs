@@ -57,7 +57,17 @@ function assembleOffline(read=filename=>fs.readFileSync(filename,'utf8')){
     throw Error('[M06] Invalid source closing IIFE');
   if(segments.slice(0,-1).some(s=>!s.endsWith('\n')))
     throw Error('[M06] Source chunks must preserve original line boundaries');
-  const compiled=segments.join('');
+  const pack=JSON.parse(read(path.join(SOURCE_DIR,'..','dogtopia-v2.json')));
+  if(pack.format!=='parallel-text-preset'||pack.schemaVersion!==1||
+     JSON.stringify(pack.modes)!=='["chat","meeting"]'||!Array.isArray(pack.entries)||
+     !pack.modes.every(mode=>pack.entries.some(e=>e.mode===mode))||
+     !pack.entries.every((e,i)=>pack.modes.includes(e.mode)&&e.role==='system'&&
+       typeof e.enabled==='boolean'&&typeof e.name==='string'&&e.name.trim()&&
+       typeof e.content==='string'&&e.content.trim()&&
+       e.sort_order===pack.entries.slice(0,i).filter(x=>x.mode===e.mode).length))
+    throw Error('Invalid native Dogtopia preset package');
+  const compiled=segments.join('').replace('/*DOGTOPIA_NATIVE_ENTRIES*/[]',
+    ()=>JSON.stringify(pack.entries).replaceAll('<','\\u003c'));
   // Verify syntax without executing. Running the module is handled by the
   // existing offline VM tests + WebKit release suite.
   new Function(compiled);

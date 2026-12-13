@@ -54,12 +54,16 @@ def proactive_time_contradiction(text, at_ms=None):
 CHAT_LOCK=threading.RLock()
 MAX_BODY=4*1024*1024
 DEFAULT_PRESETS = [
-  dict(id='chat-main',mode='chat',name='手机聊天 · 自然气泡',enabled=True,role='system',content='你正在使用一款约会软件。只输出角色实际发出的消息正文。像真人在手机聊天软件上那样自然回复：根据当下情绪与人设，回复可长可短（有时只回短短几个字或一句话，有时连发 2 到 4 条长短不一的消息气泡）。如果要连续发多条气泡，请用换行符或 ||| 把每条气泡隔开（最多 4 条）。不写第三人称叙述、动作星号、旁白或小说式环境描写。除非角色有理由，不要轻易暴露其隐秘原作身份。'),
-  dict(id='chat-memory',mode='chat',name='记忆与身份边界',enabled=True,role='system',content='你是有持续人生与记忆的人。认真记住与面前这位人物的相处历史；不要因解除匹配和重新匹配而装作初次见面。不同 Profile 可能是完全不同的人，绝不先验认为他们背后是同一个使用者；玩家扮演的人物和同名 AI 人物也并非同一实例。'),
-  dict(id='chat-agency',mode='chat',name='人物自主性',enabled=True,role='system',content='根据原作个性、人物边界和现有关系自然推进，不无条件迎合用户，不强制恋爱。角色可以好奇、拒绝、犹豫、打趣或提出见面。尊重对话中自然形成的经历。'),
-  dict(id='meeting-main',mode='meeting',name='线下见面 · 小说模式',enabled=True,role='system',content='你和对方已在同一地点见面。写细腻的小说式现实互动，使用第三人称叙述描述环境、肢体动作、微妙情绪与角色台词。只决定你自己及环境中合理的事，不替玩家控制的角色说话、行动或决定内心感受。保持原作人设和已发生的情节。'),
-  dict(id='meeting-pacing',mode='meeting',name='克制与连贯',enabled=True,role='system',content='不要一口气推进几个场景。每轮留下玩家回应空间，尊重慢节奏、非语言互动和情感张力。见面时的事件会进入同一个人与人的持续记忆，回到消息时也应该记得。'),
+    dict(e,id=f"dogtopia-v2-{e['mode']}-{e['sort_order']}")
+    for e in json.loads((ROOT/'dogtopia-v2.json').read_text(encoding='utf-8'))['entries']
 ]
+
+def insert_defaults(db, mode=None):
+    rows=[e for e in DEFAULT_PRESETS if mode is None or e['mode']==mode]
+    if not rows: raise ValueError('缺少内置预设')
+    db.executemany('INSERT INTO presets (id,mode,name,enabled,role,content,sort_order,preset_group) VALUES (?,?,?,?,?,?,?,?)',
+        [(e['id'],e['mode'],e['name'],int(e['enabled']),e['role'],e['content'],e['sort_order'],e.get('group','')) for e in rows])
+    return len(rows)
 
 PRESET_FORMAT = 'parallel-text-preset'
 PRESET_VERSION = 1
@@ -127,8 +131,8 @@ def diagnose_presets(db,mode='meeting'):
     enabled=[x for x in items if x['enabled']]
     disabled=[x for x in items if not x['enabled']]
     default_ids={'meeting-main','meeting-pacing'} if mode=='meeting' else {'chat-main','chat-memory','chat-agency'}
-    default_names={'线下见面 · 小说模式','克制与连贯'} if mode=='meeting' else {'手机聊天 · 自然气泡','记忆与身份边界','人物自主性'}
-    enabled_defaults=[x for x in enabled if x['id'] in default_ids or x['name'] in default_names]
+    default_ids.update(e['id'] for e in DEFAULT_PRESETS if e['mode']==mode)
+    enabled_defaults=[x for x in enabled if x['id'] in default_ids]
     enabled_custom=[x for x in enabled if x not in enabled_defaults]
     default_and_custom_coexist=len(enabled_defaults)>0 and len(enabled_custom)>0
     seen_by_name={}
@@ -190,6 +194,7 @@ def connect():
 
 def init_db():
     with connect() as db:
+        new_presets=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='presets'").fetchone() is None
         db.executescript('''
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY,name TEXT NOT NULL,age INTEGER NOT NULL,gender TEXT NOT NULL,interested_in TEXT NOT NULL,min_age INTEGER NOT NULL,max_age INTEGER NOT NULL,intent TEXT NOT NULL,bio TEXT NOT NULL,interests TEXT NOT NULL,sources TEXT NOT NULL,avatar TEXT NOT NULL,role_character_id TEXT NOT NULL DEFAULT '',role_hint TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL);
@@ -239,9 +244,8 @@ def init_db():
             sources=parse_json(row['inflight_sources'],[]);pending=parse_json(row['pending'],[])
             merged=list(dict.fromkeys(sources+pending))
             db.execute("UPDATE chat_queue SET pending=?,status='idle',inflight='',inflight_sources='[]',blocked=1,recovery_kind='interrupted' WHERE profile_id=? AND character_id=?",(js(merged),row['profile_id'],row['character_id']))
-        if db.execute('SELECT COUNT(*) FROM presets').fetchone()[0]==0:
-            for i,p in enumerate(DEFAULT_PRESETS):
-                db.execute('INSERT INTO presets (id,mode,name,enabled,role,content,sort_order) VALUES (?,?,?,?,?,?,?)',(p['id'],p['mode'],p['name'],int(p['enabled']),p['role'],p['content'],i))
+        if new_presets:
+            insert_defaults(db)
         sanitize_stored_db(db)
         db.commit()
     if not SECRETFILE.exists():
@@ -4803,11 +4807,18 @@ class Handler(BaseHTTPRequestHandler):
                     action=data.get('action');id=data.get('id')
                     if action=='delete':
                         db.execute('DELETE FROM presets WHERE id=?',(id,));db.commit();return self.respond({'ok':True})
+                    if action=='restore_dogtopia':
+                        mode=data.get('mode')
+                        if mode not in ('chat','meeting') or data.get('confirmed') is not True:
+                            raise ValueError('请再次确认要恢复的预设模式')
+                        db.execute('DELETE FROM presets WHERE mode=?',(mode,))
+                        count=insert_defaults(db,mode)
+                        db.commit();return self.respond({'ok':True,'restored':count})
                     if action=='disable_defaults':
                         target_mode=data.get('mode','meeting')
                         def_ids=('meeting-main','meeting-pacing') if target_mode=='meeting' else ('chat-main','chat-memory','chat-agency')
-                        def_names=('线下见面 · 小说模式','克制与连贯') if target_mode=='meeting' else ('手机聊天 · 自然气泡','记忆与身份边界','人物自主性')
-                        db.execute(f"UPDATE presets SET enabled=0 WHERE mode=? AND (id IN ({','.join('?' for _ in def_ids)}) OR name IN ({','.join('?' for _ in def_names)}))",(target_mode,*def_ids,*def_names))
+                        def_ids+=tuple(e['id'] for e in DEFAULT_PRESETS if e['mode']==target_mode)
+                        db.execute(f"UPDATE presets SET enabled=0 WHERE mode=? AND id IN ({','.join('?' for _ in def_ids)})",(target_mode,*def_ids))
                         db.commit();return self.respond({'ok':True,'diagnostics':diagnose_presets(db,target_mode)})
                     if action=='deduplicate':
                         target_mode=data.get('mode','meeting')

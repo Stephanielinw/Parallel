@@ -54,7 +54,9 @@ const response=(action,original,zh='',audio='')=>({action,original,zh,audio,loca
  const begin=await pending;assert.equal(begin.call?.status,'connected',JSON.stringify(begin));
  assert(Date.parse(begin.call.connected_at)-Date.parse(begin.call.started_at)>=2400);
  assert.equal(begin.call.entries[0].original,'Hey.');assert.equal(begin.call.entries[0].zh,'嘿。');assert.equal(begin.call.entries[0].audio,'轻声。');
- assert.equal(calls.length,1);assert(calls[0].messages[0].content.includes('CALL_PRESET_SENTINEL'));
+ assert.equal(calls.length,1);assert(!calls[0].messages[0].content.includes('CALL_PRESET_SENTINEL'));
+ assert(calls[0].messages[0].content.includes(presetList.entries.filter(x=>x.mode==='chat'&&x.enabled)[1].content));
+ assert(calls[0].messages[0].content.includes('电话最终输出契约'));
  assert(calls[0].messages[0].content.includes('不能看见对方的动作'));assert(calls[0].messages[0].content.includes('"audio":"简体中文听觉描述'));
  responses.push(response('speak','Dinner tomorrow? (If you’re free.)','明天一起吃晚饭？（如果你有空。）','他轻轻笑了一声。'));
  const spoken=await e.request('/voice-call-speak',{...payload,callId:id,original:'（轻声）想你了。'});

@@ -253,7 +253,8 @@
     const cutoff=turns[0].content.indexOf('【第四层 · 当前状态 (Current State)】');
     if(cutoff>=0)turns[0].content=turns[0].content.slice(0,cutoff);
     const slot=getCurrentSurveillanceSlot(p,c);
-    const callPresets=(db.presets||[]).filter(x=>x.mode==='call'&&x.enabled&&x.role==='system').sort((a,b)=>a.sort_order-b.sort_order).map(x=>expandPresetMacros(x.content,p,c)).join('\n');
+    // Legacy call rows remain in backups but are never injected.
+    const callPresets='仅沿用线上预设中的人物、记忆与语言风格。忽略气泡、短信、语音留言和媒体标记规则，以当前通话契约为准。';
     turns[0].content+='\n【实时模拟语音通话】现在不是短信、语音留言或面对面小说。你和 '+p.name+' 在不同位置，只能听见彼此的声音、语气与可听背景音，不能看见对方的动作、衣着、表情或读心。把可听见的语气、呼吸、停顿或环境声写成独立的简体中文听觉描述 audio；original 只写实际说出口的自然口语，zh 只翻译对白，不在台词中插入任何动作、语气、音效或旁白，不代演玩家。角色根据真实处境和意愿决定是否接听；亲密可以自然接受，不必靠拒绝证明自主性。已经接通后，按当前对话自然回应或在合理情况下主动结束；不必强行延长或终止。当前时间 '+chatClockLabel(Date.now())+'。'+(slot?.location&&!slot.last_confirmed_location?'日程参考（不一定已发生）：'+slot.location+' · '+(slot.activity||'')+'。':'')+' 已经确认的通话位置：'+(rec.location||'未知')+'。\n'+buildCharacterLanguageDirective(db.connection.character_language_pref||'natural',db.connection.character_language_custom||'')+'\n'+callPresets+'\n【电话最终输出契约，覆盖上方短信格式】只返回 JSON 对象 {"action":"accept|decline|speak|hangup","audio":"简体中文听觉描述，语气、停顿、呼吸及可听背景声自然合并，无则空字符串","original":"只写实际说出口的话","zh":"仅实际对白的中文译文","location":"你实际所在的地点，未知则空字符串","activity":"你实际在做什么","scene":"只陈述你实际发生的动作，不替玩家编造现场"}。'+(opening?'首次拨打 action 只可 accept 或 decline；拒接时 audio、original 与 zh 必须为空，玩家听不到未接电话的台词。':'接通后 action 只可 speak 或 hangup；hangup 可以有告别台词，也可以为空。')+(db.connection.auto_translate!==false?' 非中文 original 同次生成完整对白中文 zh；已经是中文则 zh 填空。':' zh 填空。')+' audio 始终使用简体中文，与角色语言和翻译开关无关。不要把任何叙述或语气提示放进 original 或 zh，包括括号内提示。实际说出的括号内容可保留。不要虚构位置或把计划当事实，不要在 JSON 外附加解释。';
     if(video){
       const start=turns[0].content.indexOf('【实时模拟语音通话】'),end=turns[0].content.indexOf('角色根据真实处境和意愿决定是否接听',start);

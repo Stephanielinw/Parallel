@@ -36,7 +36,7 @@ async function testFirstPartyPresets(){
  await api('/preset-import',{import_mode:'replace',preset:wire});
  state.presets=clone((await api('/presets')).entries);
  assert.equal(state.presets.find(e=>e.mode==='call').enabled,false);
- assert.deepEqual(exportFn('all').modes,['chat','meeting','call']);
+ assert.deepEqual(exportFn('all').modes,['chat','meeting']);
  console.log('Native first-party cross-app schema, mode-local atomic replacement, ordering, disabled entries and all-mode export passed.');
 }
 if(require.main===module)testFirstPartyPresets().catch(err=>{console.error(err);process.exitCode=1;});

@@ -4251,7 +4251,7 @@ function renderPresetDiagnosticsBox(mode,items){
     </div>
     ${warnList.length?`<div class="preset-diag-warnings">${warnList.map(w=>`<div class="preset-diag-warn"><span>${esc(w.message)}</span></div>`).join('')}
       <div class="inline-row" style="margin-top:8px">
-        ${diag.defaultAndCustomCoexist?`<button type="button" class="btn soft" data-action="preset-disable-defaults">停用默认保底条目（仅保留导入预设）</button>`:''}
+        ${diag.defaultAndCustomCoexist?`<button type="button" class="btn soft" data-action="preset-disable-defaults">停用默认条目（仅保留导入预设）</button>`:''}
         ${diag.duplicateCount>0?`<button type="button" class="btn soft" data-action="preset-deduplicate">清理重复条目（移除 ${diag.duplicateCount} 条重复项）</button>`:''}
       </div>
     </div>`:`<p class="caption" style="margin-top:6px">当前模式预设结构正常，未检测到默认条目冲突、重复导入或文风单选冲突。</p>`}
@@ -4339,15 +4339,14 @@ function renderPresets(){
   return `<div class="terminal-card preset-editor">
     <div class="kicker">TEXT PRESETS</div>
     <h3>Prompt 条目管理</h3>
-    <p class="caption">手机聊天、面对面小说与语音通话可分别管理预设。通话继承聊天的人物判断规则，通话专属 System 条目额外应用。按原始编组折叠查看。</p>
+    <p class="caption">内置 Dogtopia V2.0 · 模拟通话沿用手机聊天的人物和语言风格，通话格式独立。旧通话条目保留在存档中，不再启用。</p>
     <div class="terminal-tabs">
       <button class="terminal-tab ${state.presetMode==='chat'?'active':''}" data-action="preset-mode" data-mode="chat">手机聊天</button>
       <button class="terminal-tab ${state.presetMode==='meeting'?'active':''}" data-action="preset-mode" data-mode="meeting">面对面小说</button>
-      ${globalThis.ParallelOffline?`<button class="terminal-tab ${state.presetMode==='call'?'active':''}" data-action="preset-mode" data-mode="call">语音通话</button>`:''}
     </div>
     ${renderPresetDiagnosticsBox(state.presetMode,items)}
     <div class="preset-toolbar"><span class="caption">${items.length} 个 Prompt 条目 · ${items.filter(x=>x.enabled).length} 个启用 · ${items.filter(x=>!x.enabled).length} 个禁用</span><button type="button" class="btn soft" data-action="add-preset">${I('plus')} 添加条目</button></div>
-    <div class="inline-row preset-import-actions"><button type="button" class="btn soft" data-action="export-preset" data-scope="current">${I('book')} 导出当前模式</button><button type="button" class="btn soft" data-action="export-preset" data-scope="all">${I('book')} 导出全部</button><label class="btn soft file-upload">${I('plus')} 导入 JSON<input id="preset-import-file" type="file" accept=".json,application/json"></label></div>
+    <div class="inline-row preset-import-actions"><button type="button" class="btn soft" data-action="export-preset" data-scope="current">${I('book')} 导出当前模式</button><button type="button" class="btn soft" data-action="export-preset" data-scope="all">${I('book')} 导出全部</button><label class="btn soft file-upload">${I('plus')} 导入 JSON<input id="preset-import-file" type="file" accept=".json,application/json"></label><button type="button" class="btn soft" data-action="preset-restore">恢复当前模式默认预设</button></div>
     <p class="caption">支持 Parallel 与 Elsewhere 自有预设 JSON，完整保留条目分组、角色、启停状态及实际顺序。</p>
     ${groups.length?`<div class="preset-group-tools"><span class="caption">${groups.length} 个编组 · 点击标题展开或收起</span><div class="preset-group-tool-actions"><button type="button" class="btn ghost" data-action="preset-groups-expand">全部展开</button><button type="button" class="btn ghost" data-action="preset-groups-collapse">全部收起</button></div></div>`:''}
     <div class="preset-list preset-group-list">${groups.map(group=>renderPresetGroup(group,state.presetMode,items.length)).join('')}</div>
@@ -4525,7 +4524,7 @@ async function refreshSystemLogs(){
   if(state.tab==='terminal')renderTerminal();
 }
 function makePresetPackage(scope){
-  const modes=scope==='current'?[state.presetMode]:['chat','meeting','call'].filter(m=>state.presets.some(p=>p.mode===m));
+  const modes=scope==='current'?[state.presetMode]:['chat','meeting'].filter(m=>state.presets.some(p=>p.mode===m));
   const entries=state.presets.filter(p=>modes.includes(p.mode)).sort((a,b)=>modes.indexOf(a.mode)-modes.indexOf(b.mode)||a.sort_order-b.sort_order).map(p=>({mode:p.mode,name:p.name,role:p.role,enabled:!!p.enabled,content:p.content,sort_order:p.sort_order,...(p.group?{group:p.group}:{})}));
   if(!entries.length)throw Error('当前模式没有可导出的 Prompt 条目');
   return {format:'parallel-text-preset',schemaVersion:1,name:'Parallel 自定义文字预设',exportedAt:new Date().toISOString(),modes,entries};
@@ -4544,13 +4543,17 @@ async function choosePresetImport(file){if(!file)return;
     }else if(pack?.format==='parallel-text-preset'&&pack.schemaVersion===1&&Array.isArray(pack.entries)&&Array.isArray(pack.modes)&&pack.entries.length>0&&pack.entries.length<=200){
       if(!pack.modes.length||new Set(pack.modes).size!==pack.modes.length||pack.modes.some(m=>!['chat','meeting','call'].includes(m)||!pack.entries.some(x=>x?.mode===m))||pack.entries.some(x=>!pack.modes.includes(x?.mode)))throw Error('预设模式或条目不匹配，未替换任何预设');
       const count=m=>pack.entries.filter(x=>x.mode===m).length;
-      const omitCall=!globalThis.ParallelOffline&&pack.modes.includes('call');
-      if(omitCall&&pack.modes.length===1)throw Error('本地服务版不支持语音通话预设，请使用网页版或单文件直开版导入');
+      const omitCall=pack.modes.includes('call');
+      if(omitCall&&pack.modes.length===1)throw Error('通话已沿用手机聊天预设，请导入手机聊天或面对面预设');
       desc=pack.modes.filter(m=>!omitCall||m!=='call').map(m=>(m==='chat'?'手机聊天':m==='call'?'语音通话':'面对面小说')+' '+count(m)+' 条').join('、');
-      if(omitCall){desc+='；本地服务版将略过语音通话 '+count('call')+' 条';importCount-=count('call');}
+      if(omitCall){
+        desc+='；略过旧通话条目 '+count('call')+' 条';importCount-=count('call');
+        pack.modes=pack.modes.filter(m=>m!=='call');
+        pack.entries=pack.entries.filter(e=>e.mode!=='call');
+      }
     }else throw Error('仅支持 Parallel 或 Elsewhere 自有预设 JSON');
     state.presetImportDraft=pack;
-    modal(`<h2>导入文字预设</h2><p>文件：${esc(file.name)}</p><p>包含：${esc(desc)}</p><div class="notice"><b>推荐使用「替换涉及模式」</b>：将完整替换为新预设的 ${importCount} 个条目，避免与系统默认保底条目叠加冲突。<br>「追加导入」会保留当前已有条目并在末尾追加。不会修改原始 JSON 文件，也不会影响聊天或 API 设置。</div>`,`<button class="btn ghost" data-action="close-modal">取消</button><button class="btn soft" data-action="apply-preset-import" data-how="append">追加导入</button><button class="btn primary" data-action="apply-preset-import" data-how="replace">替换涉及模式（推荐）</button>`);
+    modal(`<h2>导入文字预设</h2><p>文件：${esc(file.name)}</p><p>包含：${esc(desc)}</p><div class="notice"><b>推荐使用「替换涉及模式」</b>：将完整替换为新预设的 ${importCount} 个条目，避免与系统默认条目叠加冲突。<br>「追加导入」会保留当前已有条目并在末尾追加。不会修改原始 JSON 文件，也不会影响聊天或 API 设置。</div>`,`<button class="btn ghost" data-action="close-modal">取消</button><button class="btn soft" data-action="apply-preset-import" data-how="append">追加导入</button><button class="btn primary" data-action="apply-preset-import" data-how="replace">替换涉及模式（推荐）</button>`);
   }catch(e){state.presetImportDraft=null;toast('导入文件无效：'+e.message)}
 }
 async function applyPresetImport(how){
@@ -5137,11 +5140,23 @@ if(a==='unmatch')return confirmUnmatch();
 if(a==='confirm-unmatch'){await api('/unmatch',{profileId:state.activeId,characterId:state.threadId});closeModal();state.threadId='';state.renderedThreadId='';await loadThreads();return toast('已解除匹配，记忆和聊天保留')}
 if(a==='ui-theme'){applyParallelTheme(el.dataset.theme,true);return;}
 if(a==='term-tab'){state.terminalTab=el.dataset.tab;if(state.terminalTab==='logs')refreshSystemLogs();return renderTerminal()}
+if(a==='preset-restore'){
+  const mode=state.presetMode;
+  const label=mode==='chat'?'手机聊天':'面对面小说';
+  return modal('<h2>恢复'+label+'默认预设？</h2><p>将用 Dogtopia V2.0 替换本模式全部条目，包括自定义内容和启停设置。建议先导出当前模式。其他模式、聊天记录和 API 设置不变。</p>',
+    '<button class="btn ghost" data-action="close-modal">取消</button><button class="btn primary" data-action="preset-restore-confirm" data-mode="'+mode+'">继续恢复</button>');
+}
+if(a==='preset-restore-confirm'){
+  const mode=el.dataset.mode;
+  if(mode!==state.presetMode||!confirm('再次确认：覆盖'+(mode==='chat'?'手机聊天':'面对面小说')+'全部预设？此操作无法撤销。'))return;
+  await api('/preset',{action:'restore_dogtopia',mode,confirmed:true});
+  closeModal();await refreshPresets();return toast('已恢复当前模式的 Dogtopia V2.0 预设');
+}
 if(a==='preset-mode'){state.presetMode=el.dataset.mode;return renderTerminal()}
 if(a==='preset-group-toggle'){const group=el.dataset.group;const key=presetGroupStateKey(state.presetMode,group);return setPresetGroupCollapsed(group,!state.collapsedPresetGroups.has(key));}
 if(a==='preset-groups-expand')return setAllPresetGroupsCollapsed(false);
 if(a==='preset-groups-collapse')return setAllPresetGroupsCollapsed(true);
-if(a==='preset-disable-defaults'){await api('/preset',{action:'disable_defaults',mode:state.presetMode});await refreshPresets();return toast('已停用默认保底条目，仅保留自定义预设')}
+if(a==='preset-disable-defaults'){await api('/preset',{action:'disable_defaults',mode:state.presetMode});await refreshPresets();return toast('已停用默认条目，仅保留自定义预设')}
 if(a==='preset-deduplicate'){const r=await api('/preset',{action:'deduplicate',mode:state.presetMode});await refreshPresets();return toast(`已清理 ${r.removed||0} 条重复预设`)}
 if(a==='toggle-system-logs'){await api('/system-logs-settings',{enabled:state.logEnabled===false});await refreshSystemLogs();return toast(state.logEnabled?'调试记录已开启':'调试记录已关闭')}
 if(a==='refresh-system-logs'){await refreshSystemLogs();return toast('生成日志已刷新')}
