@@ -946,6 +946,10 @@ test('ROUND-02: Complete 26-entry Elsewhere preset lifecycle, compilation order,
 
   let { engine } = createPortableEngine({ store: sharedStore, fetchImpl: makeFetch() });
 
+  const chatOnlyMarker = '测试专用：只在手机聊天启用的预设。';
+  await engine.request('/preset', { mode: 'chat', name: '短信隔离测试', role: 'system', content: chatOnlyMarker, enabled: true });
+  const chatBefore = JSON.stringify((await engine.request('/presets')).entries.filter((x: any) => x.mode === 'chat'));
+
   // Scenario 1 & 2: Import 26-entry Elsewhere preset (24 enabled, 2 disabled)
   const presetPack = load26EntryPresetFixture();
   assert.equal(presetPack.entries.length, 26, 'Fixture has 26 entries');
@@ -965,7 +969,7 @@ test('ROUND-02: Complete 26-entry Elsewhere preset lifecycle, compilation order,
   assert.equal(meetingEntries.length, 26, 'All 26 entries imported into meeting mode');
   assert.equal(meetingEntries.filter((x: any) => x.enabled).length, 24, '24 meeting entries enabled');
   assert.equal(meetingEntries.filter((x: any) => !x.enabled).length, 2, '2 meeting entries disabled');
-  assert.equal(chatEntries.length, 3, 'Chat presets remain untouched (3 default chat entries)');
+  assert.equal(JSON.stringify(chatEntries), chatBefore, 'Meeting import leaves all chat presets untouched');
 
   // Check diagnostics on clean replace import
   const meetDiag = presetsResp.diagnostics.meeting;
@@ -1065,7 +1069,7 @@ test('ROUND-02: Complete 26-entry Elsewhere preset lifecycle, compilation order,
   // Scenario 5: Verify chat mode request ONLY used chat presets and NEVER leaked meeting presets
   const lastChatCall = capturedCalls[capturedCalls.length - 1];
   const chatPayloadStr = JSON.stringify(lastChatCall.body.messages);
-  assert.ok(chatPayloadStr.includes('只输出角色实际发出的消息正文'), 'Chat mode uses chat-main preset');
+  assert.ok(chatPayloadStr.includes(chatOnlyMarker), 'Chat mode uses the chat-only preset');
   assert.ok(!chatPayloadStr.includes('底部誓约'), 'Chat mode never includes meeting assistant pledge');
   assert.ok(!chatPayloadStr.includes('高饱和度感官电影流'), 'Chat mode never includes meeting style cards');
 
@@ -1081,8 +1085,8 @@ test('ROUND-02: Complete 26-entry Elsewhere preset lifecycle, compilation order,
     const fullStr = JSON.stringify(messages);
     // Scenario 4: No chat presets leaked into meeting mode
     assert.ok(
-      !fullStr.includes('只输出角色实际发出的消息正文'),
-      'Meeting payload must never include chat-main SMS bubble preset'
+      !fullStr.includes(chatOnlyMarker),
+      'Meeting payload must never include the chat-only preset'
     );
     // Scenario 2: Disabled entries (古典散文观察视角, 清淡日常白描视角) must NEVER enter payload
     assert.ok(!fullStr.includes('古典散文观察视角'), 'Disabled style 1 must not enter payload');

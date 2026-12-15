@@ -47,6 +47,14 @@ function boot(){
   assert(ms.some(x=>x.role==='user'&&x.content.includes('候场镜头')));
   assert(ms.some(x=>x.role==='system'&&x.content.includes('强制 1:1')));
   assert(ms.at(-1).role==='user','preserve custom preset order and final user role');
+  const activePlayerGuard=ms.find(x=>x.role==='system'&&x.content.includes('<ANTI_IMPERSONATION_AND_WORLD_ENGINE>'));
+  assert(activePlayerGuard,'fresh meeting opening must receive the public preset player guard');
+  assert.match(activePlayerGuard.content,/由玩家决定/);
+  assert.match(activePlayerGuard.content,/不替玩家补写/);
+  const legacyName='面对面 · 小说模式';
+  const legacyContent='旧档用户自订：描写要克制，不重复天气。';
+  const legacyPreset=await e.request('/preset',{mode:'meeting',name:legacyName,role:'system',content:legacyContent,enabled:true});
+  e=boot(); // Reopen a saved archive with a customized legacy entry.
   const first=opening.openingReply;
   generated='Leon把外套挂好，重新坐回窗边等候。杯沿留着一圈淡淡的水汽。';
   const rolled=await e.request('/message-regenerate',{...pair,messageId:first.id});
@@ -67,8 +75,12 @@ function boot(){
   assert.match(JSON.stringify(cast),/老板娘.*夜班/);
   assert.match(JSON.stringify(cast),/Carlos只知道钥匙在柜台/);
   assert.doesNotMatch(JSON.stringify(cast),/之前那家店/,'previous SMS is not evidence of the active cast');
-  const presets=await e.request('/presets',{});
-  assert.match(presets.entries.find(p=>p.mode==='meeting'&&p.name==='面对面 · 小说模式').content,/只决定你自己/,'saved presets are unmodified');
+  const saved=await e.request('/presets',{});
+  const legacyAfter=saved.entries.find(p=>p.id===legacyPreset.id);
+  assert(legacyAfter,'meeting generation must not remove a saved legacy preset');
+  assert.equal(legacyAfter.name,legacyName);
+  assert.equal(legacyAfter.content,legacyContent,'meeting generation must not rewrite a saved legacy preset');
+  assert.equal(legacyAfter.enabled,true);
   generated='Carlos把伞放下。老板娘把钥匙往里推了推。仅存在于重抽前的废弃人选。';
   const continued=await e.request('/reply',pair);
   assert(continued.reply);
