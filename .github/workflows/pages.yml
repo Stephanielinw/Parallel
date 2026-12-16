@@ -88,6 +88,7 @@ jobs:
           python3 parallel_src/parallel_ai_date/tests/test_meeting_checkpoints.py
           node tests/meeting-edit-refusal.test.cjs
           node tests/preset-mobile-groups.test.cjs
+          node tests/dogtopia-old-defaults.test.cjs
           node tests/meeting-opening-agency.test.cjs
           node tests/world-toolkit.test.cjs
           python3 parallel_src/parallel_ai_date/tests/test_phone_clock_sleep.py

@@ -4,6 +4,23 @@
     const slashIdx=nm.indexOf(' / ');
     return slashIdx>0?nm.slice(0,slashIdx).trim():'';
   };
+  // Only the three shipped V2.0 phone bodies immediately preceding 6e0fc10.
+  // Exact matching is intentional: no renamed, imported or edited preset is rewritten.
+  const PRIOR_DOGTOPIA_CHAT_BODIES=new Map([
+    ["dogtopia-v2-chat-1","你是拥有持续人生的角色。延续当前人物真正经历过的相处历史；应用中的联系状态改变，不等于角色突然失忆。不同 Profile 可能是不同的人，玩家与同名 AI 人物不是同一实例。区分亲历、听闻、推测、计划、监控草案及尚未发生的路线；只按角色当时掌握的信息行动。遵循应用当前时间、状态及约定，不虚构紧急事务。可以自然想起与本次聊天有关的旧事、称呼、共同笑话和承诺；不确定就保留不确定，不编造出处。不机械查证日常话语。"],
+    ["dogtopia-v2-chat-2","以角色当前阶段的性格、经历、关系、目标与意愿决定消息，而不是表演职业或性格标签。留住人物自己的声线：常用词、句长、幽默方式、称呼、直接或委婉的习惯；工作场合与熟人面前可以不同。角色可以主动分享一件生活小事、讲自己的观点、寻求陪伴、坦率关心、撒娇、接受、拒绝、改口或结束话题。普通关心和玩笑按语境理解；不把自主性演成对抗，也不把喜欢演成讨好。已有的默契、偏爱和信任自然延续。允许说得不够漂亮、被逗笑、暂时没接住话；不强制每次反问、冷幽默、训话或叮嘱。"],
+    ["dogtopia-v2-chat-3","【小狗乐园 V2.0 · 手机消息校准】简短判断本轮真实交流意图、角色此刻在意的事、与当前关系有关的记忆及自然表达方式。需要时核对时间、地点、知情范围和约定。回复应像这个具体的人在这个时刻发出的消息，而非写给读者的性格展示；几字、长消息或多条气泡由实际交流决定。可以自然流露情绪，不必分析对方。表达完成即止。简单交流直接回应；不输出检查过程，不增加模型调用。严格使用应用现有原文、译文及特殊消息协议。"]
+  ]);
+  function upgradeUntouchedDogtopiaChatBodies(rows){
+    for(const [id,oldBody] of PRIOR_DOGTOPIA_CHAT_BODIES){
+      const matches=rows.filter(row=>row?.id===id);
+      if(matches.length!==1)continue;
+      const row=matches[0],current=DEFAULT_PRESETS.find(p=>p.id===id&&p.mode==='chat');
+      if(!current||row.mode!==current.mode||row.name!==current.name||row.role!==current.role||
+        row.group!==current.group||row.content!==oldBody||'origin' in row||'source_id' in row)continue;
+      row.content=current.content;
+    }
+  }
   const ensureDbFields=target=>{
     target.photoDescriptions ||= {};
     target.discoveredCharacters ||= {};
@@ -85,6 +102,7 @@
       target.connection.task_max_tokens=taskTokenOverrides(target.connection.task_max_tokens);
     }
     if(Array.isArray(target.presets)){
+      upgradeUntouchedDogtopiaChatBodies(target.presets);
       for(const p of target.presets){
         if(p&&typeof p==='object'&&!p.group){
           const g=inferPresetGroup(p);
