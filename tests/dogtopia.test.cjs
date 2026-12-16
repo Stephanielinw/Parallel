@@ -9,6 +9,11 @@ const mode=(rows,m)=>rows.filter(r=>r.mode===m).sort((a,b)=>a.sort_order-b.sort_
 (async()=>{
  const defaults=await read();
  assert(defaults.every(x=>x.id.startsWith('dogtopia-v2-')));
+ const phone=mode(defaults,'chat').filter(e=>e.enabled);
+ assert.match(phone.find(e=>e.name==='人物自主性').content,/真有后续时可以接回之前的话题/);
+ assert.match(phone.find(e=>e.name==='记忆与身份边界').content,/不把事情讲成自己已经做过/);
+ assert.doesNotMatch(JSON.stringify(mode(defaults,'meeting')),/真有后续时可以接回之前的话题/);
+
  const wire=require('../parallel_src/parallel_ai_date/dogtopia-v2.json');
  assert.deepEqual(wire.modes,['chat','meeting']);
  assert.equal(wire.name,'Dogtopia V2.0 · 小狗乐园');
