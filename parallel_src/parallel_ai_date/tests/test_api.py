@@ -95,6 +95,22 @@ class ParallelAPITest(unittest.TestCase):
             self.assertEqual(server.completion(messages,log_meta={'mode':'chat'}),'Hi.|||Bye.')
             self.assertEqual(logs.call_args.args[0]['parsed_content'],'Hi. / Bye.')
 
+    def test_model_transport_timeout(self):
+        from unittest.mock import patch, MagicMock
+        settings={'base_url':'https://example.com/v1','api_key':'fake','model':'mock'}
+        messages=[{'role':'user','content':'hello'}]
+        with patch.object(server,'load_connection',return_value=settings), patch.object(server,'record_system_log',return_value={'id':'mock-log'}) as logs, patch.object(server.urllib.request,'urlopen') as urlopen:
+            resp=MagicMock()
+            resp.__enter__.return_value=resp
+            resp.read.side_effect=TimeoutError('timed out')
+            urlopen.return_value=resp
+            with self.assertRaises(server.ApiGatewayError) as cm:
+                server.completion(messages,log_meta={'mode':'surveillance'})
+            self.assertEqual(cm.exception.api_error['error_type'],'REQUEST_TIMEOUT')
+            self.assertTrue(cm.exception.api_error['may_consume_tokens'])
+            self.assertEqual(urlopen.call_args.kwargs['timeout'],180)
+            self.assertEqual(logs.call_args.args[0]['error_type'],'REQUEST_TIMEOUT')
+
     def test_01_identity_and_parallel_version(self):
         self.assertEqual(self.call('/health')['ok'],True)
         self.assertGreaterEqual(len(self.call('/identify?name=Leon')['matches']),3)

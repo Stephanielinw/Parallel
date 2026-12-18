@@ -3,10 +3,11 @@ const root=path.join(__dirname,'..');
 const read=p=>fs.readFileSync(path.join(root,p),'utf8');
 const offline=read('public/parallel/offline.js'),app=read('public/parallel/app.js');
 assert.equal(offline,read('parallel_src/parallel_ai_date/static/offline.js'));assert.equal(app,read('parallel_src/parallel_ai_date/static/app.js'));
-const cases=[["chat","chat_flush",null,8192],["meeting","meeting_continue",null,8192],["surveillance","surveillance",1200,4096],["diary","diary",900,4096],["bio","discover_bios",950,8192],["match","match_decision",70,1024],["chat","chat_first_message",220,1024],["chat","first-message",220,1024],["chat","chat_proactive",220,1024],["meeting_summary","meeting_finalize",160,1024],["archive","episode_archive",null,4000],["photo","photo_description",350,1024],["translation","chat_translation",560,560],["chat","chat_continue",1024,1024]];
+const cases=[["chat","chat_flush",null,8192],["meeting","meeting_continue",null,8192],["surveillance","surveillance",1200,8192],["diary","diary",900,4096],["bio","discover_bios",950,8192],["match","match_decision",70,1024],["chat","chat_first_message",220,1024],["chat","first-message",220,1024],["chat","chat_proactive",220,1024],["meeting_summary","meeting_finalize",160,1024],["archive","episode_archive",null,4000],["photo","photo_description",350,1024],["translation","chat_translation",560,560],["chat","chat_continue",1024,1024]];
 const source=offline.slice(offline.indexOf('  const TASK_TOKEN_DEFAULTS='),offline.indexOf('  const empty='));
 const {resolveTaskMaxTokens:r,mergeTaskTokenOverrides:m}=new Function(source+'\nreturn {resolveTaskMaxTokens,mergeTaskTokenOverrides}')();
 for(const [mode,entry,explicit,expected] of cases){assert.equal(r({max_tokens:8192},mode,entry,explicit),expected,entry);}
+assert.equal(r({max_tokens:4096,task_max_tokens:{surveillance:2048}},'surveillance','surveillance'),2048);
 const overrides={meeting:30000,diary:6000,translation:3000,first_message:2000};
 assert.equal(r({max_tokens:700,task_max_tokens:overrides},'chat','chat_flush'),700);
 for(const [mode,entry,expected] of [['meeting','meeting_opening',30000],['diary','diary',6000],['translation','chat_translation',3000],['chat','chat_first_message',2000]])assert.equal(r({max_tokens:700,task_max_tokens:overrides},mode,entry,1200),expected);
@@ -47,10 +48,14 @@ function start(store,calls){
  assert.equal((await e.request('/diary-tick',{profileId:profile.id,allow:true})).generated,true);
  const sur=calls.find(x=>x.messages[0].content.includes('日程与世界线生成引擎'));
  const diary=calls.find(x=>x.messages[0].content.includes('第一人称私密日记'));
- assert.equal(sur.max_tokens,4096);assert.equal(diary.max_tokens,6000);
- const logs=e.getSystemLogs();assert(logs.some(x=>x.mode==='surveillance'&&x.sampling.max_tokens===4096&&x.request_payload.max_tokens===4096));assert(logs.some(x=>x.mode==='diary'&&x.sampling.max_tokens===6000&&x.request_payload.max_tokens===6000));
+ assert.equal(sur.max_tokens,8192);assert.equal(diary.max_tokens,6000);
+ const logs=e.getSystemLogs();assert(logs.some(x=>x.mode==='surveillance'&&x.sampling.max_tokens===8192&&x.request_payload.max_tokens===8192));assert(logs.some(x=>x.mode==='diary'&&x.sampling.max_tokens===6000&&x.request_payload.max_tokens===6000));
  await e.request('/settings',{task_max_tokens:{diary:null}});s=await e.request('/settings');assert.equal(s.task_max_tokens.diary,undefined);assert.equal(s.task_max_tokens.meeting,30000);
  assert.equal((await e.request('/diary-tick',{profileId:profile.id,allow:true})).generated,true);assert.equal(calls.filter(x=>x.messages[0].content.includes('第一人称私密日记')).at(-1).max_tokens,4096);
  await assert.rejects(()=>e.request('/settings',{task_max_tokens:{diary:0}}));assert.equal((await e.request('/settings')).task_max_tokens.meeting,30000);
  console.log('Task budgets: resolver, settings persistence, mock requests and log parity passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+// Keep the gateway/queue regression cases in the existing CI entrypoint.
+require('./model-gateway-resilience.test.cjs');
+require('./background-queue-isolation.test.cjs');

@@ -2857,8 +2857,8 @@ async function tickCharacterFreezes(){
   if(freezeTickBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden)return;
   freezeTickBusy=true;const pid=state.activeId;
   try{
-    const result=await api('/character-freeze-tick',{profileId:pid,allowFarewell:!state.chatBusy&&!state.flushBusy&&!state.proactiveBusy&&!state.revealingBubbles&&!recoveryBusy&&state.settings.proactive_mode!=='off'});
-    const remote=await api('/character-remote-tick',{profileId:pid,allow:!state.chatBusy&&!state.flushBusy&&!state.proactiveBusy&&!state.revealingBubbles&&!recoveryBusy});
+    const result=await api('/character-freeze-tick',{profileId:pid,allowFarewell:!backgroundQueueBusy&&!state.chatBusy&&!state.flushBusy&&!state.proactiveBusy&&!state.revealingBubbles&&!recoveryBusy&&state.settings.proactive_mode!=='off'});
+    const remote=await api('/character-remote-tick',{profileId:pid,allow:!backgroundQueueBusy&&!state.chatBusy&&!state.flushBusy&&!state.proactiveBusy&&!state.revealingBubbles&&!recoveryBusy});
     result.sent=[...(result.sent||[]),...(remote.sent||[])];
     if(state.activeId!==pid)return;
     const changes=(result.transitioned||[]).some(x=>x.profileId===pid);
@@ -2880,13 +2880,13 @@ async function tickCharacterFreezes(){
 setInterval(()=>{void tickCharacterFreezes();},5000);
 let lifeTickBusy=false,manualSurveillanceBusy=false;
 async function tickSurveillanceLife(){
-  if(lifeTickBusy||manualSurveillanceBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy||state.flushBusy||state.proactiveBusy||state.revealingBubbles||recoveryBusy)return;
+  if(backgroundQueueBusy||lifeTickBusy||manualSurveillanceBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy||state.flushBusy||state.proactiveBusy||state.revealingBubbles||recoveryBusy)return;
   lifeTickBusy=true;const pid=state.activeId;try{await api('/surveillance-life-tick',{profileId:pid,allow:true});const date=$('surv-date-input');if(!manualSurveillanceBusy&&state.activeId===pid&&date?.value===localDateStr()&&document.activeElement!==date)await openSurveillanceModal(false,date.value,true);}catch{}finally{lifeTickBusy=false;}
 }
 setInterval(()=>{void tickSurveillanceLife();},60000);
 let diaryTickBusy=false;
 async function tickDiarySettlement(){
-  if(diaryTickBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy||state.flushBusy||state.proactiveBusy||state.revealingBubbles||recoveryBusy||lifeTickBusy)return;
+  if(backgroundQueueBusy||diaryTickBusy||!bootReady||!globalThis.ParallelOffline||!state.activeId||document.hidden||state.chatBusy||state.flushBusy||state.proactiveBusy||state.revealingBubbles||recoveryBusy||lifeTickBusy)return;
   diaryTickBusy=true;const pid=state.activeId;
   try{const result=await api('/diary-tick',{profileId:pid,allow:true});
     if(result.generated&&state.activeId===pid)delete state.diarySummaryMap[typingPair(pid,result.characterId)];
@@ -3616,9 +3616,12 @@ async function flushChat(force=false){if(recoveryBusy||state.flushBusy||state.ch
     if(state.tab==='messages'&&state.threadId===id)renderMessages();
   }
 }
+// Background requests use their own lock. The engine deduplicates requests
+// per character; a slow role in the inbox must not lock another conversation.
+let backgroundQueueBusy=false;
 async function flushBackgroundQueues(){
-  if(recoveryBusy||state.flushBusy||state.chatBusy||state.revealingBubbles||!state.activeId)return;
-  state.flushBusy=true;const profileId=state.activeId;
+  if(backgroundQueueBusy||recoveryBusy||state.flushBusy||state.chatBusy||state.revealingBubbles||!state.activeId)return;
+  backgroundQueueBusy=true;const profileId=state.activeId;
   const activeCid=(state.tab==='messages'&&state.threadId)?state.threadId:'';
   try{
     const r=await api('/chat-flush-due',{profileId,activeCharacterId:activeCid});
@@ -3640,10 +3643,10 @@ async function flushBackgroundQueues(){
       if(state.tab==='messages')await loadThreads(state.threadId);
       else await refreshInboxSnapshot(profileId);
     }
-  }catch{}finally{state.flushBusy=false}
+  }catch{}finally{backgroundQueueBusy=false}
 }
 async function checkProactiveMessages(trigger='startup',targetCharId=''){
-  if(recoveryBusy||state.proactiveBusy||state.flushBusy||state.chatBusy||state.revealingBubbles||!state.activeId)return;
+  if(backgroundQueueBusy||recoveryBusy||state.proactiveBusy||state.flushBusy||state.chatBusy||state.revealingBubbles||!state.activeId)return;
   if(state.settings.mode==='normal')return;
   if(trigger!=='manual'&&state.settings.proactive_mode==='off')return;
   state.proactiveBusy=true;
@@ -3712,7 +3715,7 @@ async function tickChatQueue(){
 setInterval(tickChatQueue,1000);
 let archiveTickInFlight=false;
 async function runArchiveTick(){
-  if(!bootReady||!globalThis.ParallelOffline||document.hidden||!state.activeId||archiveTickInFlight||recoveryBusy||state.chatBusy||state.flushBusy||state.revealingBubbles)return;
+  if(!bootReady||!globalThis.ParallelOffline||document.hidden||!state.activeId||archiveTickInFlight||backgroundQueueBusy||recoveryBusy||state.chatBusy||state.flushBusy||state.revealingBubbles)return;
   archiveTickInFlight=true;
   try{
     const r=await api('/episode-archive-tick',{profileId:state.activeId});
@@ -4207,7 +4210,7 @@ function bindModelPickers(){
   }
 }
 
-const TASK_TOKEN_FIELDS=[["meeting","面对面小说",null],["surveillance","全天监控",4096],["diary","角色日记",4096],["bio","候选人物档案（每批）",8192],["match","匹配判断",1024],["first_message","首次匹配与重逢开场",1024],["proactive","主动联系",1024],["meeting_summary","见面摘要",1024],["archive","情节归档",4000],["photo","照片文字描写",1024],["translation","双语翻译（每批）",null],["chat_continue","聊天续写",null]];
+const TASK_TOKEN_FIELDS=[["meeting","面对面小说",null],["surveillance","全天监控",8192],["diary","角色日记",4096],["bio","候选人物档案（每批）",8192],["match","匹配判断",1024],["first_message","首次匹配与重逢开场",1024],["proactive","主动联系",1024],["meeting_summary","见面摘要",1024],["archive","情节归档",4000],["photo","照片文字描写",1024],["translation","双语翻译（每批）",null],["chat_continue","聊天续写",null]];
 function renderTaskTokenSettings(s){
   const overrides=s.task_max_tokens||{};
   const hint=(k,d)=>d===null?(k==='meeting'?'继承手机聊天上限':k==='translation'?'自动按译文批次计算':'自动（沿用原有续写上限）'):'默认 '+d;

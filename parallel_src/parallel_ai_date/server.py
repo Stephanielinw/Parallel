@@ -271,7 +271,7 @@ def load_connection():
     except Exception:return {'base_url':'','api_key':'','model':'','image_base_url':'','image_api_key':'','image_model':'','temperature':0.85,'top_p':1,'max_tokens':4096,'auto_portraits':False}
 
 # Task-specific output budgets; keep the existing chat value as the meeting fallback.
-TASK_TOKEN_DEFAULTS = {"surveillance":4096,"diary":4096,"bio":2048,"match":1024,"first_message":1024,"proactive":1024,"meeting_summary":1024,"archive":4000,"photo":1024}
+TASK_TOKEN_DEFAULTS = {"surveillance":8192,"diary":4096,"bio":2048,"match":1024,"first_message":1024,"proactive":1024,"meeting_summary":1024,"archive":4000,"photo":1024}
 TASK_TOKEN_KEYS = ["meeting","surveillance","diary","bio","match","first_message","proactive","meeting_summary","archive","photo","translation","chat_continue"]
 
 def valid_token_budget(v):
@@ -3308,7 +3308,7 @@ def completion(messages,*,json_mode=False,max_tokens=None,min_output_tokens=None
         })
     req=urllib.request.Request(endpoint,data=js(payload).encode('utf8'),headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','Accept':'application/json'},method='POST')
     try:
-        with urllib.request.urlopen(req,timeout=65) as r:
+        with urllib.request.urlopen(req,timeout=180 if req_mode in ('meeting','parallel_story','surveillance','diary','archive','bio') else 120) as r:
             status_code=getattr(r,'status',200)
             raw_bytes=r.read(4*1024*1024)
             raw_text=raw_bytes.decode('utf8',errors='replace')
@@ -3327,6 +3327,8 @@ def completion(messages,*,json_mode=False,max_tokens=None,min_output_tokens=None
         ra=int(ra_hdr) if str(ra_hdr).isdigit() else 0
         classified=classify_http_status_error(exc.code,str(detail_msg)[:180],ra)
         _fail(classified['error_type'],classified['title'],classified['message'],http_status=exc.code,detail=str(detail_msg or classified['message'])[:500],retry_after=ra,suggest_terminal=bool(classified.get('suggest_terminal')),may_consume_tokens=bool(classified.get('may_consume_tokens')),raw_resp=err_json or err_body[:1000])
+    except TimeoutError as exc:
+        _fail('REQUEST_TIMEOUT','请求超时','等待模型服务响应超时。注意：上游服务可能已处理请求，重试可能产生额外 Token 消耗。',detail=str(exc),may_consume_tokens=True,finish_reason='timeout')
     except urllib.error.URLError as exc:
         reason_str=str(getattr(exc,'reason','') or exc)
         is_timeout='timed out' in reason_str.lower() or 'timeout' in reason_str.lower()

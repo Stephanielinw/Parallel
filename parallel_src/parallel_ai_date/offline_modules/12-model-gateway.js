@@ -164,6 +164,34 @@
     }
     return {rawText,data,parseErr};
   };
+  // Bound the whole network exchange, not just receipt of HTTP headers.
+  // The caller's freeze/pause signal still wins; a late response cannot reach
+  // parsing, sidecar commits, or the conversation queue after the deadline.
+  async function fetchModelResponse(endpoint,opts,external,timeoutMs){
+    const ctrl=typeof AbortController==='function'?new AbortController():null;
+    let timer=null,rejectStop;
+    const stopped=new Promise((_,reject)=>{rejectStop=reject;});
+    const stop=(timeout)=>{
+      const error=new Error(timeout?'Model response timeout':'Model request aborted');
+      error.name=timeout?'TimeoutError':'AbortError';
+      rejectStop(error);ctrl?.abort();
+    };
+    const cancel=()=>stop(false);
+    if(external?.aborted){const e=new Error('Model request aborted');e.name='AbortError';throw e;}
+    external?.addEventListener('abort',cancel,{once:true});
+    if(typeof setTimeout==='function')timer=setTimeout(()=>stop(true),timeoutMs);
+    try{
+      const request=(async()=>{
+        const res=await fetch(endpoint,{...opts,...(ctrl||external?{signal:ctrl?.signal||external}:{})});
+        const body=res&&typeof res.ok==='boolean'?await readResTextAndJson(res):null;
+        return {res,body};
+      })();
+      return await Promise.race([request,stopped]);
+    }finally{
+      if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);
+      external?.removeEventListener('abort',cancel);
+    }
+  }
   async function llm(messages,options={}){
     if(mainPending||mainFailure)await mainFlush();
     const pid=options.profile?.id,cid=options.character?.id;
@@ -282,14 +310,13 @@
       simulated_reply_at:options.simulatedAt?new Date(options.simulatedAt).toISOString():'',
       request_payload:JSON.parse(JSON.stringify(maskPhotoInput(payload)))
     };
-    let res;
+    let res,body;
     try{
       const fetchOpts={method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+s.api_key},body:JSON.stringify(payload)};
-      if(options.signal)fetchOpts.signal=options.signal;
-      res=await fetch(endpoint,fetchOpts);
+      ({res,body}=await fetchModelResponse(endpoint,fetchOpts,options.signal,['meeting','parallel_story','surveillance','diary','archive','bio'].includes(mode)?180000:120000));
     }catch(e){
       const rawErr=String(e?.message||e||'Failed to fetch');
-      const isTimeout=/timeout|timed\s*out|超时|etimedout/i.test(rawErr);
+      const isTimeout=e?.name==='TimeoutError'||/timeout|timed\s*out|超时|etimedout/i.test(rawErr);
       const isAbort=(e?.name==='AbortError'||/abort|cancelled|canceled/i.test(rawErr))&&!isTimeout;
       throwApiError({
         error_code:isAbort?'REQUEST_ABORTED':(isTimeout?'REQUEST_TIMEOUT':'NETWORK_ERROR'),
@@ -316,7 +343,7 @@
       },logBase,startedMs,{finish_reason:'invalid_response'});
     }
     if(!res.ok){
-      const {rawText}=await readResTextAndJson(res);
+      const {rawText}=body;
       const classified=classifyHttpStatusError(res.status,rawText,res);
       throwApiError({
         ...classified,
@@ -326,7 +353,7 @@
         finish_reason:'http_'+res.status
       });
     }
-    const {rawText,data,parseErr}=await readResTextAndJson(res);
+    const {rawText,data,parseErr}=body;
     if(parseErr||!data||typeof data!=='object'){
       if(!rawText||!String(rawText).trim()){
         throwApiError({

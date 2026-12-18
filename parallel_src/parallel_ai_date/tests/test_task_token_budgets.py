@@ -12,7 +12,7 @@ exec(compile(ast.Module(body=nodes,type_ignores=[]),str(SERVER),'exec'),ns)
 
 class TaskTokenBudgets(unittest.TestCase):
     def test_defaults_and_legacy(self):
-        for mode,entry,explicit,expected in [["chat","chat_flush",None,8192],["meeting","meeting_continue",None,8192],["surveillance","surveillance",1200,4096],["diary","diary",900,4096],["bio","discover_bios",950,2048],["match","match_decision",70,1024],["chat","chat_first_message",220,1024],["chat","first-message",220,1024],["chat","chat_proactive",220,1024],["meeting_summary","meeting_finalize",160,1024],["archive","episode_archive",None,4000],["photo","photo_description",350,1024],["translation","chat_translation",560,560],["chat","chat_continue",1024,1024]]:
+        for mode,entry,explicit,expected in [["chat","chat_flush",None,8192],["meeting","meeting_continue",None,8192],["surveillance","surveillance",1200,8192],["diary","diary",900,4096],["bio","discover_bios",950,2048],["match","match_decision",70,1024],["chat","chat_first_message",220,1024],["chat","first-message",220,1024],["chat","chat_proactive",220,1024],["meeting_summary","meeting_finalize",160,1024],["archive","episode_archive",None,4000],["photo","photo_description",350,1024],["translation","chat_translation",560,560],["chat","chat_continue",1024,1024]]:
             self.assertEqual(ns['resolve_task_max_tokens']({'max_tokens':8192},mode,entry,explicit),expected,entry)
         self.assertEqual(ns['resolve_task_max_tokens']({'max_tokens':700},'meeting','meeting_opening'),700)
     def test_overrides_and_validation(self):

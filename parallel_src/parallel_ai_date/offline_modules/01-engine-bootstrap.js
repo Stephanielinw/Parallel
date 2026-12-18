@@ -26,7 +26,7 @@
   const pairKey=(p,c)=>p+'|'+c;
   const DEFAULT_PRESET_IDS=new Set(['chat-main','chat-memory','chat-agency','meeting-main','meeting-pacing',...DEFAULT_PRESETS.map(x=>x.id)]);
   // Output budget is independent of prompt, provider and sampling. Only explicit user overrides are persisted.
-  const TASK_TOKEN_DEFAULTS=Object.freeze({"surveillance":4096,"diary":4096,"bio":8192,"match":1024,"first_message":1024,"proactive":1024,"meeting_summary":1024,"archive":4000,"photo":1024});
+  const TASK_TOKEN_DEFAULTS=Object.freeze({"surveillance":8192,"diary":4096,"bio":8192,"match":1024,"first_message":1024,"proactive":1024,"meeting_summary":1024,"archive":4000,"photo":1024});
   const TASK_TOKEN_KEYS=Object.freeze(["meeting","surveillance","diary","bio","match","first_message","proactive","meeting_summary","archive","photo","translation","chat_continue"]);
   const validTokenBudget=v=>((typeof v==='number'||(typeof v==='string'&&/^\d+$/.test(v.trim())))&&Number.isInteger(Number(v))&&Number(v)>=100&&Number(v)<=32768)?Number(v):null;
   function taskTokenOverrides(raw,strict=false){
